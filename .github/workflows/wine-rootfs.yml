@@ -1,0 +1,99 @@
+name: Build Debian 12 Wine x86_64 runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      wine_channel:
+        description: Debian Wine package channel
+        required: true
+        type: choice
+        options:
+          - bookworm
+        default: bookworm
+
+permissions:
+  contents: write
+
+concurrency:
+  group: playforge-wine-rootfs
+  cancel-in-progress: false
+
+jobs:
+  build-wine-rootfs:
+    name: Build minimal amd64 Wine root filesystem
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install rootfs build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y debootstrap ca-certificates curl file jq zstd
+
+      - name: Bootstrap Debian 12 amd64 rootfs
+        env:
+          DEBIAN_SUITE: ${{ inputs.wine_channel }}
+        run: |
+          set -euxo pipefail
+          sudo debootstrap --arch=amd64 --variant=minbase \
+            --include=ca-certificates,apt,dpkg,libc6 \
+            "$DEBIAN_SUITE" "$RUNNER_TEMP/wine-rootfs" \
+            https://deb.debian.org/debian
+          sudo cp /etc/resolv.conf "$RUNNER_TEMP/wine-rootfs/etc/resolv.conf"
+          sudo chroot "$RUNNER_TEMP/wine-rootfs" dpkg --add-architecture amd64
+          sudo chroot "$RUNNER_TEMP/wine-rootfs" apt-get update
+          sudo chroot "$RUNNER_TEMP/wine-rootfs" env DEBIAN_FRONTEND=noninteractive \
+            apt-get install -y --no-install-recommends \
+              wine64 wine libwine:amd64 fonts-wine \
+              ca-certificates cabextract
+          sudo chroot "$RUNNER_TEMP/wine-rootfs" apt-get clean
+          sudo rm -rf "$RUNNER_TEMP/wine-rootfs/var/lib/apt/lists/"*
+          sudo rm -rf "$RUNNER_TEMP/wine-rootfs/var/cache/apt/"*
+          sudo rm -f "$RUNNER_TEMP/wine-rootfs/etc/resolv.conf"
+          sudo install -d "$RUNNER_TEMP/wine-rootfs/etc"
+          sudo touch "$RUNNER_TEMP/wine-rootfs/etc/resolv.conf"
+
+      - name: Validate Wine binaries and collect runtime metadata
+        run: |
+          set -euxo pipefail
+          ROOTFS="$RUNNER_TEMP/wine-rootfs"
+          sudo chroot "$ROOTFS" /usr/bin/wine64 --version
+          sudo chroot "$ROOTFS" /usr/bin/wine --version
+          sudo file "$ROOTFS/usr/lib/wine/wine64" "$ROOTFS/usr/bin/wine64"
+          sudo dpkg-query --admindir="$ROOTFS/var/lib/dpkg" -W \
+            -f='${binary:Package}\t${Version}\t${Architecture}\n' \
+            | sort > wine-packages.tsv
+          cat > manifest.json <<EOF
+          {
+            "name": "PlayForge Wine Debian 12 x86_64 rootfs",
+            "component": "wine-rootfs",
+            "distribution": "Debian",
+            "suite": "bookworm",
+            "architecture": "x86_64",
+            "wineVersion": "$(sudo chroot "$ROOTFS" /usr/bin/wine64 --version)",
+            "status": "host-smoke-tested-device-test-required",
+            "notes": "Wine binaries are validated on the x86_64 build runner. Android execution through Box64 and the Android graphics stack is not yet validated."
+          }
+          EOF
+
+      - name: Package rootfs
+        run: |
+          set -euxo pipefail
+          sudo tar --numeric-owner --xattrs --acls \
+            --exclude='./dev/*' --exclude='./proc/*' --exclude='./sys/*' \
+            --exclude='./run/*' --exclude='./tmp/*' \
+            -C "$RUNNER_TEMP/wine-rootfs" \
+            -I 'zstd -T0 -15' -cf playforge-wine-debian12-amd64.tar.zst .
+          sha256sum playforge-wine-debian12-amd64.tar.zst | tee SHA256SUMS
+          ls -lh playforge-wine-debian12-amd64.tar.zst
+
+      - name: Publish versioned Wine runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEBIAN_SUITE: ${{ inputs.wine_channel }}
+        run: |
+          set -euxo pipefail
+          TAG="wine-${DEBIAN_SUITE}-amd64-${GITHUB_RUN_NUMBER}"
+          TITLE="PlayForge Wine ${DEBIAN_SUITE} x86_64 runtime #${GITHUB_RUN_NUMBER}"
+          NOTES="Experimental Debian ${DEBIAN_SUITE} x86_64 Wine root filesystem for PlayForge.\n\nWine binaries were smoke-tested on the x86_64 GitHub Actions runner. This does not prove Android/Box64 compatibility. An ARM64 Linux userspace launcher, PRoot integration, Android device validation, and graphics integration remain separate steps."
+          gh release create "$TAG" \
+            playforge-wine-debian12-amd64.tar.zst SHA256SUMS manifest.json wine-packages.tsv \
+            --repo "$GITHUB_REPOSITORY" --title "$TITLE" --notes "$NOTES" --prerelease

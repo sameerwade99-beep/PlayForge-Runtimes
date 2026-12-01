@@ -1,6 +1,9 @@
 name: Build Android ARM64 runtime tools
 
 on:
+  push:
+    paths:
+      - ".github/workflows/android-tools.yml"
   workflow_dispatch:
 
 permissions:

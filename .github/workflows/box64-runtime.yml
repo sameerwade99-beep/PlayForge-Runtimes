@@ -1,0 +1,101 @@
+name: Build and publish Box64 runtime
+
+on:
+  push:
+    paths:
+      - ".github/workflows/box64-runtime.yml"
+      - "README.md"
+  workflow_dispatch:
+    inputs:
+      box64_commit:
+        description: Upstream Box64 commit (full SHA)
+        required: true
+        default: 50da984f1445908a92de56e2bee93ef6148464d2
+
+permissions:
+  contents: write
+
+concurrency:
+  group: playforge-runtimes-box64
+  cancel-in-progress: false
+
+jobs:
+  build-box64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate upstream revision
+        env:
+          BOX64_COMMIT: ${{ inputs.box64_commit || '50da984f1445908a92de56e2bee93ef6148464d2' }}
+        run: |
+          if ! [[ "$BOX64_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "box64_commit must be a full 40-character SHA"
+            exit 1
+          fi
+          echo "BOX64_COMMIT=$BOX64_COMMIT" >> "$GITHUB_ENV"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake make git python3 zip wget unzip file binutils
+
+      - name: Install Android NDK
+        run: |
+          wget -q https://dl.google.com/android/repository/android-ndk-r26b-linux.zip
+          unzip -q android-ndk-r26b-linux.zip
+          echo "ANDROID_NDK_HOME=$PWD/android-ndk-r26b" >> "$GITHUB_ENV"
+          echo "$PWD/android-ndk-r26b/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+
+      - name: Prepare Android system headers and libraries
+        run: |
+          git clone https://github.com/termux/termux-docker.git
+          git -C termux-docker checkout 148b93d989cbc572719e050135b3e13f115f2a8e~1
+          sudo cp -rf termux-docker/system/arm /system
+          sudo chown -R "$(whoami):$(whoami)" /system
+          sudo chmod 755 -R /system
+
+      - name: Checkout pinned Box64 source
+        run: |
+          git clone https://github.com/ptitSeb/box64.git box64-src
+          git -C box64-src checkout "$BOX64_COMMIT"
+          echo "BOX64_SHORT_SHA=$(git -C box64-src rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          echo "BOX64_FULL_SHA=$(git -C box64-src rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Build for Android ARM64
+        working-directory: box64-src
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_C_COMPILER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang" \
+            -DANDROID=1 -DARM_DYNAREC=1 -DBAD_SIGNAL=1 \
+            -DCMAKE_BUILD_TYPE=Release -DHAVE_TRACE=0 -DZYDIS3=0 \
+            -DSTATICBUILD=0 -DCI=0
+          cmake --build build --parallel 2
+
+      - name: Package and calculate checksum
+        run: |
+          mkdir -p package/bin
+          install -m 0755 box64-src/build/box64 package/bin/box64
+          cat > package/manifest.json <<EOF
+          {
+            "name": "PlayForge Box64",
+            "component": "box64",
+            "target": "android",
+            "architecture": "arm64-v8a",
+            "upstream": "https://github.com/ptitSeb/box64",
+            "upstreamCommit": "$BOX64_FULL_SHA",
+            "status": "experimental-unverified"
+          }
+          EOF
+          file package/bin/box64
+          readelf -h package/bin/box64
+          (cd package && zip -r ../playforge-box64-android-arm64.zip .)
+          sha256sum playforge-box64-android-arm64.zip | tee SHA256SUMS
+
+      - name: Publish versioned runtime release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="box64-android-$BOX64_SHORT_SHA"
+          TITLE="PlayForge Box64 Android ARM64 - $BOX64_SHORT_SHA"
+          NOTES="Experimental Android ARM64 Box64 package.\n\nUpstream commit: $BOX64_FULL_SHA\nTarget: Android arm64-v8a\n\nBuild validation only: execution on devices remains unverified. No Linux rootfs, Wine, graphics drivers, or game dependencies are included."
+          gh release create "$TAG" playforge-box64-android-arm64.zip SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --title "$TITLE" --notes "$NOTES" --prerelease

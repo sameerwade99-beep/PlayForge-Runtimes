@@ -56,18 +56,16 @@ jobs:
           set -euxo pipefail
           ROOTFS="$RUNNER_TEMP/wine-rootfs"
 
-          # Debian's wine64 package installs the ELF binary under /usr/lib/wine,
-          # not necessarily at /usr/bin/wine64. Discover the packaged path.
+          # Debian Bookworm may provide wine64 directly without a /usr/bin/wine
+          # launcher. Validate the actual packaged ELF executable instead.
           WINE64_BIN="$(sudo find "$ROOTFS/usr/lib" -type f -name wine64 -perm /111 -print -quit)"
           test -n "$WINE64_BIN"
           test -x "$WINE64_BIN"
-          test -x "$ROOTFS/usr/bin/wine"
-
           WINE64_REL="${WINE64_BIN#"$ROOTFS"}"
-          WINE_VERSION="$(sudo chroot "$ROOTFS" /usr/bin/wine --version)"
+
+          WINE_VERSION="$(sudo chroot "$ROOTFS" "$WINE64_REL" --version)"
           test -n "$WINE_VERSION"
-          sudo chroot "$ROOTFS" "$WINE64_REL" --version
-          sudo file "$WINE64_BIN" "$ROOTFS/usr/bin/wine"
+          sudo file "$WINE64_BIN"
 
           sudo dpkg-query --admindir="$ROOTFS/var/lib/dpkg" -W \
             -f='${binary:Package}\t${Version}\t${Architecture}\n' \

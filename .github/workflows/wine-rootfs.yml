@@ -56,16 +56,20 @@ jobs:
           set -euxo pipefail
           ROOTFS="$RUNNER_TEMP/wine-rootfs"
 
-          # Debian Bookworm may provide wine64 directly without a /usr/bin/wine
-          # launcher. Validate the actual packaged ELF executable instead.
+          # Debian stores the Unix-side Wine modules separately from the loader.
           WINE64_BIN="$(sudo find "$ROOTFS/usr/lib" -type f -name wine64 -perm /111 -print -quit)"
           test -n "$WINE64_BIN"
           test -x "$WINE64_BIN"
           WINE64_REL="${WINE64_BIN#"$ROOTFS"}"
 
-          WINE_VERSION="$(sudo chroot "$ROOTFS" "$WINE64_REL" --version)"
+          WINEDLL_DIR="$ROOTFS/usr/lib/x86_64-linux-gnu/wine/x86_64-unix"
+          test -s "$WINEDLL_DIR/ntdll.so"
+          WINEDLL_REL="${WINEDLL_DIR#"$ROOTFS"}"
+
+          # Explicitly tell the Debian loader where its ntdll Unix module lives.
+          WINE_VERSION="$(sudo chroot "$ROOTFS" env WINEDLLPATH="$WINEDLL_REL" "$WINE64_REL" --version)"
           test -n "$WINE_VERSION"
-          sudo file "$WINE64_BIN"
+          sudo file "$WINE64_BIN" "$WINEDLL_DIR/ntdll.so"
 
           sudo dpkg-query --admindir="$ROOTFS/var/lib/dpkg" -W \
             -f='${binary:Package}\t${Version}\t${Architecture}\n' \
@@ -80,6 +84,7 @@ jobs:
             "architecture": "x86_64",
             "wineVersion": "$WINE_VERSION",
             "wine64Path": "$WINE64_REL",
+            "wineDllPath": "$WINEDLL_REL",
             "status": "host-smoke-tested-device-test-required",
             "notes": "Wine binaries are validated on the x86_64 build runner. Android execution through Box64 and the Android graphics stack is not yet validated."
           }

@@ -38,8 +38,8 @@ jobs:
             "$DEBIAN_SUITE" "$RUNNER_TEMP/wine-rootfs" \
             https://deb.debian.org/debian
           sudo cp /etc/resolv.conf "$RUNNER_TEMP/wine-rootfs/etc/resolv.conf"
-          sudo chroot "$RUNNER_TEMP/wine-rootfs" dpkg --add-architecture amd64
-          sudo chroot "$RUNNER_TEMP/wine-rootfs" apt-get update
+          sudo chroot "$RUNNER_TEMP/wine-rootfs" env DEBIAN_FRONTEND=noninteractive \
+            apt-get update
           sudo chroot "$RUNNER_TEMP/wine-rootfs" env DEBIAN_FRONTEND=noninteractive \
             apt-get install -y --no-install-recommends \
               wine64 wine libwine:amd64 fonts-wine \
@@ -55,12 +55,24 @@ jobs:
         run: |
           set -euxo pipefail
           ROOTFS="$RUNNER_TEMP/wine-rootfs"
-          sudo chroot "$ROOTFS" /usr/bin/wine64 --version
-          sudo chroot "$ROOTFS" /usr/bin/wine --version
-          sudo file "$ROOTFS/usr/lib/wine/wine64" "$ROOTFS/usr/bin/wine64"
+
+          # Debian's wine64 package installs the ELF binary under /usr/lib/wine,
+          # not necessarily at /usr/bin/wine64. Discover the packaged path.
+          WINE64_BIN="$(sudo find "$ROOTFS/usr/lib" -type f -name wine64 -perm /111 -print -quit)"
+          test -n "$WINE64_BIN"
+          test -x "$WINE64_BIN"
+          test -x "$ROOTFS/usr/bin/wine"
+
+          WINE64_REL="${WINE64_BIN#"$ROOTFS"}"
+          WINE_VERSION="$(sudo chroot "$ROOTFS" /usr/bin/wine --version)"
+          test -n "$WINE_VERSION"
+          sudo chroot "$ROOTFS" "$WINE64_REL" --version
+          sudo file "$WINE64_BIN" "$ROOTFS/usr/bin/wine"
+
           sudo dpkg-query --admindir="$ROOTFS/var/lib/dpkg" -W \
             -f='${binary:Package}\t${Version}\t${Architecture}\n' \
             | sort > wine-packages.tsv
+
           cat > manifest.json <<EOF
           {
             "name": "PlayForge Wine Debian 12 x86_64 rootfs",
@@ -68,7 +80,8 @@ jobs:
             "distribution": "Debian",
             "suite": "bookworm",
             "architecture": "x86_64",
-            "wineVersion": "$(sudo chroot "$ROOTFS" /usr/bin/wine64 --version)",
+            "wineVersion": "$WINE_VERSION",
+            "wine64Path": "$WINE64_REL",
             "status": "host-smoke-tested-device-test-required",
             "notes": "Wine binaries are validated on the x86_64 build runner. Android execution through Box64 and the Android graphics stack is not yet validated."
           }
@@ -93,7 +106,9 @@ jobs:
           set -euxo pipefail
           TAG="wine-${DEBIAN_SUITE}-amd64-${GITHUB_RUN_NUMBER}"
           TITLE="PlayForge Wine ${DEBIAN_SUITE} x86_64 runtime #${GITHUB_RUN_NUMBER}"
-          NOTES="Experimental Debian ${DEBIAN_SUITE} x86_64 Wine root filesystem for PlayForge.\n\nWine binaries were smoke-tested on the x86_64 GitHub Actions runner. This does not prove Android/Box64 compatibility. An ARM64 Linux userspace launcher, PRoot integration, Android device validation, and graphics integration remain separate steps."
+          NOTES="Experimental Debian ${DEBIAN_SUITE} x86_64 Wine root filesystem for PlayForge.
+
+          Wine binaries were smoke-tested on the x86_64 GitHub Actions runner. This does not prove Android/Box64 compatibility. An ARM64 Linux userspace launcher, PRoot integration, Android device validation, and graphics integration remain separate steps."
           gh release create "$TAG" \
             playforge-wine-debian12-amd64.tar.zst SHA256SUMS manifest.json wine-packages.tsv \
             --repo "$GITHUB_REPOSITORY" --title "$TITLE" --notes "$NOTES" --prerelease

@@ -1,0 +1,54 @@
+name: Build Linux ARM64 Box64
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/box64-linux.yml'
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    container: debian:bookworm
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake git python3 ca-certificates binutils file curl zip
+      - name: Build pinned Linux Box64
+        run: |
+          git clone https://github.com/ptitSeb/box64.git src
+          git -C src checkout 50da984f1445908a92de56e2bee93ef6148464d2
+          cmake -S src -B src/build -DARM_DYNAREC=ON -DCMAKE_BUILD_TYPE=Release -DHAVE_TRACE=OFF -DZYDIS3=OFF
+          cmake --build src/build --parallel 2
+          file src/build/box64
+          readelf -l src/build/box64
+          src/build/box64 --version
+      - name: Test dynamic x86_64 glibc guest
+        run: |
+          dpkg --add-architecture amd64
+          apt-get update
+          apt-get install -y --no-install-recommends gcc-x86-64-linux-gnu libc6-dev-amd64-cross
+          printf '#include <stdio.h>\nint main(void){puts("PLAYFORGE_GLIBC_OK");return 42;}\n' > guest.c
+          x86_64-linux-gnu-gcc guest.c -o guest
+          set +e
+          BOX64_LD_LIBRARY_PATH=/usr/x86_64-linux-gnu/lib src/build/box64 ./guest > guest.log 2>&1
+          code=$?
+          set -e
+          cat guest.log
+          test "$code" = 42
+          grep -q PLAYFORGE_GLIBC_OK guest.log
+      - name: Package runtime
+        run: |
+          mkdir -p package/bin
+          install -m 755 src/build/box64 package/bin/box64
+          cp guest.log package/
+          cp src/LICENSE package/ 2>/dev/null || cp src/LICENSE.md package/
+          tar -czf playforge-box64-linux-arm64.tar.gz -C package .
+          sha256sum playforge-box64-linux-arm64.tar.gz > SHA256SUMS
+      - name: Publish verified host runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apt-get install -y --no-install-recommends gh
+          gh release create "box64-linux-bookworm-$GITHUB_RUN_ID" playforge-box64-linux-arm64.tar.gz SHA256SUMS --repo "$GITHUB_REPOSITORY" --prerelease --title "Box64 Linux ARM64 Debian 12" --notes "Native ARM64 Linux glibc host test passed; Android PRoot integration not yet tested. Source: https://github.com/ptitSeb/box64/tree/50da984f1445908a92de56e2bee93ef6148464d2"

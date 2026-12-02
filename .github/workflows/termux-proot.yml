@@ -1,0 +1,48 @@
+name: Build alternative Termux PRoot
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch official Termux ARM64 packages
+        run: |
+          set -euxo pipefail
+          BASE=https://packages.termux.dev/apt/termux-main
+          curl -fsSL "$BASE/dists/stable/main/binary-aarch64/Packages.gz" | gzip -d > Packages
+          mkdir -p candidate
+          python3 - <<'PY'
+          import pathlib, subprocess, hashlib
+          base = "https://packages.termux.dev/apt/termux-main/"
+          entries = {}
+          for block in pathlib.Path("Packages").read_text().split("\n\n"):
+              fields = dict(line.split(": ",1) for line in block.splitlines() if ": " in line and not line.startswith(" "))
+              if "Package" in fields:
+                  entries[fields["Package"]] = fields
+          for name in ("proot", "libtalloc", "libandroid-shmem"):
+              entry = entries[name]
+              path = pathlib.Path(name + ".deb")
+              subprocess.run(["curl","-fsSL",base+entry["Filename"],"-o",str(path)],check=True)
+              assert hashlib.sha256(path.read_bytes()).hexdigest() == entry["SHA256"]
+              subprocess.run(["dpkg-deb","-x",str(path),"candidate"],check=True)
+              print(name, entry["Version"], entry["SHA256"])
+          PY
+      - name: Inspect candidate ELF dependencies
+        run: |
+          set -euxo pipefail
+          PREFIX=candidate/data/data/com.termux/files/usr
+          test -f "$PREFIX/bin/proot"
+          test -f "$PREFIX/libexec/proot/loader"
+          file "$PREFIX/bin/proot" "$PREFIX/libexec/proot/loader"
+          readelf -d "$PREFIX/bin/proot"
+          readelf -l "$PREFIX/bin/proot"
+          find "$PREFIX/lib" -maxdepth 1 -ls
+          tar -czf termux-proot-candidate.tar.gz -C candidate .
+          sha256sum termux-proot-candidate.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: termux-proot-candidate
+          path: termux-proot-candidate.tar.gz
+          retention-days: 3

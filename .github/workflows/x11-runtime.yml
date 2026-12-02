@@ -1,0 +1,43 @@
+name: Build experimental X11 package
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/x11-runtime.yml'
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Prepare Debian ARM64 display runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y debootstrap zstd
+          sudo debootstrap --arch=arm64 --variant=minbase --include=xvfb,x11vnc,x11-utils,xfonts-base,ca-certificates bookworm rootfs https://deb.debian.org/debian
+      - name: Test local display
+        run: |
+          sudo chroot rootfs /bin/sh -ec '
+            Xvfb :91 -screen 0 1280x720x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true" EXIT
+            for i in $(seq 1 20); do
+              if DISPLAY=:91 xdpyinfo >/dev/null 2>&1; then
+                DISPLAY=:91 xdpyinfo | grep dimensions
+                x11vnc -version
+                exit 0
+              fi
+              sleep 1
+            done
+            cat /tmp/xvfb.log
+            exit 1
+          '
+      - name: Package separate experimental display filesystem
+        run: |
+          sudo tar --hard-dereference --exclude='./proc/*' --exclude='./sys/*' --exclude='./dev/*' --exclude='./run/*' -C rootfs -cf - . | zstd -T2 -o playforge-x11-arm64.tar.zst
+          sha256sum playforge-x11-arm64.tar.zst > SHA256SUMS
+      - name: Publish experimental runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "x11-bookworm-$GITHUB_RUN_ID" playforge-x11-arm64.tar.zst SHA256SUMS --repo "$GITHUB_REPOSITORY" --prerelease --title "Experimental ARM64 X11 runtime" --notes "Linux CI display probe only. Android PRoot integration and embedded viewer not yet verified."

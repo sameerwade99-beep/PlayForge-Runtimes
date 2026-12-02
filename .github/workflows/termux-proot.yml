@@ -2,7 +2,7 @@ name: Build alternative Termux PRoot
 on:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   candidate:
     runs-on: ubuntu-latest
@@ -46,3 +46,9 @@ jobs:
           name: termux-proot-candidate
           path: termux-proot-candidate.tar.gz
           retention-days: 3
+      - name: Publish candidate for APK integration
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum termux-proot-candidate.tar.gz > SHA256SUMS
+          gh release create "termux-proot-candidate-${GITHUB_RUN_ID}" termux-proot-candidate.tar.gz SHA256SUMS --repo "$GITHUB_REPOSITORY" --prerelease --title "Termux PRoot candidate" --notes "Device compatibility not yet verified."

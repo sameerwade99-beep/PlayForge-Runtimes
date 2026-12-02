@@ -1,0 +1,54 @@
+name: Reference runtime file manifests
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  manifest:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - name: linux-host
+            asset: linux-host-bookworm-46834219456/playforge-debian12-arm64.tar.zst
+            sha: 0a1543bfcad585f18d7eeb275125cb7269e344760f8332cfb42c2986b41294f6
+          - name: wine
+            asset: wine-bookworm-amd64-4/playforge-wine-debian12-amd64.tar.zst
+            sha: cab8f793ed9dbc9e6ad69d54f1bf9bdfa69ff88f55f4b5556ae871bbb44a6364
+          - name: x11
+            asset: x11-bookworm-46874101068/playforge-x11-arm64.tar.zst
+            sha: fb5853fa25a3c0b71580e648aa1c0477ab0a844e3fe4bbb721f288be6283fc83
+    steps:
+      - name: Download and verify pinned archive
+        env:
+          ASSET: ${{ matrix.asset }}
+          SHA: ${{ matrix.sha }}
+        run: |
+          curl --fail --location --retry 3 "https://github.com/sameerwade99-beep/PlayForge-Runtimes/releases/download/$ASSET" -o archive.tar.zst
+          echo "$SHA  archive.tar.zst" | sha256sum -c -
+      - name: Generate manifest without extracting or executing payload
+        run: |
+          set -o pipefail
+          zstd -dc archive.tar.zst | python3 -c '
+          import tarfile, sys, hashlib, json
+          seen = set()
+          archive = tarfile.open(fileobj=sys.stdin.buffer, mode="r|")
+          for m in archive:
+              if m.name in seen:
+                  raise ValueError("duplicate archive path: " + m.name)
+              seen.add(m.name)
+              row = dict(path=m.name, type=m.type.decode("ascii"), mode=m.mode, size=m.size)
+              if m.isfile():
+                  h = hashlib.sha256()
+                  with archive.extractfile(m) as f:
+                      for block in iter(lambda: f.read(1048576), b""):
+                          h.update(block)
+                  row["sha256"] = h.hexdigest()
+              elif m.issym() or m.islnk():
+                  row["target"] = m.linkname
+              print(json.dumps(row))
+          ' > inventory.jsonl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reference-${{ matrix.name }}
+          path: inventory.jsonl

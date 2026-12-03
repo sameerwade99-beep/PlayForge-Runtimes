@@ -80,6 +80,17 @@ jobs:
           cc /tmp/playforge-sdl.c $(sdl2-config --cflags --libs) -o /tmp/playforge-sdl
           SDL_VIDEODRIVER=dummy /tmp/playforge-sdl
           echo PLAYFORGE_ARM64_SDL2_OK
+      - name: Render Vulkan frames on ARM64 software GPU
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends xvfb xauth
+          VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -maxdepth 1 -type f -name 'lvp_icd*.json' -print -quit)"
+          test -n "$VK_DRIVER_FILES"
+          export VK_DRIVER_FILES
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          trap 'rmdir "$XDG_RUNTIME_DIR" || true' EXIT
+          timeout 90s xvfb-run -a -s '-screen 0 640x480x24 -nolisten tcp' vkcube --c 120 2>&1 | tee vulkan-render.log
+          echo PLAYFORGE_ARM64_VULKAN_RENDER_OK
       - name: Inspect Box64 and Wine entry points
         run: |
           set -euo pipefail

@@ -93,3 +93,35 @@ jobs:
           grep -Fx PLAYFORGE_ARM64_WINDOWS_OK <(tr -d '\r' < wine-cmd.log)
           sudo timeout 300s chroot --userspec=1000:1000 "$PWD/host" /usr/bin/env -i HOME=/home/playforge USER=playforge PATH=/usr/local/bin:/usr/bin:/bin WINEPREFIX=/home/playforge/playforge-ci-prefix WINEARCH=win64 WINESERVER=/usr/local/bin/playforge-wineserver WINEDEBUG=-all BOX64_LOG=1 BOX64_DYNAREC=0 BOX64_LD_LIBRARY_PATH=/mnt/wine/lib/x86_64-linux-gnu:/mnt/wine/usr/lib/x86_64-linux-gnu WINEDLLPATH=/mnt/wine/usr/lib/x86_64-linux-gnu/wine/x86_64-unix /usr/local/bin/box64 /mnt/wine/usr/lib/wine/wineserver64 -k
           sudo timeout 300s chroot --userspec=1000:1000 "$PWD/host" /usr/bin/env -i HOME=/home/playforge USER=playforge PATH=/usr/local/bin:/usr/bin:/bin WINEPREFIX=/home/playforge/playforge-ci-prefix WINEARCH=win64 WINESERVER=/usr/local/bin/playforge-wineserver WINEDEBUG=-all BOX64_LOG=1 BOX64_DYNAREC=0 BOX64_LD_LIBRARY_PATH=/mnt/wine/lib/x86_64-linux-gnu:/mnt/wine/usr/lib/x86_64-linux-gnu WINEDLLPATH=/mnt/wine/usr/lib/x86_64-linux-gnu/wine/x86_64-unix /usr/local/bin/box64 /mnt/wine/usr/lib/wine/wineserver64 -w
+          # Keep the proven CMD test intact; test graphical integration afterwards.
+          sudo install -d -m 1777 host/tmp/.X11-unix x11/tmp/.X11-unix
+          sudo mount --bind "$PWD/x11/tmp/.X11-unix" host/tmp/.X11-unix
+          sudo timeout 180s chroot "$PWD/x11" /usr/bin/Xvfb :92 -screen 0 1280x720x24 -nolisten tcp > xvfb-gui.log 2>&1 &
+          xpid=$!
+          cleanup_gui() {
+            sudo timeout 120s chroot --userspec=1000:1000 "$PWD/host" /usr/bin/env -i DISPLAY=:92 HOME=/home/playforge USER=playforge PATH=/usr/local/bin:/usr/bin:/bin WINEPREFIX=/home/playforge/playforge-ci-prefix WINEARCH=win64 WINESERVER=/usr/local/bin/playforge-wineserver WINEDEBUG=-all BOX64_LOG=0 BOX64_DYNAREC=0 BOX64_LD_LIBRARY_PATH=/mnt/wine/lib/x86_64-linux-gnu:/mnt/wine/usr/lib/x86_64-linux-gnu WINEDLLPATH=/mnt/wine/usr/lib/x86_64-linux-gnu/wine/x86_64-unix /usr/local/bin/box64 /mnt/wine/usr/lib/wine/wineserver64 -k || true
+            kill "$xpid" 2>/dev/null || true
+            wait "$xpid" 2>/dev/null || true
+            sudo umount host/tmp/.X11-unix || true
+            sudo umount host/sys || true
+            sudo umount host/proc || true
+            sudo umount host/mnt/wine || true
+          }
+          trap cleanup_gui EXIT
+          for i in {1..20}; do
+            if sudo chroot "$PWD/x11" /usr/bin/env DISPLAY=:92 xdpyinfo >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          sudo chroot "$PWD/x11" /usr/bin/env DISPLAY=:92 xdpyinfo >/dev/null
+          sudo timeout 120s chroot --userspec=1000:1000 "$PWD/host" /usr/bin/env -i DISPLAY=:92 HOME=/home/playforge USER=playforge PATH=/usr/local/bin:/usr/bin:/bin WINEPREFIX=/home/playforge/playforge-ci-prefix WINEARCH=win64 WINESERVER=/usr/local/bin/playforge-wineserver WINEDEBUG=-all BOX64_LOG=0 BOX64_DYNAREC=0 BOX64_LD_LIBRARY_PATH=/mnt/wine/lib/x86_64-linux-gnu:/mnt/wine/usr/lib/x86_64-linux-gnu WINEDLLPATH=/mnt/wine/usr/lib/x86_64-linux-gnu/wine/x86_64-unix /usr/local/bin/box64 /mnt/wine/usr/lib/wine/wineserver64 -p60
+          sudo timeout 120s chroot --userspec=1000:1000 "$PWD/host" /usr/bin/env -i DISPLAY=:92 HOME=/home/playforge USER=playforge PATH=/usr/local/bin:/usr/bin:/bin WINEPREFIX=/home/playforge/playforge-ci-prefix WINEARCH=win64 WINESERVER=/usr/local/bin/playforge-wineserver WINEDEBUG=-all BOX64_LOG=0 BOX64_DYNAREC=0 BOX64_LD_LIBRARY_PATH=/mnt/wine/lib/x86_64-linux-gnu:/mnt/wine/usr/lib/x86_64-linux-gnu WINEDLLPATH=/mnt/wine/usr/lib/x86_64-linux-gnu/wine/x86_64-unix /usr/local/bin/box64 /mnt/wine/usr/lib/wine/wine64 notepad.exe > notepad.log 2>&1 &
+          for i in {1..45}; do
+            sudo chroot "$PWD/x11" /usr/bin/env DISPLAY=:92 xwininfo -root -tree > windows.log
+            if grep -i 'notepad' windows.log; then
+              echo PLAYFORGE_ARM64_WINDOWS_GUI_OK
+              exit 0
+            fi
+            sleep 2
+          done
+          cat windows.log notepad.log xvfb-gui.log
+          exit 1

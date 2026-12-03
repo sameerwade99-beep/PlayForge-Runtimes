@@ -1,0 +1,37 @@
+name: Isolated Linux Wine X11 smoke test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Install distribution packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends wine64 xvfb xauth x11-utils
+      - name: Test Linux and graphical Wine baseline
+        run: |
+          set -euo pipefail
+          uname -m
+          cat /etc/os-release
+          export WINEPREFIX="$RUNNER_TEMP/playforge-test-prefix"
+          export WINEDEBUG=-all
+          export WINEARCH=win64
+          xvfb-run -a -s "-screen 0 1280x720x24 -nolisten tcp" bash -euc '
+            xdpyinfo > "$RUNNER_TEMP/x11-report.txt"
+            echo PLAYFORGE_X11_BASELINE_OK
+            timeout 120s /usr/lib/wine/wine64 wineboot.exe --init
+            timeout 60s /usr/lib/wine/wine64 cmd.exe /c echo PLAYFORGE_WINDOWS_BASELINE_OK | tee "$RUNNER_TEMP/wine-report.txt"
+            grep -q PLAYFORGE_WINDOWS_BASELINE_OK "$RUNNER_TEMP/wine-report.txt"
+            test -f "$WINEPREFIX/drive_c/windows/system32/cmd.exe"
+          '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolated-baseline-report
+          path: |
+            ${{ runner.temp }}/x11-report.txt
+            ${{ runner.temp }}/wine-report.txt

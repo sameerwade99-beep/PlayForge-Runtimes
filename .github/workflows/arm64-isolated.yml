@@ -37,6 +37,10 @@ jobs:
           tar --no-same-owner -xf playforge-box64-linux-arm64.tar.gz -C box
           test "$(uname -m)" = aarch64
           sudo timeout 60s chroot "$PWD/host" /bin/sh -ec 'uname -m; echo PLAYFORGE_ARM64_LINUX_OK'
+          sudo install -d -m 1777 x11/tmp
+          sudo mkdir -p x11/dev
+          sudo mknod -m 666 x11/dev/null c 1 3
+          sudo mknod -m 666 x11/dev/urandom c 1 9
           sudo timeout 90s chroot "$PWD/x11" /bin/sh -ec '
             Xvfb :91 -screen 0 1280x720x24 -nolisten tcp &
             pid=$!

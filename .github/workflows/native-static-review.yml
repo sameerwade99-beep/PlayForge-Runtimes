@@ -1,0 +1,58 @@
+name: Static native runtime review
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download pinned candidate archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir review
+          gh release download termux-proot-candidate-46851724493 -R "$GITHUB_REPOSITORY" -p termux-proot-candidate.tar.gz -D review
+          gh release download android-tools-arm64-1 -R "$GITHUB_REPOSITORY" -p playforge-android-arm64-tools.zip -D review
+          gh release download box64-android-50da984f1 -R "$GITHUB_REPOSITORY" -p playforge-box64-android-arm64.zip -D review
+          cd review
+          sha256sum * | tee archive-hashes.txt
+          echo '84401fd9e1430dd0bfa8fe582052a234059f069829e781a20aff1a98be991fc4  termux-proot-candidate.tar.gz' | sha256sum -c -
+          echo '1e45cb7a739841f64a494458a0fe85687484b87390422a9efc724e74e4adaad8  playforge-android-arm64-tools.zip' | sha256sum -c -
+          echo '26046d8757de761a00b40d8d176ec38a7cf5b6a22faf8592b657171964de1976  playforge-box64-android-arm64.zip' | sha256sum -c -
+      - name: Inspect ELF files without executing archive contents
+        run: |
+          python3 - <<'PY'
+          import pathlib, tarfile, zipfile, hashlib, subprocess, tempfile
+          root = pathlib.Path("review")
+          with (root / "elf-report.txt").open("w") as out:
+              for archive in sorted(root.iterdir()):
+                  if archive.name.endswith(".tar.gz"):
+                      with tarfile.open(archive) as z:
+                          for m in z:
+                              if m.isfile():
+                                  with z.extractfile(m) as f:
+                                      data = f.read()
+                                  if data.startswith(b"\x7fELF"):
+                                      print(archive.name, m.name, hashlib.sha256(data).hexdigest(), file=out, flush=True)
+                                      with tempfile.NamedTemporaryFile() as tmp:
+                                          tmp.write(data); tmp.flush()
+                                          subprocess.run(["readelf","-W","-h","-l","-d","-n",tmp.name], stdout=out, stderr=out, check=True)
+                  elif archive.suffix == ".zip":
+                      with zipfile.ZipFile(archive) as z:
+                          for m in z.infolist():
+                              if m.is_dir(): continue
+                              data = z.read(m)
+                              if data.startswith(b"\x7fELF"):
+                                  print(archive.name, m.filename, hashlib.sha256(data).hexdigest(), file=out, flush=True)
+                                  with tempfile.NamedTemporaryFile() as tmp:
+                                      tmp.write(data); tmp.flush()
+                                      subprocess.run(["readelf","-W","-h","-l","-d","-n",tmp.name], stdout=out, stderr=out, check=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-static-review
+          path: |
+            review/elf-report.txt
+            review/archive-hashes.txt

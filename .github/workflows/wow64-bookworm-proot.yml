@@ -7,7 +7,7 @@ permissions:
 jobs:
   rootless:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -41,6 +41,19 @@ jobs:
           sudo tar -C rootfs/opt/playforge -xzf box64-bookworm-arm64.tar.gz
           sudo cp probe32.exe probe64.exe rootfs/home/probe/
           sudo chown -R "$(id -u):$(id -g)" rootfs
+      - name: Build newer Box64 inside Debian 12
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/ptitSeb/box64.git box64-new
+          git -C box64-new rev-parse HEAD | tee proot-box64-source.log
+          sudo cp -a box64-new rootfs/tmp/box64-new
+          sudo chroot "$PWD/rootfs" apt-get install -y --no-install-recommends build-essential cmake python3 git
+          sudo chroot "$PWD/rootfs" cmake -S /tmp/box64-new -B /tmp/box64-new/build -DARM_DYNAREC=ON -DCMAKE_BUILD_TYPE=Release
+          sudo chroot "$PWD/rootfs" cmake --build /tmp/box64-new/build -j4
+          sudo mv rootfs/opt/playforge/bin/box64 rootfs/opt/playforge/bin/box64-v040
+          sudo install -m755 rootfs/tmp/box64-new/build/box64 rootfs/opt/playforge/bin/box64
+          sudo chroot "$PWD/rootfs" /opt/playforge/bin/box64 -v
+          sudo chown -R "$(id -u):$(id -g)" rootfs
       - name: Build upstream PRoot and verify native rootfs control
         run: |
           set -euo pipefail
@@ -60,9 +73,9 @@ jobs:
           uname -a
           command -v proot
           proot --version
-          export PROOT_NO_SECCOMP=1
+          unset PROOT_NO_SECCOMP
           root="$PWD/rootfs"
-          mode=no-seccomp
+          mode=default
           if ! timeout 30s proot -v 1 -r "$root" -w / /bin/true > proot-default.log 2>&1; then
             cat proot-default.log
             export PROOT_NO_SECCOMP=1

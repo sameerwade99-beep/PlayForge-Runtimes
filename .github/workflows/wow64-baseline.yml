@@ -12,7 +12,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential flex bison gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 git xvfb xauth libx11-dev libxext-dev libfreetype-dev libfontconfig-dev
+          sudo apt-get install -y --no-install-recommends build-essential flex bison gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 git xvfb xauth libx11-dev libxext-dev libfreetype-dev libfontconfig-dev libvulkan-dev libgl-dev libxrender-dev libxi-dev libxcursor-dev libxrandr-dev libxfixes-dev libdbus-1-dev libgnutls28-dev libasound2-dev
           git clone --depth 1 --branch wine-10.0 https://gitlab.winehq.org/wine/wine.git wine-src
           git -C wine-src rev-parse HEAD
           mkdir wine-build
@@ -34,7 +34,8 @@ jobs:
           x86_64-w64-mingw32-gcc probe.c -o probe64.exe
           export WINEPREFIX="$RUNNER_TEMP/playforge-wow64"
           unset WINEARCH
-          export WINEDEBUG=+loaddll
+          export WINEDEBUG=+timestamp,+service,+rpc
+          export WINEDLLOVERRIDES='mscoree,mshtml='
           export PATH="$HOME/wine-wow64/bin:$PATH"
           command -v wine wineserver wineboot
           wine --version
@@ -47,11 +48,13 @@ jobs:
           done
           xvfb-run -a bash -euo pipefail <<'TEST'
           trap 'wineserver -k || true; wineserver -w || true' EXIT
-          if ! timeout 180s wineboot --init > wineboot.log 2>&1; then
-            tail -n 150 wineboot.log
+          if ! timeout 300s wineboot --init > wineboot.log 2>&1; then
+            grep -Ei 'err:|failed|timeout' wineboot.log | tail -n 100 || true
+            tail -n 100 wineboot.log
             exit 1
           fi
           timeout 120s wineserver -w
+          echo PLAYFORGE_WOW64_PREFIX_INITIALIZED
           for dir in system32 syswow64; do
             for dll in ntdll kernel32 kernelbase; do
               f="$WINEPREFIX/drive_c/windows/$dir/$dll.dll"

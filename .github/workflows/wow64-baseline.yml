@@ -33,13 +33,36 @@ jobs:
           i686-w64-mingw32-gcc probe.c -o probe32.exe
           x86_64-w64-mingw32-gcc probe.c -o probe64.exe
           export WINEPREFIX="$RUNNER_TEMP/playforge-wow64"
-          export WINEARCH=win64 WINEDEBUG=-all
+          unset WINEARCH
+          export WINEDEBUG=+loaddll
           export PATH="$HOME/wine-wow64/bin:$PATH"
-          xvfb-run -a wineboot --init
-          xvfb-run -a wine "$PWD/probe32.exe" | tr -d '\r' | tee pe32.log
-          grep -Fx PLAYFORGE_PE_32_OK pe32.log
-          xvfb-run -a wine "$PWD/probe64.exe" | tr -d '\r' | tee pe64.log
+          command -v wine wineserver wineboot
+          wine --version
+          for arch in i386 x86_64; do
+            for dll in ntdll kernel32 kernelbase; do
+              f="$HOME/wine-wow64/lib/wine/${arch}-windows/$dll.dll"
+              test -s "$f"
+              file "$f"
+            done
+          done
+          xvfb-run -a bash -euo pipefail <<'TEST'
+          trap 'wineserver -k || true; wineserver -w || true' EXIT
+          if ! timeout 180s wineboot --init > wineboot.log 2>&1; then
+            tail -n 150 wineboot.log
+            exit 1
+          fi
+          timeout 120s wineserver -w
+          for dir in system32 syswow64; do
+            for dll in ntdll kernel32 kernelbase; do
+              f="$WINEPREFIX/drive_c/windows/$dir/$dll.dll"
+              test -s "$f"
+              file "$f"
+            done
+          done
+          export WINEDEBUG=-all
+          timeout 120s wine "$PWD/probe64.exe" 2>&1 | tr -d '\r' | tee pe64.log
           grep -Fx PLAYFORGE_PE_64_OK pe64.log
-          wineserver -k
-          wineserver -w
+          timeout 120s wine "$PWD/probe32.exe" 2>&1 | tr -d '\r' | tee pe32.log
+          grep -Fx PLAYFORGE_PE_32_OK pe32.log
           echo PLAYFORGE_WOW64_X86_BASELINE_OK
+          TEST

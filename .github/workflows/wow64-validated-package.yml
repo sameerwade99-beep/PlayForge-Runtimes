@@ -1,0 +1,192 @@
+name: PlayForge validated Bookworm runtime package
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  rootless:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine-bookworm-wow64
+          run-id: 47176279399
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: box64-bookworm-arm64
+          run-id: 47176279399
+          github-token: ${{ github.token }}
+      - name: Prepare Debian ARM64 rootfs
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          sha256sum -c BOX64_SHA256SUMS
+          sudo apt-get update
+          sudo apt-get install -y proot debootstrap
+          sudo debootstrap --arch=arm64 --variant=minbase bookworm "$PWD/rootfs" https://deb.debian.org/debian
+          sudo chroot "$PWD/rootfs" apt-get update
+          sudo chroot "$PWD/rootfs" apt-get install -y --no-install-recommends xvfb xauth libx11-6 libxext6 libfreetype6 libfontconfig1 libvulkan1 libgl1 libxrender1 libxi6 libxcursor1 libxrandr2 libxfixes3 libdbus-1-3 libgnutls30 libasound2 libgl1-mesa-dri mesa-vulkan-drivers
+          sudo chroot "$PWD/rootfs" dpkg --add-architecture amd64
+          sudo chroot "$PWD/rootfs" apt-get update
+          sudo chroot "$PWD/rootfs" apt-get install -y --no-install-recommends libc6:amd64 libgcc-s1:amd64 libstdc++6:amd64 libunwind8:amd64
+          sudo mkdir -p rootfs/opt/playforge rootfs/github/home rootfs/home/probe
+          tar -tzf wine-bookworm.tar.gz > proot-wine-archive.log
+          grep -E "ntdll\\.so|/bin/wine$" proot-wine-archive.log || true
+          sudo tar -C rootfs/github/home -xzf wine-bookworm.tar.gz
+          find rootfs/github/home/wine-wow64 -name ntdll.so -ls
+          sudo chroot "$PWD/rootfs" apt-get install -y --no-install-recommends binutils file
+          sudo tar -C rootfs/opt/playforge -xzf box64-bookworm-arm64.tar.gz
+          sudo cp probe32.exe probe64.exe rootfs/home/probe/
+          sudo chown -R "$(id -u):$(id -g)" rootfs
+      - name: Build newer Box64 inside Debian 12
+        run: |
+          set -euo pipefail
+          git init box64-new
+          git -C box64-new fetch --depth 1 https://github.com/ptitSeb/box64.git 76a690cf67ccdfd45900751873d972954001b12c
+          git -C box64-new checkout --detach FETCH_HEAD
+          git -C box64-new rev-parse HEAD | tee proot-box64-source.log
+          sudo cp -a box64-new rootfs/tmp/box64-new
+          sudo chroot "$PWD/rootfs" apt-get install -y --no-install-recommends build-essential cmake python3 git
+          sudo chroot "$PWD/rootfs" cmake -S /tmp/box64-new -B /tmp/box64-new/build -DARM_DYNAREC=ON -DCMAKE_BUILD_TYPE=Release
+          sudo chroot "$PWD/rootfs" cmake --build /tmp/box64-new/build -j4
+          sudo mv rootfs/opt/playforge/bin/box64 rootfs/opt/playforge/bin/box64-v040
+          sudo install -m755 rootfs/tmp/box64-new/build/box64 rootfs/opt/playforge/bin/box64
+          sudo chroot "$PWD/rootfs" /opt/playforge/bin/box64 -v
+          sudo chown -R "$(id -u):$(id -g)" rootfs
+      - name: Build upstream PRoot and verify native rootfs control
+        run: |
+          set -euo pipefail
+          sudo chroot "$PWD/rootfs" /bin/true
+          sudo apt-get install -y git build-essential pkg-config libtalloc-dev libarchive-dev libseccomp-dev
+          git init proot-src
+          git -C proot-src fetch --depth 1 https://github.com/proot-me/proot.git 25dc6a3134891f98a79f57ce1c2c1b23ff15cad1
+          git -C proot-src checkout --detach FETCH_HEAD
+          git -C proot-src rev-parse HEAD | tee proot-source.log
+          make -C proot-src/src -j2
+          test -x proot-src/src/proot
+          mkdir -p "$RUNNER_TEMP/playforge-tools"
+          install -m755 proot-src/src/proot "$RUNNER_TEMP/playforge-tools/proot"
+          echo "$RUNNER_TEMP/playforge-tools" >> "$GITHUB_PATH"
+      - name: Compare Wine symbol resolution outside PRoot
+        run: |
+          set -euo pipefail
+          root="$PWD/rootfs"
+          sudo mkdir -p "$root/home/probe"
+          for engine in box64 box64-v040; do
+            for mode in default global; do
+              opts=()
+              if [ "$mode" = global ]; then opts+=(BOX64_DLSYM_ERROR=1 BOX64_LD_PRELOAD=/github/home/wine-wow64/lib/wine/x86_64-unix/ntdll.so); fi
+              set +e
+              sudo timeout 90s chroot "$root" /usr/bin/env -i HOME=/home/probe PATH=/usr/bin:/bin BOX64_LOG=1 BOX64_LD_LIBRARY_PATH=/github/home/wine-wow64/lib/wine/x86_64-unix:/usr/lib/x86_64-linux-gnu "${opts[@]}" "/opt/playforge/bin/$engine" /github/home/wine-wow64/bin/wine --version 2>&1 | tee "proot-control-$engine-$mode.log"
+              rc=${PIPESTATUS[0]}
+              set -e
+              echo "CONTROL $engine $mode exit=$rc" | tee -a proot-control-summary.log
+            done
+          done
+      - name: Run rootless PRoot integration
+        run: |
+          set -euo pipefail
+          test "$(id -u)" != 0
+          uname -a
+          command -v proot
+          proot --version
+          unset PROOT_NO_SECCOMP
+          root="$PWD/rootfs"
+          mode=default
+          if ! timeout 30s proot -v 1 -r "$root" -w / /bin/true > proot-default.log 2>&1; then
+            cat proot-default.log
+            export PROOT_NO_SECCOMP=1
+            mode=no-seccomp
+            timeout 30s proot -v 1 -r "$root" -w / /bin/true > proot-fallback.log 2>&1 || { cat proot-fallback.log; exit 1; }
+          fi
+          echo "PRoot mode: $mode"
+          echo PLAYFORGE_PROOT_TRUE_OK
+          timeout 30s proot -r "$root" -w / /bin/bash -c "echo PLAYFORGE_PROOT_SHELL_OK"
+          timeout 30s proot -r "$root" -b /dev -b /proc -b /sys -w /home/probe /usr/bin/id
+          timeout 30s proot -r "$root" -b /dev -b /proc -b /sys -w /home/probe /opt/playforge/bin/box64 -v
+          engine=box64
+          preload=on
+          unset PROOT_NO_SECCOMP
+          proot -r "$root" -b /dev -b /proc -b /sys -w /home/probe /usr/bin/env -i HOME=/home/probe PATH=/opt/playforge/bin:/github/home/wine-wow64/bin:/usr/bin:/bin PF_ENGINE="$engine" PF_PRELOAD="$preload" WINEPREFIX=/home/probe/prefix WINEDLLOVERRIDES='mscoree,mshtml=' WINEDEBUG=-all /bin/bash -s <<'GUEST' 2>&1 | tee proot-integration.log
+          set -euo pipefail
+          ldd --version
+          box64 -v
+          echo PLAYFORGE_PROOT_BOX64_OK
+          # Explicit wrappers avoid requiring host binfmt registration.
+          mkdir -p /home/probe/bin
+          for name in wine wineserver; do
+            printf '#!/bin/sh\n' > "/home/probe/bin/$name"
+            if [ "$name" = wine ] && [ "$PF_PRELOAD" = on ]; then
+              printf 'export BOX64_LD_PRELOAD=/github/home/wine-wow64/lib/wine/x86_64-unix/ntdll.so\n' >> "/home/probe/bin/$name"
+            else
+              printf 'unset BOX64_LD_PRELOAD\n' >> "/home/probe/bin/$name"
+            fi
+            printf 'exec /opt/playforge/bin/%s /github/home/wine-wow64/bin/%s "$@"\n' "$PF_ENGINE" "$name" >> "/home/probe/bin/$name"
+            chmod +x "/home/probe/bin/$name"
+          done
+          export PATH=/home/probe/bin:$PATH
+          export WINESERVER=/home/probe/bin/wineserver
+          export WINELOADER=/home/probe/bin/wine
+          export BOX64_PATH=/github/home/wine-wow64/bin
+          export BOX64_LD_LIBRARY_PATH=/github/home/wine-wow64/lib/wine/x86_64-unix:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu
+          export BOX64_LOG=1
+          export BOX64_DLSYM_ERROR=1
+          wine_root=/github/home/wine-wow64
+          ls -ld "$wine_root" "$wine_root/lib" "$wine_root/lib/wine" || true
+          find "$wine_root" -name 'ntdll.so' -ls
+          ntdll="$wine_root/lib/wine/x86_64-unix/ntdll.so"
+          printf 'NTDLL path: %s\n' "$ntdll"
+          stat "$ntdll"
+          if test -r "$ntdll"; then echo ACCESS_OK; else echo ACCESS_CHECK_FAILED; fi
+          if ! sha256sum "$ntdll"; then
+            echo PLAYFORGE_NTDLL_OPEN_FAILED
+            exit 1
+          fi
+          echo PLAYFORGE_NTDLL_OPEN_OK
+          file "$ntdll"
+          readelf -d "$ntdll" | grep NEEDED || true
+          readelf --dyn-syms --wide "$ntdll" | grep -w __wine_main || { echo PLAYFORGE_WINE_MAIN_EXPORT_MISSING; exit 1; }
+          echo PLAYFORGE_WINE_MAIN_EXPORT_OK
+          export BOX64_LD_LIBRARY_PATH="$(dirname "$ntdll"):$BOX64_LD_LIBRARY_PATH"
+          echo PLAYFORGE_NTDLL_READABLE_OK
+          export LIBGL_ALWAYS_SOFTWARE=1
+          xvfb-run -a /bin/bash -euo pipefail <<'TEST'
+          trap 'timeout 30s wineserver -k || true' EXIT
+          timeout 60s wine --version
+          timeout 300s wine wineboot.exe --init
+          timeout 120s wineserver -w
+          echo PLAYFORGE_PROOT_PREFIX_OK
+          for bits in 64 32; do
+            timeout 120s wine "/home/probe/probe$bits.exe" 2>&1 | tr -d '\r' | tee "pe$bits.log"
+            grep -Fx "PLAYFORGE_PE_${bits}_OK" "pe$bits.log"
+          done
+          echo PLAYFORGE_BOOKWORM_PROOT_OK
+          TEST
+          GUEST
+          grep -Fx PLAYFORGE_BOOKWORM_PROOT_OK proot-integration.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bookworm-proot-logs
+          path: proot-*.log
+          if-no-files-found: ignore
+      - name: Package validated Linux runtime candidate
+        run: |
+          set -euo pipefail
+          grep -Fx PLAYFORGE_BOOKWORM_PROOT_OK proot-integration.log
+          mkdir -p candidate
+          sudo mkdir -p rootfs/opt/playforge/launch
+          sudo cp rootfs/home/probe/bin/wine rootfs/home/probe/bin/wineserver rootfs/opt/playforge/launch/
+          sudo rm -rf rootfs/home/probe rootfs/tmp/box64-new
+          sudo rm -f rootfs/opt/playforge/bin/box64-v040
+          sudo tar --numeric-owner --owner=0 --group=0 -C rootfs -cf - . | zstd -T0 -3 -o candidate/bookworm-wow64-arm64.tar.zst
+          cp proot-box64-source.log proot-source.log proot-integration.log candidate/
+          (cd candidate && sha256sum bookworm-wow64-arm64.tar.zst > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: validated-bookworm-wow64-arm64-candidate
+          path: candidate/
+          if-no-files-found: error

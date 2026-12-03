@@ -1,0 +1,50 @@
+name: PlayForge runtime distribution review
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: validated-bookworm-wow64-arm64-candidate
+          run-id: '47201340127'
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify candidate and provenance
+        run: |
+          set -euo pipefail
+          cd candidate
+          sha256sum -c SHA256SUMS
+          grep -Fx PLAYFORGE_BOOKWORM_PROOT_OK proot-integration.log
+          grep -Fx PLAYFORGE_PE_64_OK proot-integration.log
+          grep -Fx PLAYFORGE_PE_32_OK proot-integration.log
+          cat proot-box64-source.log proot-source.log
+      - name: Review distribution metadata without executing runtime
+        run: |
+          set -euo pipefail
+          mkdir report
+          zstd -dc candidate/bookworm-wow64-arm64.tar.zst | python3 -c '
+          import tarfile,sys,json,posixpath
+          entries={}
+          findings=[]
+          for m in tarfile.open(fileobj=sys.stdin.buffer,mode="r|"):
+              p=posixpath.normpath(m.name)
+              if p.startswith("/") or p==".." or p.startswith("../"): raise ValueError(m.name)
+              if p in entries: raise ValueError("duplicate "+p)
+              entries[p]=m
+              if m.isdev() or m.isfifo(): findings.append(["exclude special",p])
+              if m.mode & 0o6000: findings.append(["review mode",p,oct(m.mode)])
+              if m.issym() or m.islnk():
+                  target=posixpath.normpath(posixpath.join(posixpath.dirname(p) if m.issym() else "",m.linkname))
+                  findings.append(["review link",p,m.linkname,target])
+          print(json.dumps(findings,indent=2))
+          ' > report/distribution-review.json
+          cp candidate/SHA256SUMS report/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distribution-review
+          path: report/

@@ -68,7 +68,7 @@ jobs:
             read -r name major minor <<< "$spec"
             if [ ! -e "host/dev/$name" ]; then sudo mknod -m 666 "host/dev/$name" c "$major" "$minor"; fi
           done
-          sudo install -d -o 1000 -g 1000 -m 700 host/home/playforge
+          sudo install -d -o 1000 -g 1000 -m 700 host/home/playforge host/home/playforge/playforge-ci-prefix
           sudo mount --bind "$PWD/wine" host/mnt/wine
           trap 'sudo umount host/mnt/wine' EXIT
           sudo timeout 30s chroot "$PWD/host" /usr/local/bin/box64 --version

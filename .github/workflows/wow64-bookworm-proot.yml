@@ -1,0 +1,77 @@
+name: Debian 12 rootless PRoot Wine integration
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  rootless:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine-bookworm-wow64
+          run-id: 47176279399
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: box64-bookworm-arm64
+          run-id: 47176279399
+          github-token: ${{ github.token }}
+      - name: Prepare Debian ARM64 rootfs
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          sha256sum -c BOX64_SHA256SUMS
+          sudo apt-get update
+          sudo apt-get install -y proot debootstrap
+          sudo debootstrap --arch=arm64 --variant=minbase bookworm "$PWD/rootfs" https://deb.debian.org/debian
+          sudo chroot "$PWD/rootfs" apt-get update
+          sudo chroot "$PWD/rootfs" apt-get install -y --no-install-recommends xvfb xauth libx11-6 libxext6 libfreetype6 libfontconfig1 libvulkan1 libgl1 libxrender1 libxi6 libxcursor1 libxrandr2 libxfixes3 libdbus-1-3 libgnutls30 libasound2 libgl1-mesa-dri mesa-vulkan-drivers
+          sudo mkdir -p rootfs/opt/playforge rootfs/github/home rootfs/home/probe
+          sudo tar -C rootfs/github/home -xzf wine-bookworm.tar.gz
+          sudo tar -C rootfs/opt/playforge -xzf box64-bookworm-arm64.tar.gz
+          sudo cp probe32.exe probe64.exe rootfs/home/probe/
+          sudo chown -R "$(id -u):$(id -g)" rootfs
+      - name: Run rootless PRoot integration
+        run: |
+          set -euo pipefail
+          test "$(id -u)" != 0
+          export PROOT_NO_SECCOMP=1
+          proot -0 -r "$PWD/rootfs" -b /dev -b /proc -w /home/probe /usr/bin/env -i HOME=/home/probe PATH=/opt/playforge/bin:/github/home/wine-wow64/bin:/usr/bin:/bin WINEPREFIX=/home/probe/prefix WINEDLLOVERRIDES='mscoree,mshtml=' WINEDEBUG=-all /bin/bash -s <<'GUEST' 2>&1 | tee proot-integration.log
+          set -euo pipefail
+          ldd --version
+          box64 -v
+          echo PLAYFORGE_PROOT_BOX64_OK
+          # Explicit wrappers avoid requiring host binfmt registration.
+          mkdir -p /home/probe/bin
+          for name in wine wineserver; do
+            printf '#!/bin/sh\nexec /opt/playforge/bin/box64 /github/home/wine-wow64/bin/%s "$@"\n' "$name" > "/home/probe/bin/$name"
+            chmod +x "/home/probe/bin/$name"
+          done
+          export PATH=/home/probe/bin:$PATH
+          export WINESERVER=/home/probe/bin/wineserver
+          export WINELOADER=/home/probe/bin/wine
+          export BOX64_PATH=/github/home/wine-wow64/bin
+          export LIBGL_ALWAYS_SOFTWARE=1
+          xvfb-run -a /bin/bash -euo pipefail <<'TEST'
+          trap 'timeout 30s wineserver -k || true' EXIT
+          timeout 60s wine --version
+          timeout 300s wine wineboot.exe --init
+          timeout 120s wineserver -w
+          echo PLAYFORGE_PROOT_PREFIX_OK
+          for bits in 64 32; do
+            timeout 120s wine "/home/probe/probe$bits.exe" 2>&1 | tr -d '\r' | tee "pe$bits.log"
+            grep -Fx "PLAYFORGE_PE_${bits}_OK" "pe$bits.log"
+          done
+          echo PLAYFORGE_BOOKWORM_PROOT_OK
+          TEST
+          GUEST
+          grep -Fx PLAYFORGE_BOOKWORM_PROOT_OK proot-integration.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bookworm-proot-logs
+          path: proot-integration.log
+          if-no-files-found: ignore

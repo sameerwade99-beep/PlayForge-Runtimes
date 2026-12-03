@@ -60,9 +60,9 @@ jobs:
           uname -a
           command -v proot
           proot --version
-          unset PROOT_NO_SECCOMP
+          export PROOT_NO_SECCOMP=1
           root="$PWD/rootfs"
-          mode=default
+          mode=no-seccomp
           if ! timeout 30s proot -v 1 -r "$root" -w / /bin/true > proot-default.log 2>&1; then
             cat proot-default.log
             export PROOT_NO_SECCOMP=1
@@ -90,7 +90,7 @@ jobs:
           export WINELOADER=/home/probe/bin/wine
           export BOX64_PATH=/github/home/wine-wow64/bin
           export BOX64_LD_LIBRARY_PATH=/github/home/wine-wow64/lib/wine/x86_64-unix:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu
-          export BOX64_LOG=2
+          export BOX64_LOG=1
           export BOX64_DLSYM_ERROR=1
           wine_root=/github/home/wine-wow64
           ls -ld "$wine_root" "$wine_root/lib" "$wine_root/lib/wine" || true
@@ -106,12 +106,15 @@ jobs:
           echo PLAYFORGE_NTDLL_OPEN_OK
           file "$ntdll"
           readelf -d "$ntdll" | grep NEEDED || true
+          readelf --dyn-syms --wide "$ntdll" | grep -w __wine_main || { echo PLAYFORGE_WINE_MAIN_EXPORT_MISSING; exit 1; }
+          echo PLAYFORGE_WINE_MAIN_EXPORT_OK
           export BOX64_LD_LIBRARY_PATH="$(dirname "$ntdll"):$BOX64_LD_LIBRARY_PATH"
           echo PLAYFORGE_NTDLL_READABLE_OK
           export LIBGL_ALWAYS_SOFTWARE=1
           xvfb-run -a /bin/bash -euo pipefail <<'TEST'
           trap 'timeout 30s wineserver -k || true' EXIT
           if ! timeout 60s wine --version; then
+            export BOX64_LOG=2
             echo PLAYFORGE_WINE_DEFAULT_FAILED
             export BOX64_DYNAREC=0
             timeout 90s wine --version

@@ -38,8 +38,23 @@ jobs:
         run: |
           set -euo pipefail
           test "$(id -u)" != 0
-          export PROOT_NO_SECCOMP=1
-          proot -0 -r "$PWD/rootfs" -b /dev -b /proc -w /home/probe /usr/bin/env -i HOME=/home/probe PATH=/opt/playforge/bin:/github/home/wine-wow64/bin:/usr/bin:/bin WINEPREFIX=/home/probe/prefix WINEDLLOVERRIDES='mscoree,mshtml=' WINEDEBUG=-all /bin/bash -s <<'GUEST' 2>&1 | tee proot-integration.log
+          uname -a
+          proot --version
+          unset PROOT_NO_SECCOMP
+          root="$PWD/rootfs"
+          mode=default
+          if ! timeout 30s proot -v 1 -r "$root" -w / /bin/true > proot-default.log 2>&1; then
+            cat proot-default.log
+            export PROOT_NO_SECCOMP=1
+            mode=no-seccomp
+            timeout 30s proot -v 1 -r "$root" -w / /bin/true > proot-fallback.log 2>&1 || { cat proot-fallback.log; exit 1; }
+          fi
+          echo "PRoot mode: $mode"
+          echo PLAYFORGE_PROOT_TRUE_OK
+          timeout 30s proot -r "$root" -w / /bin/bash -c "echo PLAYFORGE_PROOT_SHELL_OK"
+          timeout 30s proot -r "$root" -b /dev -b /proc -w /home/probe /usr/bin/id
+          timeout 30s proot -r "$root" -b /dev -b /proc -w /home/probe /opt/playforge/bin/box64 -v
+          proot -r "$root" -b /dev -b /proc -w /home/probe /usr/bin/env -i HOME=/home/probe PATH=/opt/playforge/bin:/github/home/wine-wow64/bin:/usr/bin:/bin WINEPREFIX=/home/probe/prefix WINEDLLOVERRIDES='mscoree,mshtml=' WINEDEBUG=-all /bin/bash -s <<'GUEST' 2>&1 | tee proot-integration.log
           set -euo pipefail
           ldd --version
           box64 -v
@@ -73,5 +88,5 @@ jobs:
         if: always()
         with:
           name: bookworm-proot-logs
-          path: proot-integration.log
+          path: proot-*.log
           if-no-files-found: ignore

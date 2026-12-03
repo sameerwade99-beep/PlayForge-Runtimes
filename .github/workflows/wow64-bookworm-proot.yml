@@ -33,7 +33,11 @@ jobs:
           sudo chroot "$PWD/rootfs" apt-get update
           sudo chroot "$PWD/rootfs" apt-get install -y --no-install-recommends libc6:amd64 libgcc-s1:amd64 libstdc++6:amd64 libunwind8:amd64
           sudo mkdir -p rootfs/opt/playforge rootfs/github/home rootfs/home/probe
+          tar -tzf wine-bookworm.tar.gz > proot-wine-archive.log
+          grep -E "ntdll\\.so|/bin/wine$" proot-wine-archive.log || true
           sudo tar -C rootfs/github/home -xzf wine-bookworm.tar.gz
+          find rootfs/github/home/wine-wow64 -name ntdll.so -ls
+          sudo chroot "$PWD/rootfs" apt-get install -y --no-install-recommends binutils file
           sudo tar -C rootfs/opt/playforge -xzf box64-bookworm-arm64.tar.gz
           sudo cp probe32.exe probe64.exe rootfs/home/probe/
           sudo chown -R "$(id -u):$(id -g)" rootfs
@@ -88,8 +92,23 @@ jobs:
           export BOX64_LD_LIBRARY_PATH=/github/home/wine-wow64/lib/wine/x86_64-unix:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu
           export BOX64_LOG=2
           export BOX64_DLSYM_ERROR=1
-          test -r /github/home/wine-wow64/lib/wine/x86_64-unix/ntdll.so
-          box64 /lib64/ld-linux-x86-64.so.2 --list /github/home/wine-wow64/lib/wine/x86_64-unix/ntdll.so || true
+          wine_root=/github/home/wine-wow64
+          ls -ld "$wine_root" "$wine_root/lib" "$wine_root/lib/wine" || true
+          find "$wine_root" -name 'ntdll.so' -ls
+          ntdll=$(find "$wine_root" -name ntdll.so -print -quit)
+          if [ -z "$ntdll" ] || [ ! -r "$ntdll" ]; then
+            echo PLAYFORGE_NTDLL_MISSING_OR_UNREADABLE
+            exit 1
+          fi
+          file "$ntdll"
+          readelf -d "$ntdll" | grep NEEDED || true
+          export BOX64_LD_LIBRARY_PATH="$(dirname "$ntdll"):$BOX64_LD_LIBRARY_PATH"
+          expected="$wine_root/lib/wine/x86_64-unix/ntdll.so"
+          if [ ! -e "$expected" ]; then
+            mkdir -p "$(dirname "$expected")"
+            rmdir "$(dirname "$expected")" 2>/dev/null && ln -s "$(dirname "$ntdll")" "$(dirname "$expected")" || { echo "Cannot safely alias Wine library directory"; exit 1; }
+          fi
+          echo PLAYFORGE_NTDLL_READABLE_OK
           export LIBGL_ALWAYS_SOFTWARE=1
           xvfb-run -a /bin/bash -euo pipefail <<'TEST'
           trap 'timeout 30s wineserver -k || true' EXIT

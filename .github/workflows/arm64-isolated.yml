@@ -204,6 +204,21 @@ jobs:
                 cat d3d11.log
                 echo "::warning::D3D11 probe failed; validated GUI baseline remains intact"
               fi
+              # Test official DXVK in an app-local directory; do not replace Wine DLLs.
+              curl --fail --location --retry 3 https://github.com/doitsujin/dxvk/releases/download/v2.3.1/dxvk-2.3.1.tar.gz -o dxvk.tar.gz
+              echo '3d8e73e574bc0666aa965ddb37c7e4126f831d2d82c4068740fe1463075b4c76  dxvk.tar.gz' | sha256sum -c -
+              mkdir dxvk
+              tar --no-same-owner -xf dxvk.tar.gz -C dxvk
+              sudo install -d -o 1000 -g 1000 host/home/playforge/playforge-dxvk
+              sudo install -m 644 dxvk/dxvk-2.3.1/x64/{d3d11,dxgi}.dll host/home/playforge/playforge-dxvk/
+              sudo install -m 755 /tmp/playforge-d3d.exe host/home/playforge/playforge-dxvk/playforge-d3d.exe
+              if sudo timeout 60s chroot --userspec=1000:1000 "$PWD/host" /usr/bin/env -i DISPLAY=:92 HOME=/home/playforge USER=playforge PATH=/usr/local/bin:/usr/bin:/bin WINEPREFIX=/home/playforge/playforge-ci-prefix WINEARCH=win64 WINESERVER=/usr/local/bin/playforge-wineserver WINEDEBUG=-all BOX64_LOG=0 BOX64_DYNAREC=0 WINEDLLOVERRIDES=d3d11,dxgi=n DXVK_LOG_LEVEL=info DXVK_LOG_PATH=/home/playforge BOX64_LD_LIBRARY_PATH=/mnt/wine/lib/x86_64-linux-gnu:/mnt/wine/usr/lib/x86_64-linux-gnu WINEDLLPATH=/mnt/wine/usr/lib/x86_64-linux-gnu/wine/x86_64-unix /usr/local/bin/box64 /mnt/wine/usr/lib/wine/wine64 /home/playforge/playforge-dxvk/playforge-d3d.exe > dxvk-probe.log 2>&1 && grep -Fx PLAYFORGE_D3D11_DEVICE_OK <(tr -d '\r' < dxvk-probe.log) && sudo grep -h 'DXVK: v2.3.1' host/home/playforge/*_d3d11.log; then
+                echo PLAYFORGE_DXVK_PROBE_PASS
+              else
+                cat dxvk-probe.log
+                sudo find host/home/playforge -maxdepth 1 -name '*_d3d11.log' -exec cat {} \;
+                echo "::warning::DXVK probe failed; WineD3D baseline remains intact"
+              fi
               exit 0
             fi
             sleep 2

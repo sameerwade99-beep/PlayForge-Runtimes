@@ -1,0 +1,134 @@
+name: Wine WoW64 Box64 ARM64 integration
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-wine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Build upstream Wine 10.0 in new WoW64 mode
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential flex bison gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 git xvfb xauth libx11-dev libxext-dev libfreetype-dev libfontconfig-dev libvulkan-dev libgl-dev libxrender-dev libxi-dev libxcursor-dev libxrandr-dev libxfixes-dev libdbus-1-dev libgnutls28-dev libasound2-dev
+          git clone --depth 1 --branch wine-10.0 https://gitlab.winehq.org/wine/wine.git wine-src
+          git -C wine-src rev-parse HEAD
+          mkdir wine-build
+          cd wine-build
+          ../wine-src/configure --enable-archs=i386,x86_64 --prefix="$HOME/wine-wow64"
+          make -j2
+          make install
+      - name: Verify both PE architectures in a fresh prefix
+        run: |
+          set -euo pipefail
+          cat > probe.c <<'EOF'
+          #include <stdio.h>
+          int main(void) {
+            printf("PLAYFORGE_PE_%u_OK\n", (unsigned)(sizeof(void*) * 8));
+            return 0;
+          }
+          EOF
+          i686-w64-mingw32-gcc probe.c -o probe32.exe
+          x86_64-w64-mingw32-gcc probe.c -o probe64.exe
+          export WINEPREFIX="$RUNNER_TEMP/playforge-wow64"
+          unset WINEARCH
+          export WINEDEBUG=+timestamp,+service,+rpc
+          export WINEDLLOVERRIDES='mscoree,mshtml='
+          export PATH="$HOME/wine-wow64/bin:$PATH"
+          command -v wine wineserver wineboot
+          wine --version
+          for arch in i386 x86_64; do
+            for dll in ntdll kernel32 kernelbase; do
+              f="$HOME/wine-wow64/lib/wine/${arch}-windows/$dll.dll"
+              test -s "$f"
+              file "$f"
+            done
+          done
+          xvfb-run -a bash -euo pipefail <<'TEST'
+          trap 'wineserver -k || true; wineserver -w || true' EXIT
+          if ! timeout 300s wineboot --init > wineboot.log 2>&1; then
+            grep -Ei 'err:|failed|timeout' wineboot.log | tail -n 100 || true
+            tail -n 100 wineboot.log
+            exit 1
+          fi
+          timeout 120s wineserver -w
+          echo PLAYFORGE_WOW64_PREFIX_INITIALIZED
+          for dir in system32 syswow64; do
+            for dll in ntdll kernel32 kernelbase; do
+              f="$WINEPREFIX/drive_c/windows/$dir/$dll.dll"
+              test -s "$f"
+              file "$f"
+            done
+          done
+          export WINEDEBUG=-all
+          timeout 120s wine "$PWD/probe64.exe" 2>&1 | tr -d '\r' | tee pe64.log
+          grep -Fx PLAYFORGE_PE_64_OK pe64.log
+          timeout 120s wine "$PWD/probe32.exe" 2>&1 | tr -d '\r' | tee pe32.log
+          grep -Fx PLAYFORGE_PE_32_OK pe32.log
+          echo PLAYFORGE_WOW64_X86_BASELINE_OK
+          TEST
+      - name: Package verified Wine and probes
+        run: |
+          set -euo pipefail
+          tar -C "$HOME" -czf wine-wow64.tar.gz wine-wow64
+          sha256sum wine-wow64.tar.gz probe32.exe probe64.exe > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine-wow64-x86_64
+          path: |
+            wine-wow64.tar.gz
+            probe32.exe
+            probe64.exe
+            SHA256SUMS
+  arm64:
+    needs: build-wine
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine-wow64-x86_64
+      - name: Build Box64 on native ARM64
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sha256sum -c SHA256SUMS
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake git python3 binfmt-support xvfb xauth libx11-6 libxext6 libfreetype6 libfontconfig1 libvulkan1 libgl1 libxrender1 libxi6 libxcursor1 libxrandr2 libxfixes3 libdbus-1-3 libgnutls30t64 libasound2t64
+          git clone --depth 1 --branch v0.4.0 https://github.com/ptitSeb/box64.git
+          git -C box64 rev-parse HEAD
+          cmake -S box64 -B box64/build -DARM_DYNAREC=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build box64/build -j2
+          sudo cmake --install box64/build
+          sudo systemctl restart systemd-binfmt
+          box64 -v
+          tar -C "$HOME" -xzf wine-wow64.tar.gz
+      - name: Verify Wine WoW64 under Box64
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/wine-wow64/bin:$PATH"
+          export WINEPREFIX="$RUNNER_TEMP/playforge-arm64"
+          export WINEDLLOVERRIDES='mscoree,mshtml='
+          export BOX64_LOG=1
+          export WINEDEBUG=-all
+          unset WINEARCH
+          xvfb-run -a bash -euo pipefail <<'TEST'
+          trap 'timeout 30s wineserver -k || true' EXIT
+          timeout 60s wine --version
+          timeout 300s wineboot --init
+          timeout 120s wineserver -w
+          echo PLAYFORGE_ARM64_PREFIX_INITIALIZED
+          timeout 120s wine "$PWD/probe64.exe" 2>&1 | tr -d '\r' | tee arm64-pe64.log
+          grep -Fx PLAYFORGE_PE_64_OK arm64-pe64.log
+          timeout 120s wine "$PWD/probe32.exe" 2>&1 | tr -d '\r' | tee arm64-pe32.log
+          grep -Fx PLAYFORGE_PE_32_OK arm64-pe32.log
+          echo PLAYFORGE_WOW64_BOX64_ARM64_OK
+          TEST
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arm64-probe-logs
+          path: arm64-*.log
+          if-no-files-found: ignore

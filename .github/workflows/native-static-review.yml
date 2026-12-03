@@ -50,6 +50,10 @@ jobs:
                                       tmp.write(data); tmp.flush()
                                       subprocess.run(["readelf","-W","-h","-l","-d","-n",tmp.name], stdout=out, stderr=out, check=True)
           PY
+      - name: Print static report for review
+        run: |
+          cat review/archive-hashes.txt
+          cat review/elf-report.txt
       - uses: actions/upload-artifact@v4
         with:
           name: native-static-review

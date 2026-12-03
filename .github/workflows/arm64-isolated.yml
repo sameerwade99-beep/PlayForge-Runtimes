@@ -114,6 +114,17 @@ jobs:
           trap 'sudo umount host/sys || true; sudo umount host/proc || true; sudo umount host/mnt/wine || true' EXIT
           sudo mount -t proc -o ro,nosuid,nodev,noexec proc host/proc
           sudo mount -t sysfs -o ro,nosuid,nodev,noexec sysfs host/sys
+          # Install Debian-native graphics dependencies in the disposable guest, not Ubuntu binaries.
+          sudo cp -L /etc/resolv.conf host/etc/resolv.conf
+          sudo timeout 300s chroot "$PWD/host" /usr/bin/apt-get update
+          sudo timeout 600s chroot "$PWD/host" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers vulkan-tools libxinerama1 libxrender1 libxcomposite1 libxi6 libxcursor1 libsdl2-2.0-0 libgl1-mesa-dri
+          sudo install -d -o 1000 -g 1000 -m 700 host/home/playforge/xdg
+          guest_icd="$(find host/usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -n "$guest_icd"
+          guest_icd="/${guest_icd#host/}"
+          sudo timeout 90s chroot --userspec=1000:1000 "$PWD/host" /usr/bin/env -i PATH=/usr/bin:/bin HOME=/home/playforge XDG_RUNTIME_DIR=/home/playforge/xdg VK_ICD_FILENAMES="$guest_icd" vulkaninfo --summary | tee guest-vulkan.log
+          grep -i llvmpipe guest-vulkan.log
+          echo PLAYFORGE_GUEST_VULKAN_OK
           sudo timeout 30s chroot "$PWD/host" /usr/local/bin/box64 --version
           echo PLAYFORGE_BOX64_LINUX_OK
           test -f wine/usr/lib/wine/wineserver64
@@ -213,12 +224,13 @@ jobs:
               sudo install -d -o 1000 -g 1000 host/home/playforge/playforge-dxvk
               sudo install -m 644 dxvk/dxvk-2.6.2/x64/{d3d11,dxgi}.dll host/home/playforge/playforge-dxvk/
               sudo install -m 755 /tmp/playforge-d3d.exe host/home/playforge/playforge-dxvk/playforge-d3d.exe
-              if sudo timeout 60s chroot --userspec=1000:1000 "$PWD/host" /usr/bin/env -i DISPLAY=:92 HOME=/home/playforge USER=playforge PATH=/usr/local/bin:/usr/bin:/bin WINEPREFIX=/home/playforge/playforge-ci-prefix WINEARCH=win64 WINESERVER=/usr/local/bin/playforge-wineserver WINEDEBUG=-all BOX64_LOG=0 BOX64_DYNAREC=0 WINEDLLOVERRIDES=d3d11,dxgi=n DXVK_LOG_LEVEL=info DXVK_LOG_PATH=/home/playforge BOX64_LD_LIBRARY_PATH=/mnt/wine/lib/x86_64-linux-gnu:/mnt/wine/usr/lib/x86_64-linux-gnu WINEDLLPATH=/mnt/wine/usr/lib/x86_64-linux-gnu/wine/x86_64-unix /usr/local/bin/box64 /mnt/wine/usr/lib/wine/wine64 /home/playforge/playforge-dxvk/playforge-d3d.exe > dxvk-probe.log 2>&1 && grep -Fx PLAYFORGE_D3D11_DEVICE_OK <(tr -d '\r' < dxvk-probe.log) && sudo grep -h 'DXVK: v2.6.2' host/home/playforge/*_d3d11.log; then
+              if sudo timeout 60s chroot --userspec=1000:1000 "$PWD/host" /usr/bin/env -i DISPLAY=:92 HOME=/home/playforge USER=playforge PATH=/usr/local/bin:/usr/bin:/bin WINEPREFIX=/home/playforge/playforge-ci-prefix WINEARCH=win64 WINESERVER=/usr/local/bin/playforge-wineserver WINEDEBUG=-all BOX64_LOG=0 BOX64_DYNAREC=0 VK_ICD_FILENAMES="$guest_icd" XDG_RUNTIME_DIR=/home/playforge/xdg WINEDLLOVERRIDES=d3d11,dxgi=n DXVK_LOG_LEVEL=info DXVK_LOG_PATH=/home/playforge BOX64_LD_LIBRARY_PATH=/mnt/wine/lib/x86_64-linux-gnu:/mnt/wine/usr/lib/x86_64-linux-gnu WINEDLLPATH=/mnt/wine/usr/lib/x86_64-linux-gnu/wine/x86_64-unix /usr/local/bin/box64 /mnt/wine/usr/lib/wine/wine64 /home/playforge/playforge-dxvk/playforge-d3d.exe > dxvk-probe.log 2>&1 && grep -Fx PLAYFORGE_D3D11_DEVICE_OK <(tr -d '\r' < dxvk-probe.log) && sudo grep -h 'DXVK: v2.6.2' host/home/playforge/*_d3d11.log; then
                 echo PLAYFORGE_DXVK_PROBE_PASS
               else
                 cat dxvk-probe.log
                 sudo find host/home/playforge -maxdepth 1 -name '*_d3d11.log' -exec cat {} \;
-                echo "::warning::DXVK probe failed; WineD3D baseline remains intact"
+                echo "::error::DXVK probe failed; WineD3D baseline remains intact"
+                exit 1
               fi
               exit 0
             fi

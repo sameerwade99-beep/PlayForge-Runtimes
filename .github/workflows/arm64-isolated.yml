@@ -26,7 +26,7 @@ jobs:
       - name: Install isolated test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y proot zstd
+          sudo apt-get install -y zstd
       - name: Extract and test ARM64 Linux and X11
         run: |
           set -euo pipefail
@@ -36,8 +36,8 @@ jobs:
           tar --no-same-owner -xf playforge-x11-arm64.tar.zst -C x11
           tar --no-same-owner -xf playforge-box64-linux-arm64.tar.gz -C box
           test "$(uname -m)" = aarch64
-          timeout 60s proot -r "$PWD/host" -w / /bin/sh -ec 'uname -m; echo PLAYFORGE_ARM64_LINUX_OK'
-          timeout 90s proot -r "$PWD/x11" -w / /bin/sh -ec '
+          sudo timeout 60s chroot "$PWD/host" /bin/sh -ec 'uname -m; echo PLAYFORGE_ARM64_LINUX_OK'
+          sudo timeout 90s chroot "$PWD/x11" /bin/sh -ec '
             Xvfb :91 -screen 0 1280x720x24 -nolisten tcp &
             pid=$!
             trap "kill $pid 2>/dev/null || true" EXIT

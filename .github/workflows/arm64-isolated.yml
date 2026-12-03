@@ -51,6 +51,29 @@ jobs:
             done
             exit 1
           '
+      - name: Test ARM64 Mesa Vulkan and SDL2 in disposable VM
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers vulkan-tools libsdl2-dev
+          export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.aarch64.json
+          test -f "$VK_DRIVER_FILES"
+          vulkaninfo --summary | tee vulkan-summary.log
+          grep -i 'llvmpipe' vulkan-summary.log
+          echo PLAYFORGE_ARM64_SOFTWARE_VULKAN_OK
+          cat > /tmp/playforge-sdl.c <<'EOF'
+          #include <SDL2/SDL.h>
+          int main(void) {
+            if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) return 1;
+            SDL_Window *w = SDL_CreateWindow("PlayForge", 0, 0, 64, 64, SDL_WINDOW_HIDDEN);
+            if (!w) { SDL_Quit(); return 2; }
+            SDL_DestroyWindow(w);
+            SDL_Quit();
+            return 0;
+          }
+          EOF
+          cc /tmp/playforge-sdl.c $(sdl2-config --cflags --libs) -o /tmp/playforge-sdl
+          SDL_VIDEODRIVER=dummy /tmp/playforge-sdl
+          echo PLAYFORGE_ARM64_SDL2_OK
       - name: Inspect Box64 and Wine entry points
         run: |
           set -euo pipefail

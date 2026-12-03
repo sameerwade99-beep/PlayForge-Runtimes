@@ -1,0 +1,74 @@
+name: PlayForge validated runtime static audit
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: validated-bookworm-wow64-arm64-candidate
+          run-id: '47201340127'
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify candidate and provenance
+        run: |
+          set -euo pipefail
+          cd candidate
+          sha256sum -c SHA256SUMS
+          grep -Fx PLAYFORGE_BOOKWORM_PROOT_OK proot-integration.log
+          grep -Fx PLAYFORGE_PE_64_OK proot-integration.log
+          grep -Fx PLAYFORGE_PE_32_OK proot-integration.log
+          cat proot-box64-source.log proot-source.log
+      - name: Audit archive without executing or extracting runtime
+        run: |
+          set -euo pipefail
+          mkdir report
+          zstd -dc candidate/bookworm-wow64-arm64.tar.zst | python3 -c '
+          import tarfile,sys,pathlib,json,hashlib,subprocess,tempfile
+          counts={}
+          risks=[]
+          targets={"opt/playforge/bin/box64","github/home/wine-wow64/bin/wine","github/home/wine-wow64/bin/wineserver","github/home/wine-wow64/lib/wine/x86_64-unix/ntdll.so"}
+          seen=set()
+          archive=tarfile.open(fileobj=sys.stdin.buffer,mode="r|")
+          with open("report/inventory.jsonl","w") as out, open("report/elf.txt","w") as elf:
+              for m in archive:
+                  p=pathlib.PurePosixPath(m.name)
+                  name=str(p)
+                  if p.is_absolute() or ".." in p.parts: risks.append(["unsafe member",m.name])
+                  if m.isdev() or m.isfifo(): risks.append(["special file",name])
+                  if m.mode & 0o6000: risks.append(["setid",name])
+                  if m.issym() or m.islnk():
+                      if m.linkname.startswith("/") or ".." in pathlib.PurePosixPath(m.linkname).parts: risks.append(["link requires containment review",name,m.linkname])
+                  kind="file" if m.isfile() else "link" if m.issym() or m.islnk() else "other"
+                  counts[kind]=counts.get(kind,0)+1
+                  rec=dict(path=name,kind=kind,size=m.size,mode=oct(m.mode),link=m.linkname)
+                  if m.isfile():
+                      f=archive.extractfile(m)
+                      h=hashlib.sha256()
+                      if name in targets:
+                          data=f.read(); h.update(data); seen.add(name)
+                          with tempfile.NamedTemporaryFile() as tmp:
+                              tmp.write(data); tmp.flush()
+                              print(name,file=elf,flush=True)
+                              subprocess.run(["readelf","-W","-h","-l","-d","-n",tmp.name],stdout=elf,stderr=elf,check=True)
+                      else:
+                          for block in iter(lambda:f.read(1048576),b""): h.update(block)
+                      rec["sha256"]=h.hexdigest()
+                  print(json.dumps(rec),file=out)
+          print(json.dumps(dict(counts=counts,findings=risks,missing_targets=sorted(targets-seen)),indent=2))
+          if targets-seen or any(r[0]=="unsafe member" for r in risks): sys.exit(1)
+          ' > report/archive-review.json
+      - name: Preserve provenance and report
+        if: always()
+        run: |
+          mkdir -p report
+          cp candidate/SHA256SUMS candidate/proot-source.log candidate/proot-box64-source.log report/ || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: validated-runtime-static-audit
+          path: report/

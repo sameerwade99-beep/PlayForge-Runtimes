@@ -151,6 +151,27 @@ jobs:
           find host/usr/lib wine/usr/lib -name 'libvulkan.so*' -o -name 'libGL.so*' -o -name 'libSDL2-2.0.so*' -o -name 'libvulkan_lvp.so*'
           find host/usr/share/vulkan wine/usr/share/vulkan -type f -name '*.json' -print 2>/dev/null || true
           echo PLAYFORGE_GAME_PREREQUISITES_INVENTORY_DONE
+          # Compile a real Windows D3D11 device probe for the graphical test below.
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+          cat > /tmp/playforge-d3d.c <<'EOF'
+          #include <windows.h>
+          #include <d3d11.h>
+          #include <stdio.h>
+          int main(void) {
+            ID3D11Device *device = NULL;
+            ID3D11DeviceContext *context = NULL;
+            D3D_FEATURE_LEVEL level;
+            HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &device, &level, &context);
+            printf("D3D11 HRESULT=0x%08lx feature=0x%x\n", (unsigned long)hr, SUCCEEDED(hr) ? (unsigned)level : 0);
+            if (FAILED(hr)) return 1;
+            context->lpVtbl->Release(context);
+            device->lpVtbl->Release(device);
+            puts("PLAYFORGE_D3D11_DEVICE_OK");
+            return 0;
+          }
+          EOF
+          x86_64-w64-mingw32-gcc /tmp/playforge-d3d.c -o /tmp/playforge-d3d.exe -ld3d11
+          sudo install -m 755 /tmp/playforge-d3d.exe host/home/playforge/playforge-d3d.exe
           # Keep the proven CMD test intact; test graphical integration afterwards.
           sudo install -d -m 1777 host/tmp/.X11-unix x11/tmp/.X11-unix
           sudo mount --bind "$PWD/x11/tmp/.X11-unix" host/tmp/.X11-unix
@@ -177,6 +198,12 @@ jobs:
             sudo chroot "$PWD/x11" /usr/bin/env DISPLAY=:92 xwininfo -root -tree > windows.log
             if grep -i 'notepad' windows.log; then
               echo PLAYFORGE_ARM64_WINDOWS_GUI_OK
+              if sudo timeout 60s chroot --userspec=1000:1000 "$PWD/host" /usr/bin/env -i DISPLAY=:92 HOME=/home/playforge USER=playforge PATH=/usr/local/bin:/usr/bin:/bin WINEPREFIX=/home/playforge/playforge-ci-prefix WINEARCH=win64 WINESERVER=/usr/local/bin/playforge-wineserver WINEDEBUG=-all BOX64_LOG=0 BOX64_DYNAREC=0 LIBGL_ALWAYS_SOFTWARE=1 BOX64_LD_LIBRARY_PATH=/mnt/wine/lib/x86_64-linux-gnu:/mnt/wine/usr/lib/x86_64-linux-gnu WINEDLLPATH=/mnt/wine/usr/lib/x86_64-linux-gnu/wine/x86_64-unix /usr/local/bin/box64 /mnt/wine/usr/lib/wine/wine64 /home/playforge/playforge-d3d.exe > d3d11.log 2>&1 && grep -Fx PLAYFORGE_D3D11_DEVICE_OK <(tr -d '\r' < d3d11.log); then
+                echo PLAYFORGE_D3D11_PROBE_PASS
+              else
+                cat d3d11.log
+                echo "::warning::D3D11 probe failed; validated GUI baseline remains intact"
+              fi
               exit 0
             fi
             sleep 2

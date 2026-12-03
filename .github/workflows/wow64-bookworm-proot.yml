@@ -66,6 +66,22 @@ jobs:
           mkdir -p "$RUNNER_TEMP/playforge-tools"
           install -m755 proot-src/src/proot "$RUNNER_TEMP/playforge-tools/proot"
           echo "$RUNNER_TEMP/playforge-tools" >> "$GITHUB_PATH"
+      - name: Compare Wine symbol resolution outside PRoot
+        run: |
+          set -euo pipefail
+          root="$PWD/rootfs"
+          sudo mkdir -p "$root/home/probe"
+          for engine in box64 box64-v040; do
+            for mode in default global; do
+              opts=()
+              if [ "$mode" = global ]; then opts+=(BOX64_DLSYM_ERROR=1 BOX64_LD_PRELOAD=/github/home/wine-wow64/lib/wine/x86_64-unix/ntdll.so); fi
+              set +e
+              sudo timeout 90s chroot "$root" /usr/bin/env -i HOME=/home/probe PATH=/usr/bin:/bin BOX64_LOG=1 BOX64_LD_LIBRARY_PATH=/github/home/wine-wow64/lib/wine/x86_64-unix:/usr/lib/x86_64-linux-gnu "${opts[@]}" "/opt/playforge/bin/$engine" /github/home/wine-wow64/bin/wine --version 2>&1 | tee "proot-control-$engine-$mode.log"
+              rc=${PIPESTATUS[0]}
+              set -e
+              echo "CONTROL $engine $mode exit=$rc" | tee -a proot-control-summary.log
+            done
+          done
       - name: Run rootless PRoot integration
         run: |
           set -euo pipefail

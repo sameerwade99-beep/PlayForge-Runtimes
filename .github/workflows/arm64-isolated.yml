@@ -103,6 +103,14 @@ jobs:
           fi
           sudo timeout 90s chroot --userspec=1000:1000 "$PWD/host" /usr/bin/env -i HOME=/home/playforge USER=playforge PATH=/usr/local/bin:/usr/bin:/bin WINEPREFIX=/home/playforge/playforge-ci-prefix WINEARCH=win64 WINESERVER=/usr/local/bin/playforge-wineserver WINEDEBUG=-all BOX64_LOG=0 BOX64_DYNAREC=0 BOX64_LD_LIBRARY_PATH=/mnt/wine/lib/x86_64-linux-gnu:/mnt/wine/usr/lib/x86_64-linux-gnu WINEDLLPATH=/mnt/wine/usr/lib/x86_64-linux-gnu/wine/x86_64-unix /usr/local/bin/box64 /mnt/wine/usr/lib/wine/wineserver64 -k
           sudo timeout 90s chroot --userspec=1000:1000 "$PWD/host" /usr/bin/env -i HOME=/home/playforge USER=playforge PATH=/usr/local/bin:/usr/bin:/bin WINEPREFIX=/home/playforge/playforge-ci-prefix WINEARCH=win64 WINESERVER=/usr/local/bin/playforge-wineserver WINEDEBUG=-all BOX64_LOG=0 BOX64_DYNAREC=0 BOX64_LD_LIBRARY_PATH=/mnt/wine/lib/x86_64-linux-gnu:/mnt/wine/usr/lib/x86_64-linux-gnu WINEDLLPATH=/mnt/wine/usr/lib/x86_64-linux-gnu/wine/x86_64-unix /usr/local/bin/box64 /mnt/wine/usr/lib/wine/wineserver64 -w
+          # Inventory game prerequisites without changing the validated runtime.
+          echo "=== 32-bit Wine and graphics inventory ==="
+          for f in wine/usr/lib/wine/wine wine/usr/lib/i386-linux-gnu/wine/i386-windows/ntdll.dll wine/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/d3d11.dll wine/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/dxgi.dll wine/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/vulkan-1.dll; do
+            if [ -f "$f" ]; then file "$f"; else echo "MISSING: $f"; fi
+          done
+          find host/usr/lib wine/usr/lib -name 'libvulkan.so*' -o -name 'libGL.so*' -o -name 'libSDL2-2.0.so*' -o -name 'libvulkan_lvp.so*'
+          find host/usr/share/vulkan wine/usr/share/vulkan -type f -name '*.json' -print 2>/dev/null || true
+          echo PLAYFORGE_GAME_PREREQUISITES_INVENTORY_DONE
           # Keep the proven CMD test intact; test graphical integration afterwards.
           sudo install -d -m 1777 host/tmp/.X11-unix x11/tmp/.X11-unix
           sudo mount --bind "$PWD/x11/tmp/.X11-unix" host/tmp/.X11-unix

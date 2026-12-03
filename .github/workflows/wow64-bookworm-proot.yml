@@ -103,7 +103,29 @@ jobs:
           timeout 30s proot -r "$root" -w / /bin/bash -c "echo PLAYFORGE_PROOT_SHELL_OK"
           timeout 30s proot -r "$root" -b /dev -b /proc -b /sys -w /home/probe /usr/bin/id
           timeout 30s proot -r "$root" -b /dev -b /proc -b /sys -w /home/probe /opt/playforge/bin/box64 -v
-          proot -r "$root" -b /dev -b /proc -b /sys -w /home/probe /usr/bin/env -i HOME=/home/probe PATH=/opt/playforge/bin:/github/home/wine-wow64/bin:/usr/bin:/bin WINEPREFIX=/home/probe/prefix WINEDLLOVERRIDES='mscoree,mshtml=' WINEDEBUG=-all /bin/bash -s <<'GUEST' 2>&1 | tee proot-integration.log
+          selected=""
+          for sec in default no-seccomp; do
+            if [ "$sec" = default ]; then unset PROOT_NO_SECCOMP; else export PROOT_NO_SECCOMP=1; fi
+            for engine in box64 box64-v040; do
+              for preload in off on; do
+                opts=()
+                if [ "$preload" = on ]; then opts+=(BOX64_LD_PRELOAD=/github/home/wine-wow64/lib/wine/x86_64-unix/ntdll.so); fi
+                set +e
+                timeout 60s proot -r "$root" -b /dev -b /proc -b /sys -w /home/probe /usr/bin/env -i HOME=/home/probe PATH=/usr/bin:/bin BOX64_LOG=1 BOX64_DLSYM_ERROR=1 BOX64_LD_LIBRARY_PATH=/github/home/wine-wow64/lib/wine/x86_64-unix:/usr/lib/x86_64-linux-gnu "${opts[@]}" "/opt/playforge/bin/$engine" /github/home/wine-wow64/bin/wine --version 2>&1 | tee "proot-matrix-$sec-$engine-$preload.log"
+                rc=${PIPESTATUS[0]}
+                set -e
+                echo "MATRIX $sec $engine $preload exit=$rc" | tee -a proot-matrix-summary.log
+                if [ "$rc" = 0 ] && grep -Fxq wine-10.0 "proot-matrix-$sec-$engine-$preload.log" && [ -z "$selected" ]; then
+                  selected="$sec $engine $preload"
+                fi
+              done
+            done
+          done
+          if [ -z "$selected" ]; then echo PLAYFORGE_PROOT_MATRIX_FAILED; exit 1; fi
+          read -r sec engine preload <<< "$selected"
+          echo "Selected: $selected"
+          if [ "$sec" = default ]; then unset PROOT_NO_SECCOMP; else export PROOT_NO_SECCOMP=1; fi
+          proot -r "$root" -b /dev -b /proc -b /sys -w /home/probe /usr/bin/env -i HOME=/home/probe PATH=/opt/playforge/bin:/github/home/wine-wow64/bin:/usr/bin:/bin PF_ENGINE="$engine" PF_PRELOAD="$preload" WINEPREFIX=/home/probe/prefix WINEDLLOVERRIDES='mscoree,mshtml=' WINEDEBUG=-all /bin/bash -s <<'GUEST' 2>&1 | tee proot-integration.log
           set -euo pipefail
           ldd --version
           box64 -v
@@ -111,7 +133,13 @@ jobs:
           # Explicit wrappers avoid requiring host binfmt registration.
           mkdir -p /home/probe/bin
           for name in wine wineserver; do
-            printf '#!/bin/sh\nexec /opt/playforge/bin/box64 /github/home/wine-wow64/bin/%s "$@"\n' "$name" > "/home/probe/bin/$name"
+            printf '#!/bin/sh\n' > "/home/probe/bin/$name"
+            if [ "$name" = wine ] && [ "$PF_PRELOAD" = on ]; then
+              printf 'export BOX64_LD_PRELOAD=/github/home/wine-wow64/lib/wine/x86_64-unix/ntdll.so\n' >> "/home/probe/bin/$name"
+            else
+              printf 'unset BOX64_LD_PRELOAD\n' >> "/home/probe/bin/$name"
+            fi
+            printf 'exec /opt/playforge/bin/%s /github/home/wine-wow64/bin/%s "$@"\n' "$PF_ENGINE" "$name" >> "/home/probe/bin/$name"
             chmod +x "/home/probe/bin/$name"
           done
           export PATH=/home/probe/bin:$PATH

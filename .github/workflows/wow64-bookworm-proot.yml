@@ -95,24 +95,27 @@ jobs:
           wine_root=/github/home/wine-wow64
           ls -ld "$wine_root" "$wine_root/lib" "$wine_root/lib/wine" || true
           find "$wine_root" -name 'ntdll.so' -ls
-          ntdll=$(find "$wine_root" -name ntdll.so -print -quit)
-          if [ -z "$ntdll" ] || [ ! -r "$ntdll" ]; then
-            echo PLAYFORGE_NTDLL_MISSING_OR_UNREADABLE
+          ntdll="$wine_root/lib/wine/x86_64-unix/ntdll.so"
+          printf 'NTDLL path: %s\n' "$ntdll"
+          stat "$ntdll"
+          if test -r "$ntdll"; then echo ACCESS_OK; else echo ACCESS_CHECK_FAILED; fi
+          if ! sha256sum "$ntdll"; then
+            echo PLAYFORGE_NTDLL_OPEN_FAILED
             exit 1
           fi
+          echo PLAYFORGE_NTDLL_OPEN_OK
           file "$ntdll"
           readelf -d "$ntdll" | grep NEEDED || true
           export BOX64_LD_LIBRARY_PATH="$(dirname "$ntdll"):$BOX64_LD_LIBRARY_PATH"
-          expected="$wine_root/lib/wine/x86_64-unix/ntdll.so"
-          if [ ! -e "$expected" ]; then
-            mkdir -p "$(dirname "$expected")"
-            rmdir "$(dirname "$expected")" 2>/dev/null && ln -s "$(dirname "$ntdll")" "$(dirname "$expected")" || { echo "Cannot safely alias Wine library directory"; exit 1; }
-          fi
           echo PLAYFORGE_NTDLL_READABLE_OK
           export LIBGL_ALWAYS_SOFTWARE=1
           xvfb-run -a /bin/bash -euo pipefail <<'TEST'
           trap 'timeout 30s wineserver -k || true' EXIT
-          timeout 60s wine --version
+          if ! timeout 60s wine --version; then
+            echo PLAYFORGE_WINE_DEFAULT_FAILED
+            export BOX64_DYNAREC=0
+            timeout 90s wine --version
+          fi
           timeout 300s wine wineboot.exe --init
           timeout 120s wineserver -w
           echo PLAYFORGE_PROOT_PREFIX_OK

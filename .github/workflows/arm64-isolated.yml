@@ -55,8 +55,14 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers vulkan-tools libsdl2-dev
-          export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.aarch64.json
-          test -f "$VK_DRIVER_FILES"
+          ls -l /usr/share/vulkan/icd.d/
+          VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -maxdepth 1 -type f -name 'lvp_icd*.json' -print -quit)"
+          test -n "$VK_DRIVER_FILES" || { echo "Lavapipe ICD not found"; exit 1; }
+          export VK_DRIVER_FILES
+          echo "Using Vulkan ICD: $VK_DRIVER_FILES"
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          trap 'rmdir "$XDG_RUNTIME_DIR" || true' EXIT
+          unset DISPLAY WAYLAND_DISPLAY
           vulkaninfo --summary | tee vulkan-summary.log
           grep -i 'llvmpipe' vulkan-summary.log
           echo PLAYFORGE_ARM64_SOFTWARE_VULKAN_OK

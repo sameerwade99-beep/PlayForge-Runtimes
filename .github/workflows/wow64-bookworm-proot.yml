@@ -29,6 +29,9 @@ jobs:
           sudo debootstrap --arch=arm64 --variant=minbase bookworm "$PWD/rootfs" https://deb.debian.org/debian
           sudo chroot "$PWD/rootfs" apt-get update
           sudo chroot "$PWD/rootfs" apt-get install -y --no-install-recommends xvfb xauth libx11-6 libxext6 libfreetype6 libfontconfig1 libvulkan1 libgl1 libxrender1 libxi6 libxcursor1 libxrandr2 libxfixes3 libdbus-1-3 libgnutls30 libasound2 libgl1-mesa-dri mesa-vulkan-drivers
+          sudo chroot "$PWD/rootfs" dpkg --add-architecture amd64
+          sudo chroot "$PWD/rootfs" apt-get update
+          sudo chroot "$PWD/rootfs" apt-get install -y --no-install-recommends libc6:amd64 libgcc-s1:amd64 libstdc++6:amd64 libunwind8:amd64
           sudo mkdir -p rootfs/opt/playforge rootfs/github/home rootfs/home/probe
           sudo tar -C rootfs/github/home -xzf wine-bookworm.tar.gz
           sudo tar -C rootfs/opt/playforge -xzf box64-bookworm-arm64.tar.gz
@@ -65,9 +68,9 @@ jobs:
           echo "PRoot mode: $mode"
           echo PLAYFORGE_PROOT_TRUE_OK
           timeout 30s proot -r "$root" -w / /bin/bash -c "echo PLAYFORGE_PROOT_SHELL_OK"
-          timeout 30s proot -r "$root" -b /dev -b /proc -w /home/probe /usr/bin/id
-          timeout 30s proot -r "$root" -b /dev -b /proc -w /home/probe /opt/playforge/bin/box64 -v
-          proot -r "$root" -b /dev -b /proc -w /home/probe /usr/bin/env -i HOME=/home/probe PATH=/opt/playforge/bin:/github/home/wine-wow64/bin:/usr/bin:/bin WINEPREFIX=/home/probe/prefix WINEDLLOVERRIDES='mscoree,mshtml=' WINEDEBUG=-all /bin/bash -s <<'GUEST' 2>&1 | tee proot-integration.log
+          timeout 30s proot -r "$root" -b /dev -b /proc -b /sys -w /home/probe /usr/bin/id
+          timeout 30s proot -r "$root" -b /dev -b /proc -b /sys -w /home/probe /opt/playforge/bin/box64 -v
+          proot -r "$root" -b /dev -b /proc -b /sys -w /home/probe /usr/bin/env -i HOME=/home/probe PATH=/opt/playforge/bin:/github/home/wine-wow64/bin:/usr/bin:/bin WINEPREFIX=/home/probe/prefix WINEDLLOVERRIDES='mscoree,mshtml=' WINEDEBUG=-all /bin/bash -s <<'GUEST' 2>&1 | tee proot-integration.log
           set -euo pipefail
           ldd --version
           box64 -v
@@ -82,6 +85,11 @@ jobs:
           export WINESERVER=/home/probe/bin/wineserver
           export WINELOADER=/home/probe/bin/wine
           export BOX64_PATH=/github/home/wine-wow64/bin
+          export BOX64_LD_LIBRARY_PATH=/github/home/wine-wow64/lib/wine/x86_64-unix:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu
+          export BOX64_LOG=2
+          export BOX64_DLSYM_ERROR=1
+          test -r /github/home/wine-wow64/lib/wine/x86_64-unix/ntdll.so
+          box64 /lib64/ld-linux-x86-64.so.2 --list /github/home/wine-wow64/lib/wine/x86_64-unix/ntdll.so || true
           export LIBGL_ALWAYS_SOFTWARE=1
           xvfb-run -a /bin/bash -euo pipefail <<'TEST'
           trap 'timeout 30s wineserver -k || true' EXIT

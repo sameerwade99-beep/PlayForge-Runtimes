@@ -1,0 +1,57 @@
+name: ARM64 PlayForge isolated runtime test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Fetch pinned runtime packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download linux-host-bookworm-46834219456 -R "$GITHUB_REPOSITORY" -p playforge-debian12-arm64.tar.zst
+          gh release download wine-bookworm-amd64-4 -R "$GITHUB_REPOSITORY" -p playforge-wine-debian12-amd64.tar.zst
+          gh release download x11-bookworm-46874101068 -R "$GITHUB_REPOSITORY" -p playforge-x11-arm64.tar.zst
+          gh release download box64-linux-bookworm-46796338426 -R "$GITHUB_REPOSITORY" -p playforge-box64-linux-arm64.tar.gz
+          sha256sum -c <<'EOF'
+          0a1543bfcad585f18d7eeb275125cb7269e344760f8332cfb42c2986b41294f6  playforge-debian12-arm64.tar.zst
+          cab8f793ed9dbc9e6ad69d54f1bf9bdfa69ff88f55f4b5556ae871bbb44a6364  playforge-wine-debian12-amd64.tar.zst
+          fb5853fa25a3c0b71580e648aa1c0477ab0a844e3fe4bbb721f288be6283fc83  playforge-x11-arm64.tar.zst
+          4ffc6742858ba9340a83d41d28fc38e39a3848d2d4963c6b6cf590e77a5aaa65  playforge-box64-linux-arm64.tar.gz
+          EOF
+      - name: Install isolated test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y proot zstd
+      - name: Extract and test ARM64 Linux and X11
+        run: |
+          set -euo pipefail
+          mkdir -p host wine x11 box
+          tar --no-same-owner -xf playforge-debian12-arm64.tar.zst -C host
+          tar --no-same-owner -xf playforge-wine-debian12-amd64.tar.zst -C wine
+          tar --no-same-owner -xf playforge-x11-arm64.tar.zst -C x11
+          tar --no-same-owner -xf playforge-box64-linux-arm64.tar.gz -C box
+          test "$(uname -m)" = aarch64
+          timeout 60s proot -r "$PWD/host" -w / /bin/sh -ec 'uname -m; echo PLAYFORGE_ARM64_LINUX_OK'
+          timeout 90s proot -r "$PWD/x11" -w / /bin/sh -ec '
+            Xvfb :91 -screen 0 1280x720x24 -nolisten tcp &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true" EXIT
+            for i in 1 2 3 4 5; do
+              if DISPLAY=:91 xdpyinfo >/dev/null 2>&1; then echo PLAYFORGE_ARM64_X11_OK; exit 0; fi
+              sleep 2
+            done
+            exit 1
+          '
+      - name: Inspect Box64 and Wine entry points
+        run: |
+          set -euo pipefail
+          find box -type f -name box64 -print
+          find host -type f -name box64 -print
+          test -f wine/usr/lib/wine/wine64
+          file wine/usr/lib/wine/wine64
+          echo "Wine execution integration is a separate test; no Android runtime execution."

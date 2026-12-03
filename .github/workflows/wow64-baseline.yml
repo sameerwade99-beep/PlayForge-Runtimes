@@ -1,0 +1,45 @@
+name: Wine WoW64 isolated baseline
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  wow64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Build upstream Wine 10.0 in new WoW64 mode
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential flex bison gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 git xvfb xauth libx11-dev libxext-dev libfreetype-dev libfontconfig-dev
+          git clone --depth 1 --branch wine-10.0 https://gitlab.winehq.org/wine/wine.git wine-src
+          git -C wine-src rev-parse HEAD
+          mkdir wine-build
+          cd wine-build
+          ../wine-src/configure --enable-archs=i386,x86_64 --prefix="$HOME/wine-wow64"
+          make -j2
+          make install
+      - name: Verify both PE architectures in a fresh prefix
+        run: |
+          set -euo pipefail
+          cat > probe.c <<'EOF'
+          #include <stdio.h>
+          int main(void) {
+            printf("PLAYFORGE_PE_%u_OK\n", (unsigned)(sizeof(void*) * 8));
+            return 0;
+          }
+          EOF
+          i686-w64-mingw32-gcc probe.c -o probe32.exe
+          x86_64-w64-mingw32-gcc probe.c -o probe64.exe
+          export WINEPREFIX="$RUNNER_TEMP/playforge-wow64"
+          export WINEARCH=win64 WINEDEBUG=-all
+          export PATH="$HOME/wine-wow64/bin:$PATH"
+          xvfb-run -a wineboot --init
+          xvfb-run -a wine "$PWD/probe32.exe" | tr -d '\r' | tee pe32.log
+          grep -Fx PLAYFORGE_PE_32_OK pe32.log
+          xvfb-run -a wine "$PWD/probe64.exe" | tr -d '\r' | tee pe64.log
+          grep -Fx PLAYFORGE_PE_64_OK pe64.log
+          wineserver -k
+          wineserver -w
+          echo PLAYFORGE_WOW64_X86_BASELINE_OK

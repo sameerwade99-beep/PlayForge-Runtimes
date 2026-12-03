@@ -34,11 +34,24 @@ jobs:
           sudo tar -C rootfs/opt/playforge -xzf box64-bookworm-arm64.tar.gz
           sudo cp probe32.exe probe64.exe rootfs/home/probe/
           sudo chown -R "$(id -u):$(id -g)" rootfs
+      - name: Build upstream PRoot and verify native rootfs control
+        run: |
+          set -euo pipefail
+          sudo chroot "$PWD/rootfs" /bin/true
+          sudo apt-get install -y git build-essential pkg-config libtalloc-dev libarchive-dev libseccomp-dev
+          git clone --depth 1 https://github.com/proot-me/proot.git proot-src
+          git -C proot-src rev-parse HEAD | tee proot-source.log
+          make -C proot-src/src -j2
+          test -x proot-src/src/proot
+          mkdir -p "$RUNNER_TEMP/playforge-tools"
+          install -m755 proot-src/src/proot "$RUNNER_TEMP/playforge-tools/proot"
+          echo "$RUNNER_TEMP/playforge-tools" >> "$GITHUB_PATH"
       - name: Run rootless PRoot integration
         run: |
           set -euo pipefail
           test "$(id -u)" != 0
           uname -a
+          command -v proot
           proot --version
           unset PROOT_NO_SECCOMP
           root="$PWD/rootfs"

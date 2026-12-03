@@ -1,0 +1,141 @@
+name: Wine WoW64 ARM64 Vulkan and D3D11 probes
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine-wow64-x86_64
+          run-id: 47147798514
+          github-token: ${{ github.token }}
+      - name: Build Box64 on native ARM64
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sha256sum -c SHA256SUMS
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake git python3 gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 mesa-vulkan-drivers vulkan-tools libgl1-mesa-dri binfmt-support xvfb xauth libx11-6 libxext6 libfreetype6 libfontconfig1 libvulkan1 libgl1 libxrender1 libxi6 libxcursor1 libxrandr2 libxfixes3 libdbus-1-3 libgnutls30t64 libasound2t64
+          git clone --depth 1 --branch v0.4.0 https://github.com/ptitSeb/box64.git
+          git -C box64 rev-parse HEAD
+          cmake -S box64 -B box64/build -DARM_DYNAREC=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build box64/build -j2
+          sudo cmake --install box64/build
+          sudo systemctl restart systemd-binfmt
+          box64 -v
+          tar -C "$HOME" -xzf wine-wow64.tar.gz
+      - name: Verify Wine WoW64 under Box64
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/wine-wow64/bin:$PATH"
+          export WINEPREFIX="$RUNNER_TEMP/playforge-arm64"
+          export WINEDLLOVERRIDES='mscoree,mshtml='
+          export BOX64_LOG=1
+          export WINEDEBUG=-all
+          unset WINEARCH
+          xvfb-run -a bash -euo pipefail <<'TEST'
+          trap 'timeout 30s wineserver -k || true' EXIT
+          timeout 60s wine --version
+          timeout 300s wineboot --init
+          timeout 120s wineserver -w
+          echo PLAYFORGE_ARM64_PREFIX_INITIALIZED
+          timeout 120s wine "$PWD/probe64.exe" 2>&1 | tr -d '\r' | tee arm64-pe64.log
+          grep -Fx PLAYFORGE_PE_64_OK arm64-pe64.log
+          timeout 120s wine "$PWD/probe32.exe" 2>&1 | tr -d '\r' | tee arm64-pe32.log
+          grep -Fx PLAYFORGE_PE_32_OK arm64-pe32.log
+          echo PLAYFORGE_WOW64_BOX64_ARM64_OK
+          TEST
+      - name: Check native software Vulkan
+        run: |
+          set -euo pipefail
+          vulkaninfo --summary | tee native-vulkan.log
+          grep -E 'deviceName' native-vulkan.log
+      - name: Compile Windows Vulkan and D3D11 probes
+        run: |
+          set -euo pipefail
+          cat > vulkan.c <<'EOF'
+          #include <windows.h>
+          #include <stdio.h>
+          #include <stdint.h>
+          typedef struct { int sType; const void *pNext; uint32_t flags; const void *pApplicationInfo; uint32_t enabledLayerCount; const char *const *ppEnabledLayerNames; uint32_t enabledExtensionCount; const char *const *ppEnabledExtensionNames; } CreateInfo;
+          typedef int (WINAPI *Create)(const CreateInfo*,const void*,void**);
+          typedef int (WINAPI *Enumerate)(void*,uint32_t*,void**);
+          typedef void (WINAPI *Destroy)(void*,const void*);
+          int main(void) {
+            HMODULE m=LoadLibraryA("vulkan-1.dll");
+            if(!m) return 1;
+            Create create=(Create)GetProcAddress(m,"vkCreateInstance");
+            Enumerate enumerate=(Enumerate)GetProcAddress(m,"vkEnumeratePhysicalDevices");
+            Destroy destroy=(Destroy)GetProcAddress(m,"vkDestroyInstance");
+            if(!create||!enumerate||!destroy) return 2;
+            CreateInfo info={0}; info.sType=1;
+            void *instance=NULL; int result=create(&info,NULL,&instance);
+            if(result!=0) { printf("vkCreateInstance: %d\n",result); return 3; }
+            uint32_t count=0; result=enumerate(instance,&count,NULL);
+            destroy(instance,NULL);
+            if(result!=0||!count) return 4;
+            printf("PLAYFORGE_VULKAN_%u_OK\n",(unsigned)(sizeof(void*)*8));
+            return 0;
+          }
+          EOF
+          cat > d3d11.c <<'EOF'
+          #define COBJMACROS
+          #include <windows.h>
+          #include <d3d11.h>
+          #include <stdio.h>
+          int main(void) {
+            ID3D11Device *dev=NULL; ID3D11DeviceContext *ctx=NULL;
+            D3D_FEATURE_LEVEL level;
+            HRESULT hr=D3D11CreateDevice(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,0,NULL,0,D3D11_SDK_VERSION,&dev,&level,&ctx);
+            if(FAILED(hr)) { printf("D3D11CreateDevice: %08lx\n",(unsigned long)hr); return 1; }
+            D3D11_TEXTURE2D_DESC desc={0};
+            desc.Width=64; desc.Height=64; desc.MipLevels=1; desc.ArraySize=1;
+            desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM; desc.SampleDesc.Count=1;
+            desc.BindFlags=D3D11_BIND_RENDER_TARGET;
+            ID3D11Texture2D *tex=NULL; ID3D11RenderTargetView *view=NULL;
+            if(FAILED(ID3D11Device_CreateTexture2D(dev,&desc,NULL,&tex))) return 2;
+            if(FAILED(ID3D11Device_CreateRenderTargetView(dev,(ID3D11Resource*)tex,NULL,&view))) return 3;
+            FLOAT color[4]={0.2f,0.4f,0.6f,1.0f};
+            ID3D11DeviceContext_ClearRenderTargetView(ctx,view,color);
+            ID3D11DeviceContext_Flush(ctx);
+            ID3D11RenderTargetView_Release(view); ID3D11Texture2D_Release(tex);
+            ID3D11DeviceContext_Release(ctx); ID3D11Device_Release(dev);
+            printf("PLAYFORGE_D3D11_%u_OK\n",(unsigned)(sizeof(void*)*8));
+            return 0;
+          }
+          EOF
+          for bits in 32 64; do
+            cc=i686-w64-mingw32-gcc
+            if [ "$bits" = 64 ]; then cc=x86_64-w64-mingw32-gcc; fi
+            "$cc" vulkan.c -o "vulkan$bits.exe"
+            "$cc" d3d11.c -o "d3d11$bits.exe" -ld3d11
+          done
+      - name: Run Windows Vulkan and builtin D3D11
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/wine-wow64/bin:$PATH"
+          export WINEPREFIX="$RUNNER_TEMP/playforge-arm64"
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export WINEDLLOVERRIDES='mscoree,mshtml='
+          xvfb-run -a -s "-screen 0 1024x768x24" bash -euo pipefail <<'TEST'
+          trap 'timeout 30s wineserver -k || true' EXIT
+          failed=0
+          for bits in 64 32; do
+            for probe in vulkan d3d11; do
+              if ! timeout 180s wine "$PWD/$probe$bits.exe" 2>&1 | tr -d '\r' | tee "$probe$bits.log"; then failed=1; fi
+              if ! grep -Fx "PLAYFORGE_${probe^^}_${bits}_OK" "$probe$bits.log"; then failed=1; fi
+            done
+          done
+          exit "$failed"
+          TEST
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arm64-vulkan-d3d11-logs
+          path: '*.log'
+          if-no-files-found: ignore

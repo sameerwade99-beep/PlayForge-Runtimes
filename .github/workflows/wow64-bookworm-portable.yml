@@ -35,7 +35,11 @@ jobs:
           EOF
           i686-w64-mingw32-gcc probe.c -o probe32.exe
           x86_64-w64-mingw32-gcc probe.c -o probe64.exe
-          export WINEPREFIX="$RUNNER_TEMP/playforge-wow64"
+          prefix_parent=$(mktemp -d /tmp/playforge-wow64.XXXXXXXX)
+          test "$(stat -c %u "$prefix_parent")" = "$(id -u)"
+          chmod 700 "$prefix_parent"
+          export WINEPREFIX="$prefix_parent/prefix"
+          printf "Wine prefix parent: %s (uid %s)\n" "$prefix_parent" "$(id -u)"
           unset WINEARCH
           export WINEDEBUG=+timestamp,+service,+rpc
           export WINEDLLOVERRIDES='mscoree,mshtml='
@@ -50,7 +54,7 @@ jobs:
             done
           done
           xvfb-run -a bash -euo pipefail <<'TEST'
-          trap 'wineserver -k || true; wineserver -w || true' EXIT
+          trap 'timeout 30s wineserver -k || true; timeout 30s wineserver -w || true' EXIT
           if ! timeout 300s wineboot --init > wineboot.log 2>&1; then
             grep -Ei 'err:|failed|timeout' wineboot.log | tail -n 100 || true
             tail -n 100 wineboot.log

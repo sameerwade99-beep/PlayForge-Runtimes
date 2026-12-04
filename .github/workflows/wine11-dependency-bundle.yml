@@ -1,0 +1,106 @@
+name: Wine 11 Debian 12 dependency candidates
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wine11-dependency-bundle.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  libraries:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+          - runner: ubuntu-24.04
+            arch: amd64
+    runs-on: ${{ matrix.runner }}
+    container: debian:12
+    timeout-minutes: 30
+    steps:
+      - name: Collect Debian dependency candidates without modifying existing runtimes
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test "$(dpkg --print-architecture)" = "$EXPECTED_ARCH"
+          apt-get update
+          # Download-only: do not install packages or run package maintainer scripts.
+          mkdir -p "$PWD/bundle/debs/partial"
+          apt-get -y --download-only --no-install-recommends -o "Dir::Cache::archives=$PWD/bundle/debs" install \
+            libcups2 libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 \
+            gstreamer1.0-plugins-base libglib2.0-0 libasound2 libpulse0 \
+            libvulkan1 libgl1 libegl1 libx11-6 libxext6 libxcb1 libxrender1 \
+            libxi6 libxcursor1 libxrandr2 libxfixes3 libfreetype6 libfontconfig1 \
+            libdbus-1-3 libgnutls30 libunwind8 libgcc-s1 libstdc++6
+          rmdir bundle/debs/partial || true
+          rm -f bundle/debs/lock
+          cd bundle
+          shopt -s nullglob
+          files=(debs/*.deb)
+          test "${#files[@]}" -gt 0
+          printf 'Package\tVersion\tArchitecture\n' > packages.tsv
+          for f in "${files[@]}"; do
+            arch=$(dpkg-deb -f "$f" Architecture)
+            test "$arch" = "$EXPECTED_ARCH" || test "$arch" = all
+            printf '%s\t%s\t%s\n' "$(dpkg-deb -f "$f" Package)" "$(dpkg-deb -f "$f" Version)" "$arch" >> packages.tsv
+          done
+          sha256sum "${files[@]}" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          dpkg-query -W -f='${Package}\t${Version}\n' > base-packages.tsv
+          printf '%s\n' 'Downloaded from signed Debian Bookworm repositories. Candidate dependency set relative to the base image, not a self-contained runtime. Not installed, dynamically loaded, or tested on Android.' > SCOPE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine11-libraries-${{ matrix.arch }}-candidate
+          path: bundle/
+          if-no-files-found: error
+  candidate:
+    needs: libraries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine11-bookworm-candidate
+          run-id: 47436828733
+          github-token: ${{ github.token }}
+          path: wine
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine11-libraries-arm64-candidate
+          path: libraries/arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine11-libraries-amd64-candidate
+          path: libraries/amd64
+      - name: Verify archived components and prepare independent candidate manifest
+        run: |
+          set -euo pipefail
+          for d in wine libraries/arm64 libraries/amd64; do
+            (cd "$d" && sha256sum -c SHA256SUMS)
+          done
+          grep -Fxq wine-11.0 wine/wine-version.log
+          test -s wine/WINE_SOURCE_COMMIT
+          python3 - <<'PY'
+          import hashlib,json,pathlib
+          root=pathlib.Path(".")
+          paths=[p for d in ("wine","libraries") for p in (root/d).rglob("*") if p.is_file()]
+          data={"wine_version":"11.0","wine_build_run":47436828733,"host_arm64_validation_run":47442722494,"status":"candidate_not_android_validated","scope":"Separate Wine archive and Debian library packages. No automatic installation. Software Vulkan on Linux is not Android GPU integration.","components":[]}
+          for p in sorted(paths):
+              with p.open("rb") as f: digest=hashlib.file_digest(f,"sha256").hexdigest()
+              data["components"].append({"path":str(p),"size":p.stat().st_size,"sha256":digest})
+          pathlib.Path("candidate-manifest.json").write_text(json.dumps(data,indent=2)+"\n")
+          PY
+          cat candidate-manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine11-independent-candidate
+          path: |
+            candidate-manifest.json
+            wine/
+            libraries/
+          if-no-files-found: error

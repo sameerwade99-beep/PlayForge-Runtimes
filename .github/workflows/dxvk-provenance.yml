@@ -1,0 +1,33 @@
+name: DXVK 2.3.1 release integrity review
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/dxvk-provenance.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Compare official release asset and published checksum without execution
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          expected=3d8e73e574bc0666aa965ddb37c7e4126f831d2d82c4068740fe1463075b4c76
+          gh api repos/doitsujin/dxvk/releases/tags/v2.3.1 > release.json
+          jq '{tag_name,assets:[.assets[] | {id,name,size,digest,updated_at}]}' release.json
+          test "$(jq -r '.assets[] | select(.name=="dxvk-2.3.1.tar.gz") | .id' release.json)" = 157709351
+          curl --fail --location --retry 3 --proto '=https' --max-filesize 20000000 -o official.tar.gz https://github.com/doitsujin/dxvk/releases/download/v2.3.1/dxvk-2.3.1.tar.gz
+          gh release download v2.3.1 --repo doitsujin/dxvk --pattern dxvk-2.3.1.tar.gz --output gh.tar.gz
+          echo "Published SHA256: $expected"
+          sha256sum official.tar.gz gh.tar.gz
+          wc -c official.tar.gz gh.tar.gz
+          cmp official.tar.gz gh.tar.gz
+          echo "$expected  official.tar.gz" | sha256sum -c -
+          echo PLAYFORGE_DXVK_RELEASE_HASH_OK
+      - name: Document result
+        if: always()
+        run: echo 'Integrity review only. No DLL extracted, loaded, or published. A mismatch remains a hard stop.' >> "$GITHUB_STEP_SUMMARY"

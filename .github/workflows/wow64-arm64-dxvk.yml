@@ -1,5 +1,8 @@
 name: Wine WoW64 ARM64 DXVK probes
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wow64-arm64-dxvk.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -102,6 +105,21 @@ jobs:
             if(FAILED(ID3D11Device_CreateRenderTargetView(dev,(ID3D11Resource*)tex,NULL,&view))) return 3;
             FLOAT color[4]={0.2f,0.4f,0.6f,1.0f};
             ID3D11DeviceContext_ClearRenderTargetView(ctx,view,color);
+            ID3D11Texture2D *staging=NULL;
+            D3D11_TEXTURE2D_DESC readback=desc;
+            readback.Usage=D3D11_USAGE_STAGING;
+            readback.BindFlags=0;
+            readback.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            if(FAILED(ID3D11Device_CreateTexture2D(dev,&readback,NULL,&staging))) return 4;
+            ID3D11DeviceContext_CopyResource(ctx,(ID3D11Resource*)staging,(ID3D11Resource*)tex);
+            D3D11_MAPPED_SUBRESOURCE mapped={0};
+            if(FAILED(ID3D11DeviceContext_Map(ctx,(ID3D11Resource*)staging,0,D3D11_MAP_READ,0,&mapped))) return 5;
+            const unsigned char *p=(const unsigned char*)mapped.pData+32*mapped.RowPitch+32*4;
+            printf("D3D11 readback RGBA: %u,%u,%u,%u\n",p[0],p[1],p[2],p[3]);
+            int valid=p[0]>=50&&p[0]<=52&&p[1]>=101&&p[1]<=103&&p[2]>=152&&p[2]<=154&&p[3]==255;
+            ID3D11DeviceContext_Unmap(ctx,(ID3D11Resource*)staging,0);
+            ID3D11Texture2D_Release(staging);
+            if(!valid) return 6;
             ID3D11DeviceContext_Flush(ctx);
             ID3D11RenderTargetView_Release(view); ID3D11Texture2D_Release(tex);
             ID3D11DeviceContext_Release(ctx); ID3D11Device_Release(dev);
@@ -137,6 +155,7 @@ jobs:
         run: |
           set -euo pipefail
           curl --fail --location --retry 3 -o dxvk.tar.gz https://github.com/doitsujin/dxvk/releases/download/v2.3.1/dxvk-2.3.1.tar.gz
+          echo '3d8e73e574bc0666aa965ddb37c7e4126f831d2d82c4068740fe1463075b4c76  dxvk.tar.gz' | sha256sum -c -
           tar -xzf dxvk.tar.gz
           export PATH="$HOME/wine-wow64/bin:$PATH"
           export WINEPREFIX="$RUNNER_TEMP/playforge-arm64"
@@ -153,6 +172,7 @@ jobs:
           for bits in 64 32; do
             if ! timeout 180s wine "$PWD/d3d11$bits.exe" 2>&1 | tr -d '\r' | tee "dxvk-$bits.log"; then failed=1; fi
             if ! grep -Fx "PLAYFORGE_D3D11_${bits}_OK" "dxvk-$bits.log"; then failed=1; fi
+            if ! grep -q "D3D11 readback RGBA:" "dxvk-$bits.log"; then failed=1; fi
             if ! grep -i 'DXVK: v2.3.1' "d3d11${bits}_d3d11.log" "d3d11${bits}_dxgi.log"; then failed=1; fi
           done
           test "$failed" = 0

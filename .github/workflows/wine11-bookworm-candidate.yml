@@ -1,0 +1,107 @@
+name: Wine 11.0 Bookworm candidate
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wine11-bookworm-candidate.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  wine-bookworm:
+    runs-on: ubuntu-24.04
+    container: debian:12
+    timeout-minutes: 150
+    steps:
+      - name: Build upstream Wine 11.0 in new WoW64 mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates file build-essential flex bison gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 git xvfb xauth libx11-dev libxext-dev libfreetype-dev libfontconfig-dev libvulkan-dev libgl-dev libxrender-dev libxi-dev libxcursor-dev libxrandr-dev libxfixes-dev libdbus-1-dev libgnutls28-dev libasound2-dev libcups2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpulse-dev pkg-config
+          git clone --depth 1 --branch wine-11.0 https://gitlab.winehq.org/wine/wine.git wine-src
+          git -C wine-src rev-parse HEAD
+          mkdir wine-build
+          cd wine-build
+          ../wine-src/configure --enable-archs=i386,x86_64 --prefix="$HOME/wine-wow64"
+          make -j4
+          make install
+      - name: Verify both PE architectures in a fresh prefix
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > probe.c <<'EOF'
+          #include <stdio.h>
+          int main(void) {
+            printf("PLAYFORGE_PE_%u_OK\n", (unsigned)(sizeof(void*) * 8));
+            return 0;
+          }
+          EOF
+          i686-w64-mingw32-gcc probe.c -o probe32.exe
+          x86_64-w64-mingw32-gcc probe.c -o probe64.exe
+          prefix_parent=$(mktemp -d /tmp/playforge-wow64.XXXXXXXX)
+          test "$(stat -c %u "$prefix_parent")" = "$(id -u)"
+          chmod 700 "$prefix_parent"
+          export WINEPREFIX="$prefix_parent/prefix"
+          printf "Wine prefix parent: %s (uid %s)\n" "$prefix_parent" "$(id -u)"
+          unset WINEARCH
+          export WINEDEBUG=+timestamp,+service,+rpc
+          export WINEDLLOVERRIDES='mscoree,mshtml='
+          export PATH="$HOME/wine-wow64/bin:$PATH"
+          command -v wine wineserver wineboot
+          wine --version | tee wine-version.log
+          grep -Eq '^wine-11\\.0([[:space:]]|$)' wine-version.log
+          for arch in i386 x86_64; do
+            for dll in ntdll kernel32 kernelbase; do
+              f="$HOME/wine-wow64/lib/wine/${arch}-windows/$dll.dll"
+              test -s "$f"
+              file "$f"
+            done
+          done
+          xvfb-run -a bash -euo pipefail <<'TEST'
+          trap 'timeout 30s wineserver -k || true; timeout 30s wineserver -w || true' EXIT
+          if ! timeout 300s wineboot --init > wineboot.log 2>&1; then
+            grep -Ei 'err:|failed|timeout' wineboot.log | tail -n 100 || true
+            tail -n 100 wineboot.log
+            exit 1
+          fi
+          timeout 120s wineserver -w
+          echo PLAYFORGE_WOW64_PREFIX_INITIALIZED
+          for dir in system32 syswow64; do
+            for dll in ntdll kernel32 kernelbase; do
+              f="$WINEPREFIX/drive_c/windows/$dir/$dll.dll"
+              test -s "$f"
+              file "$f"
+            done
+          done
+          export WINEDEBUG=-all
+          timeout 120s wine "$PWD/probe64.exe" 2>&1 | tr -d '\r' | tee pe64.log
+          grep -Fx PLAYFORGE_PE_64_OK pe64.log
+          timeout 120s wine "$PWD/probe32.exe" 2>&1 | tr -d '\r' | tee pe32.log
+          grep -Fx PLAYFORGE_PE_32_OK pe32.log
+          echo PLAYFORGE_WOW64_X86_BASELINE_OK
+          TEST
+      - name: Package Debian 12 Wine
+        shell: bash
+        run: |
+          set -euo pipefail
+          ldd --version
+          for f in "$HOME/wine-wow64/bin/wine" "$HOME/wine-wow64/bin/wineserver"; do
+            readelf --version-info "$f" | grep -oE 'GLIBC_[0-9]+\\.[0-9]+' | sort -Vu | tee "abi-$(basename "$f").log"
+            max=$(tail -1 "abi-$(basename "$f").log" | sed 's/GLIBC_//')
+            test -n "$max"
+            dpkg --compare-versions "$max" le 2.36
+          done
+          git -C wine-src rev-parse HEAD > WINE_SOURCE_COMMIT
+          tar -C "$HOME" -czf wine-bookworm.tar.gz wine-wow64
+          sha256sum wine-bookworm.tar.gz probe32.exe probe64.exe > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine11-bookworm-candidate
+          path: |
+            wine-bookworm.tar.gz
+            probe32.exe
+            probe64.exe
+            SHA256SUMS
+            WINE_SOURCE_COMMIT
+            wine-version.log
+            abi-*.log

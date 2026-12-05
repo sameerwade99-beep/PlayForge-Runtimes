@@ -1,0 +1,74 @@
+name: Revalidate completed Wine guest research log
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/qemu-tci-wine-log-recheck.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  recheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify identity of retained report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/sameerwade99-beep/PlayForge-Runtimes/actions/artifacts/15954953817 > "$RUNNER_TEMP/report-identity.json"
+          python3 - "$RUNNER_TEMP/report-identity.json" <<'PY'
+          import json, sys
+          a=json.load(open(sys.argv[1]))
+          assert a["id"] == 15954953817
+          assert a["workflow_run"]["id"] == 47572037030
+          assert a["name"] == "qemu-tci-wine-baseline-report"
+          assert a["digest"] == "sha256:d0fde8a1dfbf0243982a6711bdf439b4a719053e24208784de1a3d62153f584a"
+          assert not a["expired"]
+          PY
+      - name: Retrieve exact completed raw report
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-tci-wine-baseline-report
+          run-id: 47572037030
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/original-report
+      - name: Independently verify actual Wine results without rebooting
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/original-report"
+          python3 - <<'PY'
+          import pathlib, re
+          assert pathlib.Path("exit.txt").read_text().strip() == "QEMU exit: 0"
+          raw = pathlib.Path("wine-guest.log").read_bytes()
+          clean = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', raw).replace(b'\r', b'')
+          lines = clean.splitlines()
+          markers = [
+              b"PLAYFORGE_VM_LINUX_USERSPACE_OK",
+              b"PLAYFORGE_VM_WINE_STORAGE_OK",
+              b"PLAYFORGE_VM_WINE_VERSION_OK",
+              b"PLAYFORGE_VM_WINE_PREFIX_OK",
+              b"PLAYFORGE_VM_WINDOWS_CMD_OK",
+              b"PLAYFORGE_VM_PE64_ARITHMETIC_OK",
+              b"PLAYFORGE_VM_WINE_FIXED_TESTS_OK",
+          ]
+          positions = []
+          for marker in markers:
+              assert lines.count(marker) == 1, (marker, lines.count(marker))
+              positions.append(lines.index(marker))
+              print(marker.decode())
+          assert positions == sorted(positions)
+          assert b"reboot: Power down" in clean
+          assert not re.search(rb'Kernel panic|PLAYFORGE_VM_WINE_FAILED|error[= ]112([^0-9]|$)|No space left on device', clean, re.I)
+          print("PLAYFORGE_TCI_WINE_BASELINE_LOG_RECHECK_OK")
+          print("Retrospective validation of GitHub Linux ARM64 run 47572037030 only. No Android Wine execution, graphics or gaming validation.")
+          pathlib.Path("rechecked-normalized.log").write_bytes(clean)
+          PY
+          cat wine-resources.txt
+      - name: Retain independent verification log
+        uses: actions/upload-artifact@v4
+        with:
+          name: wine-baseline-rechecked
+          path: ${{ runner.temp }}/original-report/rechecked-normalized.log
+          retention-days: 14

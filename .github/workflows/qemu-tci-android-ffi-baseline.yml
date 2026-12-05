@@ -1,0 +1,83 @@
+name: QEMU TCI Android ARM64 dependency baseline
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/qemu-tci-android-ffi-baseline.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ffi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Prepare Android NDK and host build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends autoconf automake libtool texinfo make gcc pkg-config
+          mkdir -p "$RUNNER_TEMP/report"
+          ndk=$(find "${ANDROID_HOME:?Android SDK missing}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$bin/aarch64-linux-android28-clang"
+          cat "$ndk/source.properties" | tee "$RUNNER_TEMP/report/ndk.txt"
+          echo "FFI_NDK_BIN=$bin" >> "$GITHUB_ENV"
+      - name: Acquire pinned libffi upstream source
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/libffi"
+          git -C "$RUNNER_TEMP/libffi" fetch --depth=1 https://github.com/libffi/libffi.git 6a99edb8082f75e523e0d6ebaba42218b80e10c8
+          git -C "$RUNNER_TEMP/libffi" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/libffi" rev-parse HEAD)" = 6a99edb8082f75e523e0d6ebaba42218b80e10c8
+          cd "$RUNNER_TEMP/libffi"
+          ./autogen.sh
+      - name: Build native Android ARM64 static libffi
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ffi-android"
+          cd "$RUNNER_TEMP/ffi-android"
+          CC="$FFI_NDK_BIN/aarch64-linux-android28-clang" \
+          AR="$FFI_NDK_BIN/llvm-ar" RANLIB="$FFI_NDK_BIN/llvm-ranlib" \
+          STRIP="$FFI_NDK_BIN/llvm-strip" \
+          "$RUNNER_TEMP/libffi/configure" --host=aarch64-linux-android --disable-shared --enable-static --with-pic --prefix="$RUNNER_TEMP/ffi-install" \
+            2>&1 | tee "$RUNNER_TEMP/report/configure.log"
+          make -j2 > "$RUNNER_TEMP/report/build.log" 2>&1 || { tail -100 "$RUNNER_TEMP/report/build.log"; exit 1; }
+          make install > "$RUNNER_TEMP/report/install.log" 2>&1
+          echo PLAYFORGE_TCI_ANDROID_LIBFFI_BUILD_OK
+      - name: Cross-link fixed ABI fixture without executing Android code
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/ffi-install"
+          lib=$(find "$prefix" -type f -name libffi.a -print -quit)
+          header=$(find "$prefix" -type f -name ffi.h -print -quit)
+          test -n "$lib" && test -n "$header"
+          cat > "$RUNNER_TEMP/ffi-probe.c" <<'C'
+          #include <ffi.h>
+          #include <stdint.h>
+          static uint64_t product(uint64_t a, uint64_t b) { return a*b; }
+          int main(void) {
+              ffi_cif cif;
+              ffi_type *types[] = { &ffi_type_uint64, &ffi_type_uint64 };
+              uint64_t a=6,b=7,result=0;
+              void *args[]={&a,&b};
+              if(ffi_prep_cif(&cif,FFI_DEFAULT_ABI,2,&ffi_type_uint64,types)!=FFI_OK) return 1;
+              ffi_call(&cif,FFI_FN(product),&result,args);
+              return result==42 ? 0 : 2;
+          }
+          C
+          "$FFI_NDK_BIN/aarch64-linux-android28-clang" -Wall -Wextra -Werror -fPIE -pie -Wl,-z,max-page-size=16384 \
+            -I"$(dirname "$header")" "$RUNNER_TEMP/ffi-probe.c" "$lib" -o "$RUNNER_TEMP/ffi-probe"
+          readelf -W -h -l -d "$RUNNER_TEMP/ffi-probe" | tee "$RUNNER_TEMP/report/probe-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/probe-elf.txt"
+          grep -q '/system/bin/linker64' "$RUNNER_TEMP/report/probe-elf.txt"
+          ! grep -Eq 'libc\.so\.6|ld-linux-aarch64\.so\.1' "$RUNNER_TEMP/report/probe-elf.txt"
+          sha256sum "$lib" "$RUNNER_TEMP/ffi-probe" | tee "$RUNNER_TEMP/report/hashes.txt"
+          printf '%s\n' 'Compile/link only; no Android or guest execution.' 'GLib >=2.66 and other QEMU dependencies remain to be built.' 'No libffi closure fixture, no generated native code, no Android policy modifications.' | tee "$RUNNER_TEMP/report/scope.txt"
+          echo PLAYFORGE_TCI_ANDROID_LIBFFI_ABI_OK
+      - name: Retain diagnostic reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-tci-android-ffi-baseline-report
+          path: ${{ runner.temp }}/report/
+          retention-days: 14

@@ -25,12 +25,13 @@ jobs:
       - name: Acquire pinned libffi upstream source
         run: |
           set -euo pipefail
-          git init "$RUNNER_TEMP/libffi"
-          git -C "$RUNNER_TEMP/libffi" fetch --depth=1 https://github.com/libffi/libffi.git 6a99edb8082f75e523e0d6ebaba42218b80e10c8
-          git -C "$RUNNER_TEMP/libffi" checkout --detach FETCH_HEAD
-          test "$(git -C "$RUNNER_TEMP/libffi" rev-parse HEAD)" = 6a99edb8082f75e523e0d6ebaba42218b80e10c8
-          cd "$RUNNER_TEMP/libffi"
-          ./autogen.sh
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 https://github.com/libffi/libffi/releases/download/v3.4.8/libffi-3.4.8.tar.gz -o libffi-3.4.8.tar.gz
+          echo 'bc9842a18898bfacb0ed1252c4febcc7e78fa139fd27fdc7a3e30d9d9356119b  libffi-3.4.8.tar.gz' | sha256sum -c -
+          mkdir libffi
+          tar -xzf libffi-3.4.8.tar.gz --strip-components=1 -C libffi
+          test -x libffi/configure
+          printf '%s\n' 'Official libffi 3.4.8 release tarball (pre-generated configure)' 'SHA256 reference: https://lists.freebsd.org/archives/dev-commits-ports-main/2025-April/146305.html' > "$RUNNER_TEMP/report/source.txt"
       - name: Build native Android ARM64 static libffi
         run: |
           set -euo pipefail

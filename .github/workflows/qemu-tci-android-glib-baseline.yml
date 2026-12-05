@@ -1,0 +1,146 @@
+name: QEMU TCI Android ARM64 GLib dependency baseline
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/qemu-tci-android-glib-baseline.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  glib:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Prepare Android NDK and host build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends autoconf automake libtool texinfo make gcc pkg-config ninja-build python3-venv gettext cmake
+          mkdir -p "$RUNNER_TEMP/report"
+          ndk=$(find "${ANDROID_HOME:?Android SDK missing}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$bin/aarch64-linux-android28-clang"
+          cat "$ndk/source.properties" | tee "$RUNNER_TEMP/report/ndk.txt"
+          echo "FFI_NDK_BIN=$bin" >> "$GITHUB_ENV"
+      - name: Acquire pinned libffi upstream source
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 https://github.com/libffi/libffi/releases/download/v3.4.8/libffi-3.4.8.tar.gz -o libffi-3.4.8.tar.gz
+          echo 'bc9842a18898bfacb0ed1252c4febcc7e78fa139fd27fdc7a3e30d9d9356119b  libffi-3.4.8.tar.gz' | sha256sum -c -
+          mkdir libffi
+          tar -xzf libffi-3.4.8.tar.gz --strip-components=1 -C libffi
+          test -x libffi/configure
+          printf '%s\n' 'Official libffi 3.4.8 release tarball (pre-generated configure)' 'SHA256 reference: https://lists.freebsd.org/archives/dev-commits-ports-main/2025-April/146305.html' > "$RUNNER_TEMP/report/source.txt"
+      - name: Build native Android ARM64 static libffi
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ffi-android"
+          cd "$RUNNER_TEMP/ffi-android"
+          CC="$FFI_NDK_BIN/aarch64-linux-android28-clang" \
+          AR="$FFI_NDK_BIN/llvm-ar" RANLIB="$FFI_NDK_BIN/llvm-ranlib" \
+          STRIP="$FFI_NDK_BIN/llvm-strip" \
+          "$RUNNER_TEMP/libffi/configure" --host=aarch64-linux-android --disable-shared --enable-static --with-pic --prefix="$RUNNER_TEMP/ffi-install" \
+            2>&1 | tee "$RUNNER_TEMP/report/configure.log"
+          make -j2 > "$RUNNER_TEMP/report/build.log" 2>&1 || { tail -100 "$RUNNER_TEMP/report/build.log"; exit 1; }
+          make install > "$RUNNER_TEMP/report/install.log" 2>&1
+          echo PLAYFORGE_TCI_ANDROID_LIBFFI_BUILD_OK
+      - name: Acquire pinned GLib and configure Android cross compilation
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          python3 -m venv meson-env
+          meson-env/bin/pip install 'meson==1.8.5'
+          echo "$RUNNER_TEMP/meson-env/bin" >> "$GITHUB_PATH"
+          git init glib-source
+          git -C glib-source fetch --depth=1 https://github.com/GNOME/glib.git 41eca60845d3fc309af361f5e7f801ba339099aa
+          git -C glib-source checkout --detach FETCH_HEAD
+          test "$(git -C glib-source rev-parse HEAD)" = 41eca60845d3fc309af361f5e7f801ba339099aa
+          printf '%s\n' 'GLib 2.84.4 / 41eca60845d3fc309af361f5e7f801ba339099aa' 'https://github.com/GNOME/glib/tree/41eca60845d3fc309af361f5e7f801ba339099aa' > report/glib-source.txt
+          ffipc=$(find "$RUNNER_TEMP/ffi-install" -name libffi.pc -type f -print -quit)
+          test -n "$ffipc"
+          pcdir=$(dirname "$ffipc")
+          # No host pkg-config search paths; use the Android libffi just built.
+          export PKG_CONFIG_LIBDIR="$pcdir"
+          export PKG_CONFIG_PATH=
+          pkg-config --modversion libffi | tee report/ffi-version.txt
+          cat > android-cross.ini <<EOF
+          [binaries]
+          c = '$FFI_NDK_BIN/aarch64-linux-android28-clang'
+          cpp = '$FFI_NDK_BIN/aarch64-linux-android28-clang++'
+          ar = '$FFI_NDK_BIN/llvm-ar'
+          strip = '$FFI_NDK_BIN/llvm-strip'
+          pkg-config = '/usr/bin/pkg-config'
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'aarch64'
+          endian = 'little'
+          [properties]
+          needs_exe_wrapper = true
+          pkg_config_libdir = ['$pcdir']
+          [built-in options]
+          default_library = 'static'
+          c_args = ['-fPIC']
+          EOF
+          cp android-cross.ini report/
+          # PCRE2 and zlib use the hashes in GLib's pinned upstream wrap files;
+          # proxy-libintl and gvdb use the commits in their wrap files.
+          meson-env/bin/meson setup glib-build glib-source --cross-file android-cross.ini \
+            --prefix="$RUNNER_TEMP/glib-install" --libdir=lib \
+            --buildtype=release -Dtests=false -Dinstalled_tests=false \
+            -Dintrospection=disabled -Ddocumentation=false -Dman-pages=disabled \
+            -Dnls=disabled -Dselinux=disabled -Dlibmount=disabled -Dlibelf=disabled \
+            -Dsysprof=disabled -Ddtrace=disabled -Dsystemtap=disabled \
+            2>&1 | tee report/glib-configure.log
+          echo PLAYFORGE_TCI_ANDROID_GLIB_CONFIG_OK
+      - name: Build and install Android GLib static libraries
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          ninja -C glib-build -j2 > report/glib-build.log 2>&1 || { tail -n 100 report/glib-build.log; exit 1; }
+          meson install -C glib-build --no-rebuild > report/glib-install.log 2>&1 || { tail -n 100 report/glib-install.log; exit 1; }
+          test -s glib-install/lib/libglib-2.0.a
+          test -s glib-install/lib/libgobject-2.0.a
+          echo PLAYFORGE_TCI_ANDROID_GLIB_BUILD_OK
+      - name: Cross-link fixed GLib and GObject ABI fixture
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          ffipc=$(find ffi-install -name libffi.pc -type f -print -quit)
+          test -n "$ffipc"
+          export PKG_CONFIG_LIBDIR="$RUNNER_TEMP/glib-install/lib/pkgconfig:$RUNNER_TEMP/$(dirname "$ffipc")"
+          export PKG_CONFIG_PATH=
+          pkg-config --modversion glib-2.0 gobject-2.0 | tee report/glib-version.txt
+          cat > glib-probe.c <<'C'
+          #include <glib.h>
+          #include <glib-object.h>
+          int main(void) {
+              GArray *a = g_array_new(FALSE, FALSE, sizeof(gint));
+              gint x = 6, y = 7;
+              g_array_append_val(a, x);
+              g_array_append_val(a, y);
+              GObject *o = g_object_new(G_TYPE_OBJECT, NULL);
+              gint result = g_array_index(a, gint, 0) * g_array_index(a, gint, 1);
+              g_object_unref(o);
+              g_array_unref(a);
+              return result == 42 ? 0 : 1;
+          }
+          C
+          "$FFI_NDK_BIN/aarch64-linux-android28-clang" -Wall -Wextra -Werror -fPIE -pie \
+            -Wl,-z,max-page-size=16384 glib-probe.c \
+            $(pkg-config --static --cflags --libs gobject-2.0 glib-2.0) -o glib-probe
+          readelf -W -h -l -d glib-probe | tee report/glib-probe-elf.txt
+          grep -q AArch64 report/glib-probe-elf.txt
+          grep -q '/system/bin/linker64' report/glib-probe-elf.txt
+          ! grep -Eq 'libc\.so\.6|ld-linux-aarch64\.so\.1' report/glib-probe-elf.txt
+          sha256sum glib-install/lib/libglib-2.0.a glib-install/lib/libgobject-2.0.a glib-probe | tee report/glib-hashes.txt
+          echo PLAYFORGE_TCI_ANDROID_GLIB_ABI_OK
+          echo "Build and link only. Android runtime execution, QEMU integration and Windows compatibility not verified."
+      - name: Retain diagnostic reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-tci-android-glib-baseline-report
+          path: ${{ runner.temp }}/report/
+          retention-days: 14

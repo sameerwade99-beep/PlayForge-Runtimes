@@ -1,0 +1,119 @@
+name: QEMU TCI minimal Linux boot and resource measurement
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/qemu-tci-linux-minimal.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  interpreter:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 65
+    steps:
+      - name: Install host build tools
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev zlib1g-dev libfdt-dev libffi-dev nasm binutils curl xz-utils time strace
+          mkdir -p "$RUNNER_TEMP/report"
+      - name: Acquire pinned upstream QEMU source
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 https://download.qemu.org/qemu-10.2.0.tar.xz -o qemu-10.2.0.tar.xz
+          echo '9e30ad1b8b9f7b4463001582d1ab297f39cfccea5d08540c0ca6d6672785883a  qemu-10.2.0.tar.xz' | sha256sum -c -
+          tar -xJf qemu-10.2.0.tar.xz
+          printf '%s\n' 'QEMU 10.2.0 fixed research baseline, not a production release' 'https://download.qemu.org/qemu-10.2.0.tar.xz' '9e30ad1b8b9f7b4463001582d1ab297f39cfccea5d08540c0ca6d6672785883a' 'https://lists.buildroot.org/pipermail/buildroot/2026-February/795905.html' > report/source.txt
+      - name: Configure interpreter-only x86 system emulation
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/qemu-build"
+          cd "$RUNNER_TEMP/qemu-build"
+          "$RUNNER_TEMP/qemu-10.2.0/configure" \
+            --target-list=x86_64-softmmu --enable-tcg --enable-tcg-interpreter \
+            --disable-kvm --disable-docs --disable-gtk --disable-sdl \
+            --disable-vnc --disable-slirp --disable-werror \
+            2>&1 | tee "$RUNNER_TEMP/report/configure.log"
+          grep -Eq '^#define CONFIG_TCG_INTERPRETER( 1)?$' config-host.h
+          grep -E 'CONFIG_TCG_INTERPRETER|CONFIG_KVM' config-host.h | tee "$RUNNER_TEMP/report/accelerator.txt"
+          ! grep -Eq '^#define CONFIG_KVM( 1)?$' config-host.h
+          echo PLAYFORGE_TCI_CONFIG_OK
+      - name: Build ARM64 host interpreter
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-build"
+          ninja -j2 qemu-system-x86_64 > "$RUNNER_TEMP/report/build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/build.log"; exit 1; }
+          grep -F 'tcg/tci.c' compile_commands.json >/dev/null
+          readelf -W -h -l -d qemu-system-x86_64 > "$RUNNER_TEMP/report/host-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/host-elf.txt"
+          ./qemu-system-x86_64 --version | tee "$RUNNER_TEMP/report/version.txt"
+          sha256sum qemu-system-x86_64 | tee "$RUNNER_TEMP/report/host.sha256"
+          echo PLAYFORGE_TCI_ARM64_BUILD_OK
+      - name: Retrieve the exact reviewed guest and minimal firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: android-linux-guest-review
+          run-id: 47555134013
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/review
+      - name: Verify independent fixed hashes
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/review"
+          printf '%s\n' \
+            '83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd  guest/bzImage' \
+            'bc6ff688c2c39364b3cdf2b19fc9f29559ae20cb0fcf2dd4126fa76664dbc537  guest/initramfs.cpio.gz' \
+            'ae6f6aa973aaccc143f57aa960fb035fd9de4daee4ad0cd713322f8c259e7650  firmware/bios-256k.bin' \
+            '1ecfb26c19da9dc00cdec0d0d738db69aeea4f1231c0c0ffc483ff69b3cda6ce  firmware/linuxboot.bin' \
+            '9c49e255340c78fc12e54ed043462bca02fb7fca29b7cfab62ff88a5344b6950  firmware/linuxboot_dma.bin' > "$RUNNER_TEMP/report/guest-pins.txt"
+          sha256sum -c "$RUNNER_TEMP/report/guest-pins.txt"
+          test "$(find firmware -maxdepth 1 -type f | wc -l)" = 3
+          cp guest/package.txt "$RUNNER_TEMP/report/guest-package.txt"
+          cp REVIEW.txt "$RUNNER_TEMP/report/review-limitations.txt"
+          echo PLAYFORGE_MINIMAL_FIRMWARE_PIN_OK
+      - name: Collect source and license provenance for review
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-10.2.0"
+          cp COPYING "$RUNNER_TEMP/report/QEMU-COPYING"
+          { printf '%s\n' 'QEMU upstream archive verified; firmware binaries require individual corresponding-source review.'
+            find pc-bios roms -maxdepth 3 -type f \( -iname '*license*' -o -iname '*copying*' -o -iname 'readme*' \) | sort
+            grep -nE 'seabios|linuxboot' .gitmodules roms/Makefile pc-bios/README 2>/dev/null || true
+            printf '%s\n' 'Ubuntu kernel exact package and source package must be checked before any redistribution.' 'https://launchpad.net/ubuntu/+source/linux/6.8.0-155.155' 'Static initramfs includes libc; corresponding sources and notices still require review.'
+          } > "$RUNNER_TEMP/report/source-review.txt"
+          cat "$RUNNER_TEMP/report/source-review.txt"
+      - name: Boot exact Linux guest with only reviewed firmware and measure resources
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-build"
+          root="$RUNNER_TEMP/review"
+          log="$RUNNER_TEMP/report"
+          set +e
+          /usr/bin/time -v -o "$log/resources.txt" timeout 900 ./qemu-system-x86_64 \
+            -L "$root/firmware" -bios "$root/firmware/bios-256k.bin" \
+            -machine pc,accel=tcg -cpu qemu64 -smp 1 -m 512 \
+            -nodefaults -display none -monitor none -serial stdio -nic none -no-reboot \
+            -global apic.vapic=off \
+            -kernel "$root/guest/bzImage" -initrd "$root/guest/initramfs.cpio.gz" \
+            -append "console=ttyS0 rdinit=/init panic=1" > "$log/linux-guest.log" 2>&1
+          rc=$?
+          set -e
+          echo "QEMU exit: $rc"
+          tail -n 100 "$log/linux-guest.log"
+          cat "$log/resources.txt"
+          test "$rc" = 0
+          tr -d '\r' < "$log/linux-guest.log" > "$log/guest-normalized.log"
+          grep -Fx PLAYFORGE_TCI_LINUX_PID1_OK "$log/guest-normalized.log"
+          ! grep -E 'Kernel panic|PLAYFORGE_GUEST_POWEROFF_FAILED|PLAYFORGE_LINUX_GUEST_FAILED' "$log/guest-normalized.log"
+          echo PLAYFORGE_TCI_MINIMAL_LINUX_BOOT_OK
+          echo 'Linux ARM64 host only. No Android execution or redistribution approval. Boot time is not a gaming benchmark.'
+      - name: Retain research report only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-tci-linux-minimal-report
+          path: ${{ runner.temp }}/report/
+          retention-days: 14

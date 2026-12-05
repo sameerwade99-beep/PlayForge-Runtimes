@@ -1,0 +1,216 @@
+name: QEMU TCI Linux guest Wine baseline research
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/qemu-tci-wine-baseline.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  wine-guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Prepare authenticated Debian x86_64 Wine baseline
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends debootstrap debian-archive-keyring cpio gcc libc6-dev gcc-mingw-w64-x86-64
+          root="$RUNNER_TEMP/wine-root"
+          mkdir -p "$RUNNER_TEMP/wine-fixture"
+          sudo debootstrap --arch=amd64 --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.gpg bookworm "$root" https://deb.debian.org/debian
+          printf '#!/bin/sh\nexit 101\n' | sudo tee "$root/usr/sbin/policy-rc.d" >/dev/null
+          sudo chmod 755 "$root/usr/sbin/policy-rc.d"
+          sudo chroot "$root" apt-get update
+          sudo chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends wine64 wine util-linux
+          sudo chroot "$root" dpkg-query -W > "$RUNNER_TEMP/wine-fixture/packages.tsv"
+          sudo chroot "$root" dpkg-query -W wine64 libwine wine
+          sudo chroot "$root" useradd -m -u 1000 -s /bin/sh pfprobe
+          sudo chroot "$root" apt-get clean
+          sudo rm -rf "$root/var/lib/apt/lists/"*
+          sudo mkdir -p "$root/proc" "$root/sys" "$root/dev" "$root/run" "$root/tmp"
+          sudo chmod 1777 "$root/tmp"
+          sudo rm -f "$root/dev/console"
+          sudo mknod -m 600 "$root/dev/console" c 5 1
+          cat > "$RUNNER_TEMP/pf-win.c" <<'C'
+          #include <stdio.h>
+          int main(void) {
+            volatile int a=6,b=7;
+            if (a*b != 42) return 1;
+            puts("PLAYFORGE_VM_PE64_ARITHMETIC_OK");
+            return 42;
+          }
+          C
+          x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/pf-win.c" -o "$RUNNER_TEMP/pf-win.exe"
+          file "$RUNNER_TEMP/pf-win.exe"
+          sudo install -m 644 "$RUNNER_TEMP/pf-win.exe" "$root/pf-win.exe"
+          cat > "$RUNNER_TEMP/poweroff.c" <<'C'
+          #include <sys/reboot.h>
+          #include <unistd.h>
+          #include <stdio.h>
+          int main(void) {
+            sync();
+            reboot(RB_POWER_OFF);
+            perror("poweroff");
+            for (;;) pause();
+          }
+          C
+          gcc -static -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/poweroff.c" -o "$RUNNER_TEMP/pf-poweroff"
+          sudo install -m 755 "$RUNNER_TEMP/pf-poweroff" "$root/pf-poweroff"
+          cat > "$RUNNER_TEMP/init" <<'SH'
+          #!/bin/sh
+          set -eu
+          trap 'echo PLAYFORGE_VM_WINE_FAILED; exec /pf-poweroff' EXIT
+          mount -t proc proc /proc
+          mount -t sysfs sysfs /sys
+          mount -t devtmpfs devtmpfs /dev
+          mount -t tmpfs -o mode=755 tmpfs /run
+          test "$(uname -m)" = x86_64
+          echo "Guest kernel: $(uname -srmo)"
+          echo PLAYFORGE_VM_LINUX_USERSPACE_OK
+          run_wine() {
+            timeout -k 10 420 setpriv --reuid=1000 --regid=1000 --clear-groups env -i \
+              HOME=/home/pfprobe USER=pfprobe LOGNAME=pfprobe PATH=/usr/bin:/bin \
+              LC_ALL=C WINEARCH=win64 WINEPREFIX=/home/pfprobe/prefix \
+              WINEDEBUG=-all,err+all WINEDLLOVERRIDES=mscoree,mshtml= "$@"
+          }
+          run_wine /usr/lib/wine/wine64 --version
+          echo PLAYFORGE_VM_WINE_VERSION_OK
+          run_wine /usr/lib/wine/wine64 wineboot.exe --init
+          run_wine /usr/bin/wineserver -w
+          test -s /home/pfprobe/prefix/system.reg
+          test -s /home/pfprobe/prefix/drive_c/windows/system32/ntdll.dll
+          echo PLAYFORGE_VM_WINE_PREFIX_OK
+          run_wine /usr/lib/wine/wine64 cmd.exe /c echo PLAYFORGE_VM_WINDOWS_CMD_OK
+          rc=0
+          run_wine /usr/lib/wine/wine64 /pf-win.exe || rc=$?
+          test "$rc" = 42
+          run_wine /usr/bin/wineserver -w
+          echo PLAYFORGE_VM_WINE_FIXED_TESTS_OK
+          trap - EXIT
+          exec /pf-poweroff
+          SH
+          sudo install -m 755 "$RUNNER_TEMP/init" "$root/init"
+          cp "$RUNNER_TEMP/init" "$RUNNER_TEMP/pf-win.c" "$RUNNER_TEMP/poweroff.c" "$RUNNER_TEMP/wine-fixture/"
+          # Preserve package ownership, including the unprivileged guest home.
+          (cd "$root"; sudo find . -xdev -print0 | sort -z | sudo cpio --null -o -H newc --quiet) | gzip -1 -n > "$RUNNER_TEMP/wine-fixture/wine-initramfs.cpio.gz"
+          cd "$RUNNER_TEMP/wine-fixture"
+          sha256sum wine-initramfs.cpio.gz packages.tsv init pf-win.c poweroff.c > SHA256SUMS
+          du -h wine-initramfs.cpio.gz
+      - name: Transfer fixed Wine research fixture within workflow only
+        uses: actions/upload-artifact@v4
+        with:
+          name: fixed-wine-baseline
+          path: ${{ runner.temp }}/wine-fixture/
+          retention-days: 1
+  interpreter:
+    needs: wine-guest
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 80
+    steps:
+      - name: Install host build tools
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev zlib1g-dev libfdt-dev libffi-dev nasm binutils curl xz-utils time strace
+          mkdir -p "$RUNNER_TEMP/report"
+      - name: Acquire pinned upstream QEMU source
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 https://download.qemu.org/qemu-10.2.0.tar.xz -o qemu-10.2.0.tar.xz
+          echo '9e30ad1b8b9f7b4463001582d1ab297f39cfccea5d08540c0ca6d6672785883a  qemu-10.2.0.tar.xz' | sha256sum -c -
+          tar -xJf qemu-10.2.0.tar.xz
+          printf '%s\n' 'QEMU 10.2.0 fixed research baseline, not a production release' 'https://download.qemu.org/qemu-10.2.0.tar.xz' '9e30ad1b8b9f7b4463001582d1ab297f39cfccea5d08540c0ca6d6672785883a' 'https://lists.buildroot.org/pipermail/buildroot/2026-February/795905.html' > report/source.txt
+      - name: Configure interpreter-only x86 system emulation
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/qemu-build"
+          cd "$RUNNER_TEMP/qemu-build"
+          "$RUNNER_TEMP/qemu-10.2.0/configure" \
+            --target-list=x86_64-softmmu --enable-tcg --enable-tcg-interpreter \
+            --disable-kvm --disable-docs --disable-gtk --disable-sdl \
+            --disable-vnc --disable-slirp --disable-werror \
+            2>&1 | tee "$RUNNER_TEMP/report/configure.log"
+          grep -Eq '^#define CONFIG_TCG_INTERPRETER( 1)?$' config-host.h
+          grep -E 'CONFIG_TCG_INTERPRETER|CONFIG_KVM' config-host.h | tee "$RUNNER_TEMP/report/accelerator.txt"
+          ! grep -Eq '^#define CONFIG_KVM( 1)?$' config-host.h
+          echo PLAYFORGE_TCI_CONFIG_OK
+      - name: Build ARM64 host interpreter
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-build"
+          ninja -j2 qemu-system-x86_64 > "$RUNNER_TEMP/report/build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/build.log"; exit 1; }
+          grep -F 'tcg/tci.c' compile_commands.json >/dev/null
+          readelf -W -h -l -d qemu-system-x86_64 > "$RUNNER_TEMP/report/host-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/host-elf.txt"
+          ./qemu-system-x86_64 --version | tee "$RUNNER_TEMP/report/version.txt"
+          sha256sum qemu-system-x86_64 | tee "$RUNNER_TEMP/report/host.sha256"
+          echo PLAYFORGE_TCI_ARM64_BUILD_OK
+      - name: Retrieve the exact reviewed guest and minimal firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: android-linux-guest-review
+          run-id: 47555134013
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/review
+      - name: Verify independent fixed hashes
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/review"
+          printf '%s\n' \
+            '83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd  guest/bzImage' \
+            'bc6ff688c2c39364b3cdf2b19fc9f29559ae20cb0fcf2dd4126fa76664dbc537  guest/initramfs.cpio.gz' \
+            'ae6f6aa973aaccc143f57aa960fb035fd9de4daee4ad0cd713322f8c259e7650  firmware/bios-256k.bin' \
+            '1ecfb26c19da9dc00cdec0d0d738db69aeea4f1231c0c0ffc483ff69b3cda6ce  firmware/linuxboot.bin' \
+            '9c49e255340c78fc12e54ed043462bca02fb7fca29b7cfab62ff88a5344b6950  firmware/linuxboot_dma.bin' > "$RUNNER_TEMP/report/guest-pins.txt"
+          sha256sum -c "$RUNNER_TEMP/report/guest-pins.txt"
+          test "$(find firmware -maxdepth 1 -type f | wc -l)" = 3
+          cp guest/package.txt "$RUNNER_TEMP/report/guest-package.txt"
+          cp REVIEW.txt "$RUNNER_TEMP/report/review-limitations.txt"
+          echo PLAYFORGE_MINIMAL_FIRMWARE_PIN_OK
+      - name: Retrieve fixed Wine research fixture
+        uses: actions/download-artifact@v4
+        with:
+          name: fixed-wine-baseline
+          path: ${{ runner.temp }}/wine-fixture
+      - name: Verify fixture and boot offline Wine baseline
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wine-fixture"
+          sha256sum -c SHA256SUMS
+          cp SHA256SUMS packages.tsv init pf-win.c poweroff.c "$RUNNER_TEMP/report/"
+          cd "$RUNNER_TEMP/qemu-build"
+          root="$RUNNER_TEMP/review"
+          log="$RUNNER_TEMP/report"
+          set +e
+          /usr/bin/time -v -o "$log/wine-resources.txt" timeout 1500 ./qemu-system-x86_64 \
+            -no-user-config -L "$root/firmware" -bios "$root/firmware/bios-256k.bin" \
+            -machine pc,accel=tcg -cpu qemu64 -smp 1 -m 3072 \
+            -nodefaults -display none -monitor none -serial stdio -nic none -no-reboot \
+            -global apic.vapic=off \
+            -kernel "$root/guest/bzImage" -initrd "$RUNNER_TEMP/wine-fixture/wine-initramfs.cpio.gz" \
+            -append "console=ttyS0 rdinit=/init panic=1" > "$log/wine-guest.log" 2>&1
+          rc=$?
+          set -e
+          echo "QEMU exit: $rc" | tee "$log/exit.txt"
+          tail -n 120 "$log/wine-guest.log"
+          cat "$log/wine-resources.txt"
+          test "$rc" = 0
+          tr -d '\r' < "$log/wine-guest.log" > "$log/normalized.log"
+          for marker in PLAYFORGE_VM_LINUX_USERSPACE_OK PLAYFORGE_VM_WINE_VERSION_OK PLAYFORGE_VM_WINE_PREFIX_OK PLAYFORGE_VM_WINDOWS_CMD_OK PLAYFORGE_VM_PE64_ARITHMETIC_OK PLAYFORGE_VM_WINE_FIXED_TESTS_OK; do
+            grep -Fx "$marker" "$log/normalized.log"
+          done
+          ! grep -E 'Kernel panic|PLAYFORGE_VM_WINE_FAILED' "$log/normalized.log"
+          echo PLAYFORGE_TCI_WINE_BASELINE_HOST_OK
+          echo 'Debian Bookworm Wine package baseline on Linux ARM64 host only. No Android boot, Wine 11 validation, gaming benchmark or redistribution approval.'
+      - name: Retain research logs only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-tci-wine-baseline-report
+          path: ${{ runner.temp }}/report/
+          retention-days: 14

@@ -1,0 +1,149 @@
+name: QEMU TCI ARM64 Linux guest boot research
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/qemu-tci-linux-guest.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Prepare Ubuntu x86_64 kernel and fixed initramfs
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc libc6-dev cpio
+          mkdir -p "$RUNNER_TEMP/guest" "$RUNNER_TEMP/kernel-package" "$RUNNER_TEMP/initramfs/dev"
+          cd "$RUNNER_TEMP/kernel-package"
+          pkg="$(apt-cache depends linux-image-virtual | awk '/Depends: linux-image-[0-9]/{print $2; exit}')"
+          [[ "$pkg" =~ ^linux-image-[0-9][a-zA-Z0-9.+~-]*-generic$ ]]
+          apt-get download "$pkg"
+          deb=(./*.deb)
+          test "${#deb[@]}" = 1
+          test "$(dpkg-deb -f "${deb[0]}" Architecture)" = amd64
+          dpkg-deb -f "${deb[0]}" Package Version Architecture > "$RUNNER_TEMP/guest/package.txt"
+          sha256sum "${deb[0]}" >> "$RUNNER_TEMP/guest/package.txt"
+          dpkg-deb -x "${deb[0]}" extracted
+          images=(extracted/boot/vmlinuz-*)
+          test "${#images[@]}" = 1
+          cp "${images[0]}" "$RUNNER_TEMP/guest/bzImage"
+          cat > "$RUNNER_TEMP/init.c" <<'C'
+          #include <sys/utsname.h>
+          #include <sys/reboot.h>
+          #include <unistd.h>
+          #include <string.h>
+          #include <stdio.h>
+          int main(void) {
+            struct utsname u;
+            if (getpid() != 1 || uname(&u) || strcmp(u.sysname,"Linux") || strcmp(u.machine,"x86_64")) {
+              puts("PLAYFORGE_LINUX_GUEST_FAILED"); fflush(stdout);
+              reboot(RB_POWER_OFF); for (;;) pause();
+            }
+            printf("Guest kernel: %s %s %s\n",u.sysname,u.release,u.machine);
+            puts("PLAYFORGE_TCI_LINUX_PID1_OK"); fflush(stdout);
+            reboot(RB_POWER_OFF);
+            puts("PLAYFORGE_GUEST_POWEROFF_FAILED"); fflush(stdout);
+            for (;;) pause();
+          }
+          C
+          gcc -static -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/init.c" -o "$RUNNER_TEMP/initramfs/init"
+          sudo mknod "$RUNNER_TEMP/initramfs/dev/console" c 5 1
+          sudo chmod 600 "$RUNNER_TEMP/initramfs/dev/console"
+          cp "$RUNNER_TEMP/init.c" "$RUNNER_TEMP/guest/init.c"
+          (cd "$RUNNER_TEMP/initramfs"; find . -print0 | sort -z | cpio --null -o -H newc --owner=0:0) | gzip -n > "$RUNNER_TEMP/guest/initramfs.cpio.gz"
+          cd "$RUNNER_TEMP/guest"
+          sha256sum bzImage initramfs.cpio.gz init.c package.txt > SHA256SUMS
+          cat package.txt SHA256SUMS
+      - name: Transfer fixed guest fixtures within this workflow only
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-guest-fixture
+          path: ${{ runner.temp }}/guest/
+          retention-days: 1
+  interpreter:
+    needs: guest
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 65
+    steps:
+      - name: Install host build tools
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev zlib1g-dev libfdt-dev libffi-dev nasm binutils curl xz-utils
+          mkdir -p "$RUNNER_TEMP/report"
+      - name: Acquire pinned upstream QEMU source
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 https://download.qemu.org/qemu-10.2.0.tar.xz -o qemu-10.2.0.tar.xz
+          echo '9e30ad1b8b9f7b4463001582d1ab297f39cfccea5d08540c0ca6d6672785883a  qemu-10.2.0.tar.xz' | sha256sum -c -
+          tar -xJf qemu-10.2.0.tar.xz
+          printf '%s\n' 'QEMU 10.2.0 fixed research baseline, not a production release' 'https://download.qemu.org/qemu-10.2.0.tar.xz' '9e30ad1b8b9f7b4463001582d1ab297f39cfccea5d08540c0ca6d6672785883a' 'https://lists.buildroot.org/pipermail/buildroot/2026-February/795905.html' > report/source.txt
+      - name: Configure interpreter-only x86 system emulation
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/qemu-build"
+          cd "$RUNNER_TEMP/qemu-build"
+          "$RUNNER_TEMP/qemu-10.2.0/configure" \
+            --target-list=x86_64-softmmu --enable-tcg --enable-tcg-interpreter \
+            --disable-kvm --disable-docs --disable-gtk --disable-sdl \
+            --disable-vnc --disable-slirp --disable-werror \
+            2>&1 | tee "$RUNNER_TEMP/report/configure.log"
+          grep -Eq '^#define CONFIG_TCG_INTERPRETER( 1)?$' config-host.h
+          grep -E 'CONFIG_TCG_INTERPRETER|CONFIG_KVM' config-host.h | tee "$RUNNER_TEMP/report/accelerator.txt"
+          ! grep -Eq '^#define CONFIG_KVM( 1)?$' config-host.h
+          echo PLAYFORGE_TCI_CONFIG_OK
+      - name: Build ARM64 host interpreter
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-build"
+          ninja -j2 qemu-system-x86_64 > "$RUNNER_TEMP/report/build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/build.log"; exit 1; }
+          grep -F 'tcg/tci.c' compile_commands.json >/dev/null
+          readelf -W -h -l -d qemu-system-x86_64 > "$RUNNER_TEMP/report/host-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/host-elf.txt"
+          ./qemu-system-x86_64 --version | tee "$RUNNER_TEMP/report/version.txt"
+          sha256sum qemu-system-x86_64 | tee "$RUNNER_TEMP/report/host.sha256"
+          echo PLAYFORGE_TCI_ARM64_BUILD_OK
+      - name: Retrieve and verify fixed Linux guest
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-guest-fixture
+          path: ${{ runner.temp }}/guest
+      - name: Boot Linux in ARM64-hosted QEMU TCI without disk or network
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/guest"
+          sha256sum -c SHA256SUMS
+          cp SHA256SUMS package.txt "$RUNNER_TEMP/report/"
+          cd "$RUNNER_TEMP/qemu-build"
+          set +e
+          timeout 900 ./qemu-system-x86_64 \
+            -L "$RUNNER_TEMP/qemu-10.2.0/pc-bios" \
+            -machine pc,accel=tcg -cpu qemu64 -smp 1 -m 512 \
+            -nodefaults -display none -monitor none -serial stdio -nic none -no-reboot \
+            -global apic.vapic=off \
+            -kernel "$RUNNER_TEMP/guest/bzImage" -initrd "$RUNNER_TEMP/guest/initramfs.cpio.gz" \
+            -append "console=ttyS0 rdinit=/init panic=1" \
+            > "$RUNNER_TEMP/report/linux-guest.log" 2>&1
+          rc=$?
+          set -e
+          echo "QEMU exit: $rc" | tee "$RUNNER_TEMP/report/exit.txt"
+          tail -n 100 "$RUNNER_TEMP/report/linux-guest.log"
+          test "$rc" = 0
+          tr -d '\r' < "$RUNNER_TEMP/report/linux-guest.log" > "$RUNNER_TEMP/report/guest-normalized.log"
+          grep -Fx PLAYFORGE_TCI_LINUX_PID1_OK "$RUNNER_TEMP/report/guest-normalized.log"
+          ! grep -E 'Kernel panic|PLAYFORGE_GUEST_POWEROFF_FAILED|PLAYFORGE_LINUX_GUEST_FAILED' "$RUNNER_TEMP/report/guest-normalized.log"
+          echo PLAYFORGE_TCI_LINUX_BOOT_ARM64_HOST_OK
+          echo "Research on Linux ARM64 host only; Android boot and performance remain unverified."
+      - name: Retain research logs only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-tci-linux-guest-report
+          path: ${{ runner.temp }}/report/
+          retention-days: 14

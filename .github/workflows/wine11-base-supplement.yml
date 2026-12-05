@@ -1,0 +1,126 @@
+name: Wine 11 Debian base supplement and static ABI review
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wine11-base-supplement.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: wine11-base-supplement-review
+  cancel-in-progress: false
+jobs:
+  supplement:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+          - runner: ubuntu-24.04
+            arch: amd64
+    runs-on: ${{ matrix.runner }}
+    container: debian:12
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine11-libraries-${{ matrix.arch }}-candidate
+          run-id: 47444051858
+          github-token: ${{ github.token }}
+          path: previous
+      - name: Download only missing base-library candidates from authenticated Debian repositories
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test "$(dpkg --print-architecture)" = "$EXPECTED_ARCH"
+          test -s previous/base-packages.tsv
+          apt-get update
+          mkdir -p supplement/debs
+          cp previous/base-packages.tsv supplement/original-base-packages.tsv
+          # The original download-only install skipped libraries already in the base image.
+          # Collect the base library package set plus the directly identified missing providers.
+          awk -F '\t' '$1 ~ /^lib[a-z0-9+.-]+$/ || $1=="zlib1g" {print $1}' previous/base-packages.tsv > supplement/names.txt
+          printf '%s\n' libc6 libbz2-1.0 libcap2 libcom-err2 libffi8 libgcc-s1 libgnutls30 liblzma5 libmd0 libmount1 libpcre2-8-0 libselinux1 libstdc++6 libsystemd0 libtinfo6 zlib1g libzstd1 >> supplement/names.txt
+          if [ "$EXPECTED_ARCH" = amd64 ]; then printf '%s\n' libudev1 >> supplement/names.txt; fi
+          sort -u supplement/names.txt -o supplement/names.txt
+          test "$(wc -l < supplement/names.txt)" -ge 17
+          test "$(wc -l < supplement/names.txt)" -le 150
+          printf 'package\toriginal_version\tdownloaded_version\tarchitecture\tselection\n' > supplement/versions.tsv
+          while IFS= read -r pkg; do
+            [[ "$pkg" =~ ^[a-z0-9][a-z0-9+.-]+$ ]]
+            old=$(awk -F '\t' -v p="$pkg" '$1==p{print $2;exit}' previous/base-packages.tsv)
+            candidate=$(apt-cache policy "$pkg" | awk '/Candidate:/ {print $2;exit}')
+            test -n "$candidate" && test "$candidate" != '(none)'
+            chosen="$candidate"
+            mode="current-bookworm-candidate"
+            if [ -n "$old" ] && apt-cache madison "$pkg" | awk -F '|' '{gsub(/^[ \t]+|[ \t]+$/,"",$2);print $2}' | grep -Fx "$old" >/dev/null; then
+              chosen="$old"
+              mode="original-version-available"
+            fi
+            # APT verifies package hashes against its authenticated repository metadata.
+            # No package is installed; no package maintainer scripts execute.
+            (cd supplement/debs && apt-get download "$pkg=$chosen")
+            printf '%s\t%s\t%s\t%s\t%s\n' "$pkg" "${old:-not-in-original-base}" "$chosen" "$EXPECTED_ARCH" "$mode" >> supplement/versions.tsv
+          done < supplement/names.txt
+          cd supplement
+          shopt -s nullglob
+          files=(debs/*.deb)
+          test "${#files[@]}" -eq "$(wc -l < names.txt)"
+          printf 'Package\tVersion\tArchitecture\n' > packages.tsv
+          for f in "${files[@]}"; do
+            arch=$(dpkg-deb -f "$f" Architecture)
+            test "$arch" = "$EXPECTED_ARCH" || test "$arch" = all
+            pkg=$(dpkg-deb -f "$f" Package)
+            ver=$(dpkg-deb -f "$f" Version)
+            awk -F '\t' -v p="$pkg" -v v="$ver" '$1==p && $3==v{ok=1} END{exit !ok}' versions.tsv
+            printf '%s\t%s\t%s\n' "$pkg" "$ver" "$arch" >> packages.tsv
+          done
+          sha256sum "${files[@]}" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat versions.tsv
+          printf '%s\n' 'Independent supplement candidate; not installed, activated, or approved for Android. Version differences require review.' > SCOPE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine11-base-supplement-${{ matrix.arch }}
+          path: supplement/
+          if-no-files-found: error
+          retention-days: 30
+  static-review:
+    needs: supplement
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine11-independent-candidate
+          run-id: 47444051858
+          github-token: ${{ github.token }}
+          path: original
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine11-base-supplement-arm64
+          path: supplements/arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine11-base-supplement-amd64
+          path: supplements/amd64
+      - name: Verify supplement hashes and inspect ELF requirements without guest execution
+        run: |
+          set -euo pipefail
+          for arch in arm64 amd64; do
+            (cd "supplements/$arch" && sha256sum -c SHA256SUMS)
+          done
+          python3 tools/wine11_base_static_review.py
+          cp supplements/arm64/versions.tsv review/versions-arm64.tsv
+          cp supplements/amd64/versions.tsv review/versions-amd64.tsv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine11-base-static-review
+          path: review/
+          if-no-files-found: error
+          retention-days: 30

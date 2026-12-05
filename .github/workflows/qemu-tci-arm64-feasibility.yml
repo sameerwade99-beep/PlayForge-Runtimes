@@ -1,0 +1,122 @@
+name: QEMU TCI ARM64 software interpretation feasibility
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/qemu-tci-arm64-feasibility.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  interpreter:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - name: Install host build tools
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev zlib1g-dev libfdt-dev libffi-dev nasm binutils curl xz-utils
+          mkdir -p "$RUNNER_TEMP/report"
+      - name: Acquire pinned upstream QEMU source
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 https://download.qemu.org/qemu-10.2.0.tar.xz -o qemu-10.2.0.tar.xz
+          echo '9e30ad1b8b9f7b4463001582d1ab297f39cfccea5d08540c0ca6d6672785883a  qemu-10.2.0.tar.xz' | sha256sum -c -
+          tar -xJf qemu-10.2.0.tar.xz
+          printf '%s\n' 'QEMU 10.2.0 fixed research baseline, not a production release' 'https://download.qemu.org/qemu-10.2.0.tar.xz' '9e30ad1b8b9f7b4463001582d1ab297f39cfccea5d08540c0ca6d6672785883a' 'https://lists.buildroot.org/pipermail/buildroot/2026-February/795905.html' > report/source.txt
+      - name: Configure interpreter-only x86 system emulation
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/qemu-build"
+          cd "$RUNNER_TEMP/qemu-build"
+          "$RUNNER_TEMP/qemu-10.2.0/configure" \
+            --target-list=x86_64-softmmu --enable-tcg --enable-tcg-interpreter \
+            --disable-kvm --disable-docs --disable-gtk --disable-sdl \
+            --disable-vnc --disable-slirp --disable-werror \
+            2>&1 | tee "$RUNNER_TEMP/report/configure.log"
+          grep -Eq '^#define CONFIG_TCG_INTERPRETER( 1)?$' config-host.h
+          grep -E 'CONFIG_TCG_INTERPRETER|CONFIG_KVM' config-host.h | tee "$RUNNER_TEMP/report/accelerator.txt"
+          ! grep -Eq '^#define CONFIG_KVM( 1)?$' config-host.h
+          echo PLAYFORGE_TCI_CONFIG_OK
+      - name: Build ARM64 host interpreter
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-build"
+          ninja -j2 qemu-system-x86_64 > "$RUNNER_TEMP/report/build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/build.log"; exit 1; }
+          grep -F 'tcg/tci.c' compile_commands.json >/dev/null
+          readelf -W -h -l -d qemu-system-x86_64 > "$RUNNER_TEMP/report/host-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/host-elf.txt"
+          ./qemu-system-x86_64 --version | tee "$RUNNER_TEMP/report/version.txt"
+          sha256sum qemu-system-x86_64 | tee "$RUNNER_TEMP/report/host.sha256"
+          echo PLAYFORGE_TCI_ARM64_BUILD_OK
+      - name: Execute fixed offline x86 boot-sector arithmetic test in interpreter
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-build"
+          cat > "$RUNNER_TEMP/probe.asm" <<'ASM'
+          bits 16
+          org 0x7c00
+          cli
+          xor ax,ax
+          mov ds,ax
+          cld
+          mov ax,6
+          mov bx,7
+          mul bx
+          cmp ax,42
+          jne failure
+          mov si, success
+          mov dx,0xe9
+          .write:
+          lodsb
+          test al,al
+          jz .exit
+          out dx,al
+          jmp .write
+          .exit:
+          mov dx,0xf4
+          mov al,42
+          out dx,al
+          jmp halt
+          failure:
+          mov dx,0xf4
+          mov al,1
+          out dx,al
+          halt:
+          hlt
+          jmp halt
+          success db 'PLAYFORGE_TCI_X86_ARITHMETIC_OK',10,0
+          times 510-($-$$) db 0
+          dw 0xaa55
+          ASM
+          nasm -f bin "$RUNNER_TEMP/probe.asm" -o "$RUNNER_TEMP/probe.img"
+          test "$(stat -c %s "$RUNNER_TEMP/probe.img")" = 512
+          sha256sum "$RUNNER_TEMP/probe.img" > "$RUNNER_TEMP/report/guest.sha256"
+          set +e
+          timeout 180 ./qemu-system-x86_64 \
+            -L "$RUNNER_TEMP/qemu-10.2.0/pc-bios" \
+            -machine pc,accel=tcg -smp 1 -m 32 \
+            -display none -monitor none -serial none -nic none \
+            -no-reboot -no-shutdown \
+            -drive "file=$RUNNER_TEMP/probe.img,format=raw,if=floppy,readonly=on" \
+            -boot a -debugcon "file:$RUNNER_TEMP/report/guest.log" \
+            -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+            > "$RUNNER_TEMP/report/qemu.log" 2>&1
+          rc=$?
+          set -e
+          echo "Guest exit status: $rc" | tee "$RUNNER_TEMP/report/exit.txt"
+          cat "$RUNNER_TEMP/report/qemu.log"
+          cat "$RUNNER_TEMP/report/guest.log"
+          test "$rc" = 85
+          grep -Fx PLAYFORGE_TCI_X86_ARITHMETIC_OK "$RUNNER_TEMP/report/guest.log"
+          echo PLAYFORGE_TCI_ARM64_FEASIBILITY_OK
+          echo "Linux ARM64 host only; Android Bionic build, Windows boot and gaming performance remain unverified."
+      - name: Retain research logs only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-tci-arm64-feasibility-report
+          path: ${{ runner.temp }}/report/
+          retention-days: 14

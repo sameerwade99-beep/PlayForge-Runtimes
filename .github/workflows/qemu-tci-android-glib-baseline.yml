@@ -56,6 +56,16 @@ jobs:
           git -C glib-source fetch --depth=1 https://github.com/GNOME/glib.git 41eca60845d3fc309af361f5e7f801ba339099aa
           git -C glib-source checkout --detach FETCH_HEAD
           test "$(git -C glib-source rev-parse HEAD)" = 41eca60845d3fc309af361f5e7f801ba339099aa
+          # The upstream relative submodule URL cannot resolve from a checkout
+          # initialized without a remote. Use the canonical URL in gvdb.wrap.
+          gvdb_pin=$(git -C glib-source ls-tree HEAD subprojects/gvdb | awk '$1=="160000" {print $3}')
+          test "$gvdb_pin" = 2b42fc75f09dbe1cd1057580b5782b08f2dcb400
+          git -C glib-source config submodule.subprojects/gvdb.url https://gitlab.gnome.org/GNOME/gvdb.git
+          git -C glib-source submodule update --init --depth 1 -- subprojects/gvdb
+          test "$(git -C glib-source/subprojects/gvdb rev-parse HEAD)" = "$gvdb_pin"
+          test -f glib-source/subprojects/gvdb/meson.build
+          printf '%s\n' "GVDB upstream commit: $gvdb_pin" | tee report/gvdb-source.txt
+          echo PLAYFORGE_TCI_GVDB_SOURCE_OK
           printf '%s\n' 'GLib 2.84.4 / 41eca60845d3fc309af361f5e7f801ba339099aa' 'https://github.com/GNOME/glib/tree/41eca60845d3fc309af361f5e7f801ba339099aa' > report/glib-source.txt
           ffipc=$(find "$RUNNER_TEMP/ffi-install" -name libffi.pc -type f -print -quit)
           test -n "$ffipc"

@@ -1,0 +1,100 @@
+name: Wine 11 Android ARM64 native build feasibility
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wine11-android-native-feasibility.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: wine11-android-native-feasibility
+  cancel-in-progress: false
+jobs:
+  feasibility:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Install host build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential flex bison clang lld llvm gcc-mingw-w64-x86-64 pkg-config
+      - name: Acquire upstream Wine 11.0 release source and record provenance
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/wine-source" "$RUNNER_TEMP/report" "$RUNNER_TEMP/wine-host" "$RUNNER_TEMP/wine-android"
+          git -C "$RUNNER_TEMP/wine-source" init
+          git -C "$RUNNER_TEMP/wine-source" fetch --depth=1 https://github.com/wine-mirror/wine.git refs/tags/wine-11.0
+          git -C "$RUNNER_TEMP/wine-source" checkout --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/wine-source" rev-parse HEAD | tee "$RUNNER_TEMP/report/wine-source-commit.txt"
+          cat "$RUNNER_TEMP/wine-source/VERSION" | tee "$RUNNER_TEMP/report/wine-version.txt"
+          grep -q 'version 11.0' "$RUNNER_TEMP/report/wine-version.txt"
+          test -f "$RUNNER_TEMP/wine-source/configure"
+      - name: Verify Android NDK ARM64 compilation baseline
+        run: |
+          set -euo pipefail
+          version=27.2.12479018
+          sdk="${ANDROID_HOME:?Android SDK missing}"
+          ndk="$sdk/ndk/$version"
+          if [ ! -d "$ndk" ]; then
+            sdkmanager "ndk;$version"
+          fi
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$bin/aarch64-linux-android28-clang"
+          echo "WINE_NDK_BIN=$bin" >> "$GITHUB_ENV"
+          cat "$ndk/source.properties" | tee "$RUNNER_TEMP/report/ndk-version.txt"
+          printf '#include <unistd.h>\nint main(void){return sysconf(_SC_PAGESIZE)>0?0:1;}\n' > "$RUNNER_TEMP/ndk-probe.c"
+          "$bin/aarch64-linux-android28-clang" "$RUNNER_TEMP/ndk-probe.c" -o "$RUNNER_TEMP/ndk-probe"
+          readelf -W -h -l -d "$RUNNER_TEMP/ndk-probe" | tee "$RUNNER_TEMP/report/ndk-probe-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/ndk-probe-elf.txt"
+          grep -q '/system/bin/linker64' "$RUNNER_TEMP/report/ndk-probe-elf.txt"
+          echo PLAYFORGE_ANDROID_NDK_ABI_OK
+      - name: Build upstream Wine host tools
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wine-host"
+          "$RUNNER_TEMP/wine-source/configure" --enable-win64 --disable-tests --without-x --without-freetype 2>&1 | tee "$RUNNER_TEMP/report/host-configure.log"
+          make -j2 __tooldeps__ 2>&1 | tee "$RUNNER_TEMP/report/host-tools.log"
+          test -x tools/makedep
+          test -x tools/winebuild/winebuild
+          echo PLAYFORGE_WINE_HOST_TOOLS_OK
+      - name: Configure Wine for Android ARM64 Bionic
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wine-android"
+          export CC="$WINE_NDK_BIN/aarch64-linux-android28-clang"
+          export CXX="$WINE_NDK_BIN/aarch64-linux-android28-clang++"
+          export AR="$WINE_NDK_BIN/llvm-ar"
+          export RANLIB="$WINE_NDK_BIN/llvm-ranlib"
+          export STRIP="$WINE_NDK_BIN/llvm-strip"
+          # Deliberately use unmodified upstream Wine. No policy workarounds.
+          "$RUNNER_TEMP/wine-source/configure" --host=aarch64-linux-android \
+            --with-wine-tools="$RUNNER_TEMP/wine-host" --enable-archs=aarch64 \
+            --with-mingw=clang --disable-tests --without-x --without-freetype \
+            2>&1 | tee "$RUNNER_TEMP/report/android-configure.log"
+          echo PLAYFORGE_WINE_ANDROID_CONFIGURE_OK
+      - name: Compile native ARM64 Wine server only (no guest execution)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wine-android"
+          make -j2 server/wineserver 2>&1 | tee "$RUNNER_TEMP/report/android-server-build.log"
+          test -s server/wineserver
+          readelf -W -h -l -d server/wineserver | tee "$RUNNER_TEMP/report/wineserver-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/wineserver-elf.txt"
+          grep -q '/system/bin/linker64' "$RUNNER_TEMP/report/wineserver-elf.txt"
+          sha256sum server/wineserver | tee "$RUNNER_TEMP/report/wineserver-sha256.txt"
+          echo PLAYFORGE_WINE_ANDROID_NATIVE_SERVER_BUILD_OK
+          echo "Build feasibility only. No runtime compatibility demonstrated, no Windows x86 support, no APK publication."
+      - name: Preserve diagnostic logs including failed configure
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/report"
+          for variant in host android; do
+            path="$RUNNER_TEMP/wine-$variant/config.log"
+            if [ -f "$path" ]; then cp "$path" "$RUNNER_TEMP/report/$variant-config.log"; fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wine11-android-native-feasibility-report
+          path: ${{ runner.temp }}/report/
+          retention-days: 14

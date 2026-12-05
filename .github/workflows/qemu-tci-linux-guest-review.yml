@@ -1,0 +1,65 @@
+name: Review fixed Linux guest for Android integration
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/qemu-tci-linux-guest-review.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Retrieve exact successful guest artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-guest-fixture
+          run-id: 47554348045
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/guest
+      - name: Verify pinned guest bytes and provenance
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/guest"
+          printf '%s\n' \
+            '83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd  bzImage' \
+            'bc6ff688c2c39364b3cdf2b19fc9f29559ae20cb0fcf2dd4126fa76664dbc537  initramfs.cpio.gz' \
+            '99dbca8a60672271623ec0130ceb2e492f3e8afc34ea4708170417e54f8fabb0  init.c' \
+            '89fa74ec58511a5ac5ac3fff1d73f09ec7cc664bb9fb932119a02f496adb6660  package.txt' > expected.sha256
+          sha256sum -c expected.sha256
+          test "$(stat -c %s bzImage)" -lt 33554432
+          test "$(stat -c %s initramfs.cpio.gz)" -lt 4194304
+          grep -Fx 'Package: linux-image-6.8.0-155-generic' package.txt
+          grep -Fx 'Version: 6.8.0-155.155' package.txt
+          grep -Fx 'Architecture: amd64' package.txt
+          mkdir -p "$RUNNER_TEMP/review/guest" "$RUNNER_TEMP/review/firmware"
+          cp bzImage initramfs.cpio.gz init.c package.txt expected.sha256 "$RUNNER_TEMP/review/guest/"
+          echo PLAYFORGE_LINUX_GUEST_PINNED_OK
+      - name: Audit candidate firmware from pinned QEMU source archive
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 https://download.qemu.org/qemu-10.2.0.tar.xz -o qemu-10.2.0.tar.xz
+          echo '9e30ad1b8b9f7b4463001582d1ab297f39cfccea5d08540c0ca6d6672785883a  qemu-10.2.0.tar.xz' | sha256sum -c -
+          tar -xJf qemu-10.2.0.tar.xz
+          for name in bios-256k.bin linuxboot.bin linuxboot_dma.bin; do
+            file="qemu-10.2.0/pc-bios/$name"
+            test -f "$file" && test ! -L "$file"
+            test "$(stat -c %s "$file")" -le 1048576
+            cp "$file" "$RUNNER_TEMP/review/firmware/"
+          done
+          cp qemu-10.2.0/COPYING "$RUNNER_TEMP/review/QEMU-COPYING"
+          cd "$RUNNER_TEMP/review"
+          printf '%s\n' 'Guest: Ubuntu linux-image-6.8.0-155-generic, 6.8.0-155.155, amd64' 'Original successful workflow: 47554348045, artifact 15946893177' 'Firmware candidates from QEMU 10.2.0 pc-bios; per-component license and source review required before redistribution.' 'Linux kernel and static initramfs binary source/license review required before redistribution.' 'Research artifact only; not approved for APK inclusion or execution on Android.' > REVIEW.txt
+          sha256sum guest/bzImage guest/initramfs.cpio.gz firmware/*.bin > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+          echo PLAYFORGE_ANDROID_GUEST_REVIEW_PACKAGE_OK
+      - name: Retain reviewed research data only
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-linux-guest-review
+          path: ${{ runner.temp }}/review/
+          retention-days: 14

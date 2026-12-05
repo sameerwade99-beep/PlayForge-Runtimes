@@ -30,28 +30,6 @@ jobs:
           cat "$RUNNER_TEMP/wine-source/VERSION" | tee "$RUNNER_TEMP/report/wine-version.txt"
           grep -q 'version 11.0' "$RUNNER_TEMP/report/wine-version.txt"
           test -f "$RUNNER_TEMP/wine-source/configure"
-      - name: Apply narrowly scoped Android driver declaration correction
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/wine-source"
-          python3 - <<'PY'
-          from pathlib import Path
-          header = Path("dlls/wineandroid.drv/android.h")
-          implementation = Path("dlls/wineandroid.drv/window.c").read_text()
-          interface = Path("include/wine/gdi_driver.h").read_text()
-          old = "extern void ANDROID_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UINT swp_flags, BOOL fullscreen,\n"
-          new = "extern void ANDROID_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UINT swp_flags,\n"
-          assert "void ANDROID_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UINT swp_flags,\n" in implementation
-          assert "(*pWindowPosChanged)(HWND,HWND,HWND,UINT,const struct window_rects*,struct window_surface*)" in interface
-          source = header.read_text()
-          assert source.count(old) == 1
-          header.write_text(source.replace(old, new, 1))
-          PY
-          git diff --check
-          test "$(git diff --name-only)" = dlls/wineandroid.drv/android.h
-          git diff -- dlls/wineandroid.drv/android.h | tee "$RUNNER_TEMP/report/android-driver-declaration.patch"
-          sha256sum "$RUNNER_TEMP/report/android-driver-declaration.patch" | tee "$RUNNER_TEMP/report/android-driver-patch-sha256.txt"
-          echo PLAYFORGE_ANDROID_DRIVER_DECLARATION_CORRECTED
       - name: Verify Android NDK ARM64 compilation baseline
         run: |
           set -euo pipefail
@@ -113,11 +91,13 @@ jobs:
           export AR="$WINE_NDK_BIN/llvm-ar"
           export RANLIB="$WINE_NDK_BIN/llvm-ranlib"
           export STRIP="$WINE_NDK_BIN/llvm-strip"
-          # Pinned upstream Wine with the recorded declaration-only correction. No policy workarounds.
+          # Unmodified pinned Wine. Headless candidate deliberately excludes the broken Android graphics driver.
           "$RUNNER_TEMP/wine-source/configure" --host=aarch64-linux-android \
             --with-wine-tools="$RUNNER_TEMP/wine-host" --enable-archs=aarch64 \
-            --with-mingw=clang --disable-tests --without-x --without-freetype \
+            --with-mingw=clang --disable-tests --disable-wineandroid-drv --without-x --without-freetype \
             2>&1 | tee "$RUNNER_TEMP/report/android-configure.log"
+          git -C "$RUNNER_TEMP/wine-source" diff --exit-code
+          echo "Android graphics driver deliberately excluded; no display compatibility claimed."
           echo PLAYFORGE_WINE_ANDROID_CONFIGURE_OK
       - name: Compile native ARM64 Wine server only (no guest execution)
         run: |
@@ -177,17 +157,17 @@ jobs:
           PY
           echo PLAYFORGE_WINE_ANDROID_CORE_BUILD_OK
           echo "Compile and metadata verification only. ARM64 Windows components, not x86_64 compatibility or a runnable Android package."
-      - name: Build and stage complete upstream Android ARM64 Wine candidate
+      - name: Build and stage upstream Android ARM64 headless Wine candidate
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/wine-android"
-          # Only the recorded Android driver declaration correction is applied. Security policy unchanged.
+          # Headless build only. No source modifications or security-policy changes.
           make -j2 > "$RUNNER_TEMP/report/android-full-build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/android-full-build.log"; exit 1; }
           mkdir -p "$RUNNER_TEMP/android-candidate"
           make -j2 DESTDIR="$RUNNER_TEMP/android-candidate" install > "$RUNNER_TEMP/report/android-install.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/android-install.log"; exit 1; }
-          echo PLAYFORGE_WINE_ANDROID_FULL_BUILD_OK
+          echo PLAYFORGE_WINE_ANDROID_HEADLESS_BUILD_OK
           echo "Staged build output only; no execution of Android or Windows binaries."
-      - name: Inventory and archive the unexecuted ARM64 candidate
+      - name: Inventory and archive the unexecuted ARM64 headless candidate
         run: |
           set -euo pipefail
           python3 - "$RUNNER_TEMP/android-candidate" "$RUNNER_TEMP/report" <<'PY'
@@ -244,24 +224,25 @@ jobs:
           for name in ("wine","wineserver","ntdll.so","ntdll.dll","kernelbase.dll","kernel32.dll","wineboot.exe","cmd.exe"):
               assert any(pathlib.PurePosixPath(r["path"]).name==name and r.get("format") in ("ELF_AARCH64","PE_0xaa64") for r in records), name
           assert counts["arm64_elf"]>0 and pe_machines["0xaa64"]>0
+          assert not any(pathlib.PurePosixPath(r["path"]).name in ("wineandroid.so","wineandroid.drv","wineandroid.drv.so") for r in records), "Unexpected Android graphics driver in headless candidate"
           with (report/"android-full-inventory.jsonl").open("w") as f:
               for row in records:
                   f.write(json.dumps(row,sort_keys=True)+"\n")
           summary={"counts":dict(counts),"pe_machines":dict(pe_machines),"elf_needed_names":sorted(needed),
-                   "scope":"Static inventory only; Android loader namespace, Windows runtime and x86 compatibility not tested"}
+                   "scope":"Headless static inventory only; no Android graphics driver. Loader namespace, Windows runtime and x86 compatibility not tested"}
           (report/"android-full-summary.json").write_text(json.dumps(summary,indent=2)+"\n")
           print(json.dumps(summary,indent=2))
           PY
           mkdir -p "$RUNNER_TEMP/candidate-archive"
-          tar -C "$RUNNER_TEMP/android-candidate" -czf "$RUNNER_TEMP/candidate-archive/wine11-android-arm64-candidate.tar.gz" .
+          tar -C "$RUNNER_TEMP/android-candidate" -czf "$RUNNER_TEMP/candidate-archive/wine11-android-arm64-headless-candidate.tar.gz" .
           cd "$RUNNER_TEMP/candidate-archive"
-          sha256sum wine11-android-arm64-candidate.tar.gz | tee "$RUNNER_TEMP/report/android-candidate-sha256.txt"
+          sha256sum wine11-android-arm64-headless-candidate.tar.gz | tee "$RUNNER_TEMP/report/android-candidate-sha256.txt"
           cp "$RUNNER_TEMP/report/android-candidate-sha256.txt" .
-          echo PLAYFORGE_WINE_ANDROID_CANDIDATE_ARCHIVE_OK
+          echo PLAYFORGE_WINE_ANDROID_HEADLESS_ARCHIVE_OK
       - name: Retain candidate archive for review only
         uses: actions/upload-artifact@v4
         with:
-          name: wine11-android-arm64-unexecuted-candidate
+          name: wine11-android-arm64-headless-unexecuted-candidate
           path: ${{ runner.temp }}/candidate-archive/
           retention-days: 14
           if-no-files-found: error

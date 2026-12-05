@@ -1,0 +1,70 @@
+name: Publish verified inert Wine 11 Android prefix data
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wine11-android-native-prefix-data-publish.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47521013333'
+          name: wine11-android-arm64-prefix-data-inert
+          path: ${{ runner.temp }}/data
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47521013333'
+          name: wine11-android-native-prefix-data-report
+          path: ${{ runner.temp }}/report
+      - name: Verify pinned bundle and review each member without extraction
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/data"
+          echo '67ea92a3d56351bf72110adf8cd06033c012d6cd31ed534f58eba9cd80656e9d  wine11-android-arm64-prefix-data.zip' | sha256sum -c -
+          python3 - "$RUNNER_TEMP/data" "$RUNNER_TEMP/report" <<'PY'
+          import hashlib,json,pathlib,stat,sys,zipfile
+          data,report=map(pathlib.Path,sys.argv[1:])
+          with zipfile.ZipFile(data/"wine11-android-arm64-prefix-data.zip") as z:
+              manifest=z.read("manifest.jsonl")
+              assert manifest==(report/"prefix-data-manifest.jsonl").read_bytes()
+              rows=[json.loads(l) for l in manifest.splitlines()]
+              assert len(rows)==841 and sum(r["bytes"] for r in rows)==1052255674
+              expected={r["path"]:r for r in rows}
+              assert len(expected)==841 and len(z.infolist())==843
+              assert set(z.namelist())==set(expected)|{"manifest.jsonl","README.txt"}
+              for name,r in expected.items():
+                  assert name.startswith(("aarch64-windows/","share/wine/")) and not any(p in ("",".","..") for p in name.split("/"))
+                  info=z.getinfo(name)
+                  assert stat.S_ISREG(info.external_attr>>16) and not (info.external_attr>>16)&0o111
+                  assert info.file_size==r["bytes"]
+                  h=hashlib.sha256()
+                  with z.open(info) as f:
+                      first=f.read(4)
+                      assert first!=b"\x7fELF"
+                      h.update(first)
+                      for b in iter(lambda:f.read(1024*1024),b""): h.update(b)
+                  assert h.hexdigest()==r["sha256"], name
+              print("PLAYFORGE_ANDROID_PREFIX_DATA_INDEPENDENT_OK")
+          PY
+          printf '%s\n' 'Inert ARM64 PE and Wine resource data; no native ELF executables or activation.' 'Wine 11.0 source: https://github.com/wine-mirror/wine/tree/db11d0fe6a169c457e23d007e20404643d067aa8' 'Build and review: https://github.com/sameerwade99-beep/PlayForge-Runtimes/actions/runs/47521013333' 'No runtime or graphics compatibility demonstrated.' > provenance.txt
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/wine-mirror/wine/db11d0fe6a169c457e23d007e20404643d067aa8/COPYING.LIB -o COPYING.LIB
+      - name: Publish immutable reviewed data archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/data"
+          tag=wine11-android-arm64-prefix-data-47521013333
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Existing release must not be overwritten"; exit 1
+          fi
+          gh release create "$tag" wine11-android-arm64-prefix-data.zip SHA256SUMS provenance.txt COPYING.LIB --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Wine 11 Android ARM64 reviewed inert prefix data" --notes-file provenance.txt
+          echo PLAYFORGE_ANDROID_PREFIX_DATA_PUBLISHED

@@ -99,7 +99,7 @@ jobs:
             -L "$RUNNER_TEMP/qemu-10.2.0/pc-bios" \
             -machine pc,accel=tcg -smp 1 -m 32 \
             -display none -monitor none -serial none -nic none \
-            -no-reboot -no-shutdown \
+            -no-reboot \
             -drive "file=$RUNNER_TEMP/probe.img,format=raw,if=floppy,readonly=on" \
             -boot a -debugcon "file:$RUNNER_TEMP/report/guest.log" \
             -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
@@ -109,6 +109,7 @@ jobs:
           echo "Guest exit status: $rc" | tee "$RUNNER_TEMP/report/exit.txt"
           cat "$RUNNER_TEMP/report/qemu.log"
           cat "$RUNNER_TEMP/report/guest.log"
+          # isa-debug-exit requests guest shutdown, so -no-shutdown must not be set.
           test "$rc" = 85
           grep -Fx PLAYFORGE_TCI_X86_ARITHMETIC_OK "$RUNNER_TEMP/report/guest.log"
           echo PLAYFORGE_TCI_ARM64_FEASIBILITY_OK

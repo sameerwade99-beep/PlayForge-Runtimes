@@ -62,7 +62,7 @@ jobs:
           cat > "$RUNNER_TEMP/init" <<'SH'
           #!/bin/sh
           set -eu
-          trap 'echo PLAYFORGE_VM_WINE_FAILED; exec /pf-poweroff' EXIT
+          trap 'echo PLAYFORGE_VM_WINE_FAILED; df -h / /home/pfprobe /tmp || true; df -i / /home/pfprobe /tmp || true; exec /pf-poweroff' EXIT
           mount -t proc proc /proc
           mount -t sysfs sysfs /sys
           mount -t devtmpfs devtmpfs /dev
@@ -70,8 +70,19 @@ jobs:
           test "$(uname -m)" = x86_64
           echo "Guest kernel: $(uname -srmo)"
           echo PLAYFORGE_VM_LINUX_USERSPACE_OK
+          # Dedicated bounded writable guest storage, independent of initramfs free space.
+          # No host directories, persistent disks or network are attached.
+          mount -t tmpfs -o size=2048m,mode=0700,uid=1000,gid=1000 tmpfs /home/pfprobe
+          mount -t tmpfs -o size=256m,mode=1777 tmpfs /tmp
+          df -h / /home/pfprobe /tmp
+          df -i / /home/pfprobe /tmp
+          free -m
+          available="$(df -Pk /home/pfprobe | awk 'NR==2 {print $4}')"
+          test "$available" -ge 1800000
+          setpriv --reuid=1000 --regid=1000 --clear-groups sh -c 'test -w /home/pfprobe && test -w /tmp'
+          echo PLAYFORGE_VM_WINE_STORAGE_OK
           run_wine() {
-            timeout -k 10 420 setpriv --reuid=1000 --regid=1000 --clear-groups env -i \
+            timeout -k 10 900 setpriv --reuid=1000 --regid=1000 --clear-groups env -i \
               HOME=/home/pfprobe USER=pfprobe LOGNAME=pfprobe PATH=/usr/bin:/bin \
               LC_ALL=C WINEARCH=win64 WINEPREFIX=/home/pfprobe/prefix \
               WINEDEBUG=-all,err+all WINEDLLOVERRIDES=mscoree,mshtml= "$@"
@@ -82,6 +93,10 @@ jobs:
           run_wine /usr/bin/wineserver -w
           test -s /home/pfprobe/prefix/system.reg
           test -s /home/pfprobe/prefix/drive_c/windows/system32/ntdll.dll
+          for dll in shell32.dll ucrtbase.dll user32.dll kernel32.dll; do
+            test -s "/home/pfprobe/prefix/drive_c/windows/system32/$dll"
+          done
+          df -h / /home/pfprobe /tmp
           echo PLAYFORGE_VM_WINE_PREFIX_OK
           run_wine /usr/lib/wine/wine64 cmd.exe /c echo PLAYFORGE_VM_WINDOWS_CMD_OK
           rc=0
@@ -187,9 +202,9 @@ jobs:
           root="$RUNNER_TEMP/review"
           log="$RUNNER_TEMP/report"
           set +e
-          /usr/bin/time -v -o "$log/wine-resources.txt" timeout 1500 ./qemu-system-x86_64 \
+          /usr/bin/time -v -o "$log/wine-resources.txt" timeout 2400 ./qemu-system-x86_64 \
             -no-user-config -L "$root/firmware" -bios "$root/firmware/bios-256k.bin" \
-            -machine pc,accel=tcg -cpu qemu64 -smp 1 -m 3072 \
+            -machine pc,accel=tcg -cpu qemu64 -smp 1 -m 5120 \
             -nodefaults -display none -monitor none -serial stdio -nic none -no-reboot \
             -global apic.vapic=off \
             -kernel "$root/guest/bzImage" -initrd "$RUNNER_TEMP/wine-fixture/wine-initramfs.cpio.gz" \
@@ -198,13 +213,14 @@ jobs:
           set -e
           echo "QEMU exit: $rc" | tee "$log/exit.txt"
           tail -n 120 "$log/wine-guest.log"
+          grep -E '^PLAYFORGE_VM_|^wine-[0-9]|^Guest kernel:|^Filesystem|^tmpfs|^Mem:' "$log/wine-guest.log" || true
           cat "$log/wine-resources.txt"
           test "$rc" = 0
           tr -d '\r' < "$log/wine-guest.log" > "$log/normalized.log"
-          for marker in PLAYFORGE_VM_LINUX_USERSPACE_OK PLAYFORGE_VM_WINE_VERSION_OK PLAYFORGE_VM_WINE_PREFIX_OK PLAYFORGE_VM_WINDOWS_CMD_OK PLAYFORGE_VM_PE64_ARITHMETIC_OK PLAYFORGE_VM_WINE_FIXED_TESTS_OK; do
+          for marker in PLAYFORGE_VM_LINUX_USERSPACE_OK PLAYFORGE_VM_WINE_STORAGE_OK PLAYFORGE_VM_WINE_VERSION_OK PLAYFORGE_VM_WINE_PREFIX_OK PLAYFORGE_VM_WINDOWS_CMD_OK PLAYFORGE_VM_PE64_ARITHMETIC_OK PLAYFORGE_VM_WINE_FIXED_TESTS_OK; do
             grep -Fx "$marker" "$log/normalized.log"
           done
-          ! grep -E 'Kernel panic|PLAYFORGE_VM_WINE_FAILED' "$log/normalized.log"
+          ! grep -Ei 'Kernel panic|PLAYFORGE_VM_WINE_FAILED|error[= ]112([^0-9]|$)|No space left on device|c0000135' "$log/normalized.log"
           echo PLAYFORGE_TCI_WINE_BASELINE_HOST_OK
           echo 'Debian Bookworm Wine package baseline on Linux ARM64 host only. No Android boot, Wine 11 validation, gaming benchmark or redistribution approval.'
       - name: Retain research logs only

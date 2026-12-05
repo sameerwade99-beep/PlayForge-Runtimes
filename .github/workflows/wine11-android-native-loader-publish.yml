@@ -1,0 +1,47 @@
+name: Publish reviewed Android Wine loader version probe
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wine11-android-native-loader-publish.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47519610070'
+          name: wine11-android-native-loader-core-reviewed
+          path: ${{ runner.temp }}/native-core
+      - name: Verify exact native loader and library
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/native-core"
+          printf '%s\n' '960a3f05495200e41ccf8945604ede697761c8a9221838e8f3370e21f331dd42  loader.bin' '3c9c535127ca2369503a9ca2e0142afd6c3461d652d70e5de87c77b9fff8cd56  ntdll.so' | sha256sum -c -
+          readelf -W -h -l -d loader.bin > loader-elf.txt
+          readelf -W -h -l -d ntdll.so > ntdll-elf.txt
+          grep -q AArch64 loader-elf.txt
+          grep -q AArch64 ntdll-elf.txt
+          grep -q '/system/bin/linker64' loader-elf.txt
+          ! grep -Eq 'libc\.so\.6|ld-linux-aarch64\.so\.1' loader-elf.txt ntdll-elf.txt
+          chmod 600 loader.bin ntdll.so
+          test -s android-loader-packaging.patch
+          test -s COPYING.LIB
+          printf '%s\n' 'Wine 11.0 source commit db11d0fe6a169c457e23d007e20404643d067aa8' 'Source: https://github.com/wine-mirror/wine/tree/db11d0fe6a169c457e23d007e20404643d067aa8' 'Build and packaging patch: https://github.com/sameerwade99-beep/PlayForge-Runtimes/actions/runs/47519610070' 'LGPL-2.1-or-later. Loader name adjustment only. Version-only native probe; no Windows execution.' > provenance.txt
+      - name: Publish reviewed version-only pair
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/native-core"
+          tag=wine11-android-native-loader-probe-47519610070
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Existing release must not be overwritten"; exit 1
+          fi
+          gh release create "$tag" loader.bin ntdll.so loader-elf.txt ntdll-elf.txt android-loader-packaging.patch COPYING.LIB provenance.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Wine 11 Android native loader version probe" --notes-file provenance.txt
+          echo PLAYFORGE_ANDROID_NATIVE_LOADER_PROBE_PUBLISHED

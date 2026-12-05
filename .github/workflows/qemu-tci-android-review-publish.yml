@@ -1,0 +1,114 @@
+name: Independently review and retain QEMU TCI Android candidate
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/qemu-tci-android-review-publish.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Retrieve exact completed build candidate
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47526970261'
+          name: qemu-tci-android-arm64-review-candidate
+          path: ${{ runner.temp }}/candidate
+      - name: Independent binary, manifest and corresponding source checks
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/candidate"
+          echo '60d49bd8f30fb39ac5dffa34d7d9ebd94753f0686e91edb289c31ff35cba30be  libplayforge_qemu_tci.so' | sha256sum -c -
+          python3 - <<'PY'
+          import hashlib,json,pathlib,re,struct,subprocess,tarfile
+          p=pathlib.Path(".")
+          expected={"libplayforge_qemu_tci.so","corresponding-source.tar.xz","build-recipe.yml","manifest.json"}
+          sums={}
+          for row in (p/"SHA256SUMS").read_text().splitlines():
+              sha,name=row.split(maxsplit=1)
+              assert re.fullmatch("[0-9a-f]{64}",sha) and name in expected and name not in sums
+              sums[name]=sha
+          assert set(sums)==expected
+          for name,sha in sums.items():
+              f=p/name
+              assert f.is_file() and not f.is_symlink()
+              with f.open("rb") as stream:
+                  assert hashlib.file_digest(stream,"sha256").hexdigest()==sha,name
+          b=p/"libplayforge_qemu_tci.so"
+          assert b.stat().st_size==66665008
+          m=json.loads((p/"manifest.json").read_text())
+          assert m["build_run"]=="47526970261"
+          assert m["build_commit"]=="f5360d42ca1ce67115e54e091377c396ec9c74b9"
+          assert m["qemu"]=="10.2.0" and m["abi"]=="arm64-v8a" and m["ndk_api"]==28
+          assert m["interpreter_only"] is True and m["guest_execution"] is False and m["android_policy_changed"] is False
+          assert m["sha256"]==sums[b.name] and m["bytes"]==b.stat().st_size
+          with b.open("rb") as stream:
+              hdr=stream.read(64)
+              assert hdr[:6]==b"\x7fELF\x02\x01"
+              typ,machine=struct.unpack_from("<HH",hdr,16)
+              assert typ==3 and machine==183
+              phoff=struct.unpack_from("<Q",hdr,32)[0]
+              entsize,num=struct.unpack_from("<HH",hdr,54)
+              assert entsize==56 and 0<num<=256 and phoff+entsize*num<=b.stat().st_size
+              stream.seek(phoff)
+              loads=0
+              for _ in range(num):
+                  ph=stream.read(entsize)
+                  kind,flags,offset,vaddr,_,filesz,memsz,align=struct.unpack("<IIQQQQQQ",ph)
+                  assert offset+filesz<=b.stat().st_size
+                  if kind==1:
+                      loads+=1
+                      assert not (flags&1 and flags&2)
+                      assert align>=16384 and offset%16384==vaddr%16384
+                      assert filesz<=memsz
+                  if kind==0x6474e551:
+                      assert not flags&1
+              assert loads>=2
+          elf=subprocess.check_output(["readelf","-W","-h","-l","-d",str(b)],text=True)
+          assert "/system/bin/linker64" in elf
+          needed=sorted(re.findall(r"Shared library: \[([^\]]+)\]",elf))
+          assert needed==sorted(m["dt_needed"])==["libc.so","libm.so","libz.so"]
+          assert not re.search(r"\b(?:RPATH|RUNPATH|TEXTREL)\b",elf)
+          conf=(p/"config-host.h").read_text()
+          assert re.search(r"^#define CONFIG_TCG_INTERPRETER(?: 1)?$",conf,re.M)
+          assert not re.search(r"^#define CONFIG_KVM(?: 1)?$",conf,re.M)
+          # Inspect source inventory as a stream, without extracting or executing it.
+          wanted={"qemu-10.2.0/COPYING","qemu-10.2.0/meson.build","qemu-10.2.0/util/oslib-posix.c","libffi/LICENSE","glib-source/COPYING"}
+          seen=set()
+          with tarfile.open(p/"corresponding-source.tar.xz","r|xz") as archive:
+              for entry in archive:
+                  name=entry.name.rstrip("/")
+                  assert name and not name.startswith("/") and ".." not in name.split("/")
+                  assert name.split("/")[0] in {"qemu-10.2.0","libffi","glib-source"}
+                  if name in wanted:
+                      assert entry.isfile() and entry.size<4*1024*1024
+                      data=archive.extractfile(entry).read()
+                      if name.endswith("oslib-posix.c"):
+                          assert b"POSIX named shared memory unavailable on Android" in data
+                      if name=="qemu-10.2.0/meson.build":
+                          assert b"cc.get_define('__ANDROID__')" in data
+                      seen.add(name)
+          assert seen==wanted, wanted-seen
+          print("Reviewed ELF bytes:",b.stat().st_size)
+          print("Reviewed SHA256:",sums[b.name])
+          print("DT_NEEDED:",", ".join(needed))
+          print("PLAYFORGE_TCI_ANDROID_INDEPENDENT_REVIEW_OK")
+          PY
+          printf '%s\n' 'Research candidate, not a runnable Android app.' 'QEMU 10.2.0 TCI headless Android ARM64; no guest or Android execution performed.' 'Binary and corresponding source from build 47526970261.' 'Use with explicit, bounded version diagnostic only after APK integration and security review.' 'No Windows boot, graphics, game performance or device compatibility claim.' > review-notes.txt
+      - name: Retain reviewed candidate in immutable research pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/candidate"
+          tag=qemu-tci-android-arm64-reviewed-47526970261
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Existing release must not be overwritten"; exit 1
+          fi
+          gh release create "$tag" libplayforge_qemu_tci.so corresponding-source.tar.xz build-recipe.yml manifest.json SHA256SUMS config-host.h review-notes.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "QEMU 10.2.0 Android ARM64 TCI research candidate (reviewed ELF)" --notes-file review-notes.txt
+          echo PLAYFORGE_TCI_ANDROID_REVIEWED_CANDIDATE_PUBLISHED

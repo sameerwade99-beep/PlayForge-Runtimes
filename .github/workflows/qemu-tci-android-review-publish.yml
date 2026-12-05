@@ -78,22 +78,42 @@ jobs:
           assert re.search(r"^#define CONFIG_TCG_INTERPRETER(?: 1)?$",conf,re.M)
           assert not re.search(r"^#define CONFIG_KVM(?: 1)?$",conf,re.M)
           # Inspect source inventory as a stream, without extracting or executing it.
-          wanted={"qemu-10.2.0/COPYING","qemu-10.2.0/meson.build","qemu-10.2.0/util/oslib-posix.c","libffi/LICENSE","glib-source/COPYING"}
+          wanted={"qemu-10.2.0/COPYING","qemu-10.2.0/meson.build","qemu-10.2.0/util/oslib-posix.c","libffi/LICENSE","glib-source/LICENSES/LGPL-2.1-or-later.txt"}
           seen=set()
+          glib_copying=False
           with tarfile.open(p/"corresponding-source.tar.xz","r|xz") as archive:
               for entry in archive:
                   name=entry.name.rstrip("/")
-                  assert name and not name.startswith("/") and ".." not in name.split("/")
-                  assert name.split("/")[0] in {"qemu-10.2.0","libffi","glib-source"}
+                  assert name and not name.startswith("/") and ".." not in name.split("/"),name
+                  assert name.split("/")[0] in {"qemu-10.2.0","libffi","glib-source"},name
+                  if name=="glib-source/COPYING":
+                      assert not glib_copying,"Duplicate GLib COPYING"
+                      if entry.issym():
+                          assert entry.linkname=="LICENSES/LGPL-2.1-or-later.txt",(name,entry.linkname)
+                      elif entry.islnk():
+                          assert entry.linkname=="glib-source/LICENSES/LGPL-2.1-or-later.txt",(name,entry.linkname)
+                      else:
+                          assert entry.isfile() and 0<entry.size<4*1024*1024,(name,entry.type,entry.size)
+                          data=archive.extractfile(entry).read()
+                          assert b"GNU LESSER GENERAL PUBLIC LICENSE" in data
+                      glib_copying=True
                   if name in wanted:
-                      assert entry.isfile() and entry.size<4*1024*1024
+                      assert name not in seen,("Duplicate source entry",name)
+                      assert entry.isfile() and 0<entry.size<4*1024*1024,(name,entry.type,entry.size,entry.linkname)
                       data=archive.extractfile(entry).read()
                       if name.endswith("oslib-posix.c"):
                           assert b"POSIX named shared memory unavailable on Android" in data
                       if name=="qemu-10.2.0/meson.build":
                           assert b"cc.get_define('__ANDROID__')" in data
+                      if name=="glib-source/LICENSES/LGPL-2.1-or-later.txt":
+                          assert b"GNU LESSER GENERAL PUBLIC LICENSE" in data and b"Version 2.1" in data
+                      if name=="qemu-10.2.0/COPYING":
+                          assert b"GNU GENERAL PUBLIC LICENSE" in data
+                      if name=="libffi/LICENSE":
+                          assert b"Permission is hereby granted" in data
                       seen.add(name)
           assert seen==wanted, wanted-seen
+          assert glib_copying,"Missing GLib COPYING notice"
           print("Reviewed ELF bytes:",b.stat().st_size)
           print("Reviewed SHA256:",sums[b.name])
           print("DT_NEEDED:",", ".join(needed))

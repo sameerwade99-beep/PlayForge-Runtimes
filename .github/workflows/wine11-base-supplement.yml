@@ -115,6 +115,19 @@ jobs:
           for arch in arm64 amd64; do
             (cd "supplements/$arch" && sha256sum -c SHA256SUMS)
           done
+          export LC_ALL=C
+          python3 - <<'PY'
+          import sys
+          sys.path.insert(0, "tools")
+          from wine11_base_static_review import parse_versions, readelf
+          from pathlib import Path
+          defs, needs = parse_versions(readelf(Path("/bin/true"), "-V"))
+          assert "libc.so.6" in needs and any(v.startswith("GLIBC_") for v in needs["libc.so.6"]), needs
+          libc = next(Path("/lib").glob("*/libc.so.6"))
+          defs, needs = parse_versions(readelf(libc, "-V"))
+          assert "GLIBC_2.2.5" in defs, defs
+          print("Static GNU ELF version parser baseline verified")
+          PY
           python3 tools/wine11_base_static_review.py
           cp supplements/arm64/versions.tsv review/versions-arm64.tsv
           cp supplements/amd64/versions.tsv review/versions-amd64.tsv

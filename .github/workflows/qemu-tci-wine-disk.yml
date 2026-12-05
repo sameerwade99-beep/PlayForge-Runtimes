@@ -10,14 +10,14 @@ permissions:
 jobs:
   wine-guest:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - name: Prepare authenticated Debian x86_64 Wine baseline
         run: |
           set -euo pipefail
           test "$(uname -m)" = x86_64
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends debootstrap debian-archive-keyring cpio gcc libc6-dev gcc-mingw-w64-x86-64 e2fsprogs qemu-system-x86
+          sudo apt-get install -y --no-install-recommends debootstrap debian-archive-keyring cpio gcc libc6-dev gcc-mingw-w64-x86-64 e2fsprogs qemu-system-x86 kmod zstd
           root="$RUNNER_TEMP/wine-root"
           mkdir -p "$RUNNER_TEMP/wine-fixture"
           sudo debootstrap --arch=amd64 --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.gpg bookworm "$root" https://deb.debian.org/debian
@@ -62,14 +62,16 @@ jobs:
           cat > "$RUNNER_TEMP/pf-wine-tests" <<'SH'
           #!/bin/sh
           set -eu
+          echo PLAYFORGE_VM_XVFB_CLIENT_START
           test -n "$DISPLAY" && test -n "$XAUTHORITY"
           xdpyinfo >/dev/null
           echo PLAYFORGE_VM_XVFB_OK
           /usr/lib/wine/wine64 --version
           echo PLAYFORGE_VM_WINE_VERSION_OK
           if [ "$#" -eq 1 ] && [ "$1" = prepare ]; then
-            timeout -k 10 180 /usr/lib/wine/wine64 wineboot.exe --init
-            timeout -k 10 180 /usr/bin/wineserver -w
+            echo PLAYFORGE_VM_WINEBOOT_START
+            timeout -k 10 240 /usr/lib/wine/wine64 wineboot.exe --init
+            echo PLAYFORGE_VM_WINEBOOT_RETURNED
           else
             test "$#" -eq 0
           fi
@@ -106,15 +108,28 @@ jobs:
           grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
           df -h / /home/pfprobe /tmp
           test "$(df -Pk /home/pfprobe | awk 'NR==2 {print $4}')" -ge 262144
-          setpriv --reuid=1000 --regid=1000 --clear-groups sh -c 'test -w /home/pfprobe/prefix && test -w /tmp'
+          setpriv --reuid=1000 --regid=1000 --clear-groups sh -c 'test -w /home/pfprobe && test -w /tmp'
           echo PLAYFORGE_VM_WINE_STORAGE_OK
-          test -s /home/pfprobe/prefix/system.reg
-          echo PLAYFORGE_VM_PREPARED_PREFIX_PRESENT
+          set --
+          if grep -qw 'pf_prepare=1' /proc/cmdline; then
+            test ! -e /home/pfprobe/prefix
+            set -- prepare
+            echo PLAYFORGE_VM_PREPARE_MODE
+          else
+            test -s /home/pfprobe/prefix/system.reg
+            echo PLAYFORGE_VM_PREPARED_PREFIX_PRESENT
+          fi
+          echo PLAYFORGE_VM_XVFB_START
           timeout -k 10 900 setpriv --reuid=1000 --regid=1000 --clear-groups env -i \
             HOME=/home/pfprobe USER=pfprobe LOGNAME=pfprobe PATH=/usr/bin:/bin \
             LC_ALL=C WINEARCH=win64 WINEPREFIX=/home/pfprobe/prefix \
             WINEDEBUG=-all,err+all WINEDLLOVERRIDES=mscoree,mshtml= \
-            xvfb-run -a -s '-screen 0 640x480x24 -nolisten tcp' /pf-wine-tests
+            xvfb-run -a -e /dev/stderr -s '-screen 0 640x480x24 -nolisten tcp' /pf-wine-tests "$@"
+          if [ "$#" -eq 1 ]; then
+            test -s /home/pfprobe/prefix/system.reg
+            echo PLAYFORGE_VM_PREFIX_PREPARED
+          fi
+          sync
           trap - EXIT
           exec /pf-poweroff
           SH
@@ -130,38 +145,16 @@ jobs:
               command -v "$cmd" >/dev/null || { echo "Missing guest command: $cmd"; exit 1; }
             done
           '
-          # Prepare in private mount, PID, UTS and network namespaces.
-          sudo timeout -k 10 480 unshare --mount --pid --fork --net --uts /bin/bash -eu -c '
-            root="$1"
-            mount --make-rprivate /
-            hostname pfguest
-            mount -t proc proc "$root/proc"
-            mount -t tmpfs -o mode=1777,size=128m tmpfs "$root/dev/shm"
-            mount -t tmpfs -o mode=755,size=64m tmpfs "$root/run"
-            mount -t tmpfs -o mode=1777,size=256m tmpfs "$root/tmp"
-            mkdir -m 1777 "$root/tmp/.X11-unix"
-            chroot "$root" setpriv --reuid=1000 --regid=1000 --clear-groups env -i \
-              HOME=/home/pfprobe USER=pfprobe LOGNAME=pfprobe PATH=/usr/bin:/bin \
-              LC_ALL=C WINEARCH=win64 WINEPREFIX=/home/pfprobe/prefix \
-              WINEDEBUG=-all,err+all WINEDLLOVERRIDES=mscoree,mshtml= \
-              xvfb-run -a -s "-screen 0 640x480x24 -nolisten tcp" /pf-wine-tests prepare
-          ' _ "$root" > "$RUNNER_TEMP/wine-fixture/native-prepare.log" 2>&1 || { cat "$RUNNER_TEMP/wine-fixture/native-prepare.log"; exit 1; }
-          cat "$RUNNER_TEMP/wine-fixture/native-prepare.log"
+          # Build the clean disk without executing Wine in the host chroot.
           test -z "$(sudo find "$root" -xdev -type s -print -quit)"
-          sudo test -s "$root/home/pfprobe/prefix/system.reg"
           sudo du -sh "$root"
           test "$(sudo du -sb "$root" | cut -f1)" -lt 2684354560
           image="$RUNNER_TEMP/wine-fixture/wine-root.ext4"
           truncate -s 3G "$image"
           sudo mke2fs -q -t ext4 -F -m 0 -E lazy_itable_init=0,lazy_journal_init=0 -d "$root" "$image"
           sudo e2fsck -fn "$image"
-          chmod 0444 "$image"
           cp "$RUNNER_TEMP/init" "$RUNNER_TEMP/pf-wine-tests" "$RUNNER_TEMP/pf-win.c" "$RUNNER_TEMP/poweroff.c" "$RUNNER_TEMP/wine-fixture/"
-          cd "$RUNNER_TEMP/wine-fixture"
-          sha256sum wine-root.ext4 > ROOT_SHA256SUMS
-          gzip -1 -n -c wine-root.ext4 > wine-root.ext4.gz
-          sha256sum wine-root.ext4.gz ROOT_SHA256SUMS packages.tsv init pf-wine-tests pf-win.c poweroff.c native-prepare.log > SHA256SUMS
-          echo PLAYFORGE_VM_PREPARED_DISK_OK
+          echo PLAYFORGE_VM_CLEAN_DISK_OK
       - name: Retrieve pinned kernel and firmware for fast native preflight
         uses: actions/download-artifact@v4
         with:
@@ -169,6 +162,104 @@ jobs:
           run-id: 47555134013
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/review
+      - name: Build minimal root-disk bootstrap from matching signed Ubuntu kernel packages
+        run: |
+          set -euo pipefail
+          version=6.8.0-155-generic
+          mkdir -p "$RUNNER_TEMP/boot-packages" "$RUNNER_TEMP/boot-root" "$RUNNER_TEMP/boot-init/bin" "$RUNNER_TEMP/boot-init/dev" "$RUNNER_TEMP/boot-init/newroot"
+          cd "$RUNNER_TEMP/boot-packages"
+          apt-get download "linux-image-$version" "linux-modules-$version" busybox-static
+          for package in ./*.deb; do dpkg-deb -x "$package" "$RUNNER_TEMP/boot-root"; done
+          cmp "$RUNNER_TEMP/boot-root/boot/vmlinuz-$version" "$RUNNER_TEMP/review/guest/bzImage"
+          config="$RUNNER_TEMP/boot-root/boot/config-$version"
+          test -s "$config"
+          grep -E '^CONFIG_(ATA_PIIX|BLK_DEV_SD|EXT4_FS|DEVTMPFS)=' "$config"
+          boot="$RUNNER_TEMP/boot-init"
+          fixture="$RUNNER_TEMP/wine-fixture"
+          busybox=$(find "$RUNNER_TEMP/boot-root" -type f -name busybox -print -quit)
+          test -n "$busybox"
+          install -m 755 "$busybox" "$boot/bin/busybox"
+          file "$boot/bin/busybox"
+          sudo mknod -m 600 "$boot/dev/console" c 5 1
+          printf '#!/bin/busybox sh\nset -eu\n/bin/busybox mount -t devtmpfs devtmpfs /dev\n' > "$boot/init"
+          mkdir -p "$boot/modules"
+          if [ ! -e "$RUNNER_TEMP/boot-root/lib" ]; then ln -s usr/lib "$RUNNER_TEMP/boot-root/lib"; fi
+          depmod -b "$RUNNER_TEMP/boot-root" "$version"
+          for pair in 'ATA_PIIX ata_piix' 'BLK_DEV_SD sd_mod' 'EXT4_FS ext4'; do
+            read -r option module <<< "$pair"
+            if grep -qx "CONFIG_$option=y" "$config"; then continue; fi
+            grep -qx "CONFIG_$option=m" "$config"
+            modprobe -d "$RUNNER_TEMP/boot-root" -S "$version" --show-depends "$module" > deps.txt
+            while read -r action file rest; do
+              if [ "$action" = builtin ]; then continue; fi
+              test "$action" = insmod
+              test -f "$file"
+              name=$(basename "$file" | sed -E 's/\.(zst|xz|gz)$//')
+              dest="$boot/modules/$name"
+              if [ -e "$dest" ]; then continue; fi
+              case "$file" in
+                *.zst) zstd -q -dc "$file" > "$dest" ;;
+                *.xz) xz -dc "$file" > "$dest" ;;
+                *.gz) gzip -dc "$file" > "$dest" ;;
+                *) cp "$file" "$dest" ;;
+              esac
+              printf '/bin/busybox insmod /modules/%s\n' "$name" >> "$boot/init"
+            done < deps.txt
+          done
+          cat >> "$boot/init" <<'SH'
+          for i in $(/bin/busybox seq 1 30); do
+            [ -b /dev/sda ] && break
+            /bin/busybox sleep 1
+          done
+          test -b /dev/sda
+          /bin/busybox mount -t ext4 -o rw /dev/sda /newroot
+          echo PLAYFORGE_VM_ROOT_DISK_MOUNT_OK
+          exec /bin/busybox switch_root /newroot /init
+          SH
+          chmod 755 "$boot/init"
+          cp "$boot/init" "$fixture/root-bootstrap-init"
+          cp "$config" "$fixture/kernel-config"
+          (cd "$boot"; find . -print0 | sort -z | sudo cpio --null -o -H newc --owner=0:0 --quiet) | gzip -1 -n > "$fixture/root-bootstrap.cpio.gz"
+          ls -lh "$fixture/root-bootstrap.cpio.gz"
+          sha256sum "$fixture/root-bootstrap.cpio.gz"
+      - name: Prepare Windows prefix inside the isolated x86_64 virtual machine
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/wine-fixture"
+          root="$RUNNER_TEMP/review"
+          set +e
+          timeout -k 10 1200 qemu-system-x86_64 \
+            -no-user-config -L "$root/firmware" -bios "$root/firmware/bios-256k.bin" \
+            -machine pc,accel=tcg -cpu qemu64 -smp 1 -m 3072 \
+            -nodefaults -display none -monitor none -serial stdio -nic none -no-reboot \
+            -kernel "$root/guest/bzImage" -initrd "$fixture/root-bootstrap.cpio.gz" \
+            -drive "file=$fixture/wine-root.ext4,format=raw,if=ide" \
+            -append "console=ttyS0 rdinit=/init panic=1 pf_prepare=1" \
+            2>&1 | tee "$fixture/native-prepare.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          test "$rc" = 0
+          python3 - "$fixture/native-prepare.log" <<'PY'
+          import pathlib,re,sys
+          raw=pathlib.Path(sys.argv[1]).read_bytes()
+          clean=re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]',b'',raw).replace(b'\r',b'')
+          markers="ROOT_DISK_MOUNT_OK LINUX_USERSPACE_OK WINE_STORAGE_OK PREPARE_MODE XVFB_OK WINE_VERSION_OK WINEBOOT_RETURNED WINE_PREFIX_OK WINDOWS_CMD_OK PE64_ARITHMETIC_OK PE64_EXIT_42_OK WINE_FIXED_TESTS_OK PREFIX_PREPARED".split()
+          lines=clean.splitlines()
+          for m in markers:
+              assert lines.count(("PLAYFORGE_VM_"+m).encode())==1,m
+          assert b"reboot: Power down" in clean
+          assert not re.search(rb'Kernel panic|PLAYFORGE_VM_WINE_FAILED|boot event wait timed out|No space left on device',clean,re.I)
+          print("PLAYFORGE_VM_NATIVE_PREFIX_PREPARE_OK")
+          PY
+          rc=0
+          e2fsck -p "$fixture/wine-root.ext4" || rc=$?
+          test "$rc" -le 1
+          e2fsck -fn "$fixture/wine-root.ext4"
+          cd "$fixture"
+          chmod 0444 wine-root.ext4
+          sha256sum wine-root.ext4 > ROOT_SHA256SUMS
+          gzip -1 -n -c wine-root.ext4 > wine-root.ext4.gz
+          sha256sum wine-root.ext4.gz ROOT_SHA256SUMS packages.tsv init pf-wine-tests pf-win.c poweroff.c native-prepare.log root-bootstrap.cpio.gz root-bootstrap-init kernel-config > SHA256SUMS
       - name: Validate disk boot and prepared prefix on x86_64 before ARM64 interpretation
         run: |
           set -euo pipefail
@@ -189,10 +280,9 @@ jobs:
             -no-user-config -L "$root/firmware" -bios "$root/firmware/bios-256k.bin" \
             -machine pc,accel=tcg -cpu qemu64 -smp 1 -m 3072 \
             -nodefaults -display none -monitor none -serial stdio -nic none -no-reboot \
-            -global apic.vapic=off \
-            -kernel "$root/guest/bzImage" \
+            -kernel "$root/guest/bzImage" -initrd "$fixture/root-bootstrap.cpio.gz" \
             -drive "file=$fixture/wine-root.ext4,format=raw,if=ide,snapshot=on" \
-            -append "console=ttyS0 root=/dev/sda rw init=/init panic=1 rootdelay=2" \
+            -append "console=ttyS0 rdinit=/init panic=1" \
             > "$fixture/native-boot.log" 2>&1
           rc=$?
           set -e
@@ -204,7 +294,7 @@ jobs:
           raw=pathlib.Path(sys.argv[1]).read_bytes()
           clean=re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]',b'',raw).replace(b'\r',b'')
           lines=clean.splitlines()
-          markers="LINUX_USERSPACE_OK WINE_STORAGE_OK PREPARED_PREFIX_PRESENT XVFB_OK WINE_VERSION_OK WINE_PREFIX_OK WINDOWS_CMD_OK PE64_ARITHMETIC_OK PE64_EXIT_42_OK WINE_FIXED_TESTS_OK".split()
+          markers="ROOT_DISK_MOUNT_OK LINUX_USERSPACE_OK WINE_STORAGE_OK PREPARED_PREFIX_PRESENT XVFB_OK WINE_VERSION_OK WINE_PREFIX_OK WINDOWS_CMD_OK PE64_ARITHMETIC_OK PE64_EXIT_42_OK WINE_FIXED_TESTS_OK".split()
           positions=[]
           for m in markers:
               marker=("PLAYFORGE_VM_"+m).encode()
@@ -216,6 +306,18 @@ jobs:
           print("PLAYFORGE_VM_NATIVE_DISK_PREFLIGHT_OK")
           PY
           rm -- "$fixture/wine-root.ext4"
+      - name: Retain preparation diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wine-disk-preparation-report
+          path: |
+            ${{ runner.temp }}/wine-fixture/native-prepare.log
+            ${{ runner.temp }}/wine-fixture/native-boot.log
+            ${{ runner.temp }}/wine-fixture/root-bootstrap-init
+            ${{ runner.temp }}/wine-fixture/kernel-config
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Retain research fixture for ARM64 test only
         uses: actions/upload-artifact@v4
         with:
@@ -304,7 +406,7 @@ jobs:
           test "$(stat -c %s wine-root.ext4)" = 3221225472
           sha256sum -c ROOT_SHA256SUMS
           chmod 0444 wine-root.ext4
-          cp SHA256SUMS ROOT_SHA256SUMS packages.tsv init pf-wine-tests pf-win.c poweroff.c native-prepare.log native-boot.log "$RUNNER_TEMP/report/"
+          cp SHA256SUMS ROOT_SHA256SUMS packages.tsv init pf-wine-tests pf-win.c poweroff.c native-prepare.log native-boot.log root-bootstrap-init kernel-config "$RUNNER_TEMP/report/"
           fixture="$RUNNER_TEMP/wine-fixture"
           root="$RUNNER_TEMP/review"
           log="$RUNNER_TEMP/report"
@@ -317,9 +419,9 @@ jobs:
             -machine pc,accel=tcg -cpu qemu64 -smp 1 -m 3072 \
             -nodefaults -display none -monitor none -serial stdio -nic none -no-reboot \
             -global apic.vapic=off \
-            -kernel "$root/guest/bzImage" \
+            -kernel "$root/guest/bzImage" -initrd "$fixture/root-bootstrap.cpio.gz" \
             -drive "file=$fixture/wine-root.ext4,format=raw,if=ide,snapshot=on" \
-            -append "console=ttyS0 root=/dev/sda rw init=/init panic=1 rootdelay=2" \
+            -append "console=ttyS0 rdinit=/init panic=1" \
             > "$log/wine-guest.log" 2>&1
           rc=$?
           set -e
@@ -334,7 +436,7 @@ jobs:
           clean=re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]',b'',raw).replace(b'\r',b'')
           pathlib.Path(sys.argv[2]).write_bytes(clean)
           lines=clean.splitlines()
-          markers="LINUX_USERSPACE_OK WINE_STORAGE_OK PREPARED_PREFIX_PRESENT XVFB_OK WINE_VERSION_OK WINE_PREFIX_OK WINDOWS_CMD_OK PE64_ARITHMETIC_OK PE64_EXIT_42_OK WINE_FIXED_TESTS_OK".split()
+          markers="ROOT_DISK_MOUNT_OK LINUX_USERSPACE_OK WINE_STORAGE_OK PREPARED_PREFIX_PRESENT XVFB_OK WINE_VERSION_OK WINE_PREFIX_OK WINDOWS_CMD_OK PE64_ARITHMETIC_OK PE64_EXIT_42_OK WINE_FIXED_TESTS_OK".split()
           positions=[]
           for m in markers:
               marker=("PLAYFORGE_VM_"+m).encode()

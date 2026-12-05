@@ -30,6 +30,28 @@ jobs:
           cat "$RUNNER_TEMP/wine-source/VERSION" | tee "$RUNNER_TEMP/report/wine-version.txt"
           grep -q 'version 11.0' "$RUNNER_TEMP/report/wine-version.txt"
           test -f "$RUNNER_TEMP/wine-source/configure"
+      - name: Apply narrowly scoped Android driver declaration correction
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wine-source"
+          python3 - <<'PY'
+          from pathlib import Path
+          header = Path("dlls/wineandroid.drv/android.h")
+          implementation = Path("dlls/wineandroid.drv/window.c").read_text()
+          interface = Path("include/wine/gdi_driver.h").read_text()
+          old = "extern void ANDROID_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UINT swp_flags, BOOL fullscreen,\n"
+          new = "extern void ANDROID_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UINT swp_flags,\n"
+          assert "void ANDROID_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UINT swp_flags,\n" in implementation
+          assert "(*pWindowPosChanged)(HWND,HWND,HWND,UINT,const struct window_rects*,struct window_surface*)" in interface
+          source = header.read_text()
+          assert source.count(old) == 1
+          header.write_text(source.replace(old, new, 1))
+          PY
+          git diff --check
+          test "$(git diff --name-only)" = dlls/wineandroid.drv/android.h
+          git diff -- dlls/wineandroid.drv/android.h | tee "$RUNNER_TEMP/report/android-driver-declaration.patch"
+          sha256sum "$RUNNER_TEMP/report/android-driver-declaration.patch" | tee "$RUNNER_TEMP/report/android-driver-patch-sha256.txt"
+          echo PLAYFORGE_ANDROID_DRIVER_DECLARATION_CORRECTED
       - name: Verify Android NDK ARM64 compilation baseline
         run: |
           set -euo pipefail
@@ -91,7 +113,7 @@ jobs:
           export AR="$WINE_NDK_BIN/llvm-ar"
           export RANLIB="$WINE_NDK_BIN/llvm-ranlib"
           export STRIP="$WINE_NDK_BIN/llvm-strip"
-          # Deliberately use unmodified upstream Wine. No policy workarounds.
+          # Pinned upstream Wine with the recorded declaration-only correction. No policy workarounds.
           "$RUNNER_TEMP/wine-source/configure" --host=aarch64-linux-android \
             --with-wine-tools="$RUNNER_TEMP/wine-host" --enable-archs=aarch64 \
             --with-mingw=clang --disable-tests --without-x --without-freetype \
@@ -159,7 +181,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/wine-android"
-          # Keep the upstream source and Android security policy unchanged.
+          # Only the recorded Android driver declaration correction is applied. Security policy unchanged.
           make -j2 > "$RUNNER_TEMP/report/android-full-build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/android-full-build.log"; exit 1; }
           mkdir -p "$RUNNER_TEMP/android-candidate"
           make -j2 DESTDIR="$RUNNER_TEMP/android-candidate" install > "$RUNNER_TEMP/report/android-install.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/android-install.log"; exit 1; }

@@ -155,6 +155,56 @@ jobs:
           echo '9e30ad1b8b9f7b4463001582d1ab297f39cfccea5d08540c0ca6d6672785883a  qemu-10.2.0.tar.xz' | sha256sum -c -
           tar -xJf qemu-10.2.0.tar.xz
           mkdir -p qemu-android-build
+      - name: Apply narrow Android portability changes (unsupported POSIX shared memory)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-10.2.0"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("meson.build")
+          s = p.read_text()
+          old = """rt = not_found
+          if host_os != 'windows'
+            have_shm_open = cc.has_function('shm_open')
+            if not have_shm_open
+              rt = cc.find_library('rt', required: true)
+            endif
+          endif"""
+          new = """rt = not_found
+          if host_os != 'windows'
+            have_shm_open = cc.has_function('shm_open')
+            if not have_shm_open
+              if cc.get_define('__ANDROID__') == ''
+                rt = cc.find_library('rt', required: true)
+              endif
+            endif
+          endif"""
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, new))
+          p = Path("util/oslib-posix.c")
+          s = p.read_text()
+          old = """int qemu_shm_alloc(size_t size, Error **errp)
+          {
+              g_autoptr(GString) shm_name = g_string_new(NULL);"""
+          new = """int qemu_shm_alloc(size_t size, Error **errp)
+          {
+          #ifdef __ANDROID__
+              /* Android Bionic does not provide POSIX named shared memory.
+               * Report unsupported rather than emulate the missing interface. */
+              (void)size;
+              error_setg_errno(errp, ENOTSUP, "POSIX named shared memory unavailable on Android");
+              return -1;
+          #else
+              g_autoptr(GString) shm_name = g_string_new(NULL);"""
+          assert s.count(old) == 1
+          s = s.replace(old, new)
+          start = s.index("int qemu_shm_alloc(size_t size, Error **errp)")
+          end = s.index("\n    return fd;\n}", start)
+          s = s[:end] + s[end:].replace("\n    return fd;\n}", "\n    return fd;\n#endif\n}", 1)
+          p.write_text(s)
+          PY
+          printf '%s\n' 'Android-only librt dependency correction and explicit ENOTSUP for POSIX named shared memory. No replacement allocator, executable mapping changes, or platform policy changes.' > "$RUNNER_TEMP/report/qemu-portability.txt"
+          echo PLAYFORGE_TCI_ANDROID_POSIX_PORTABILITY_OK
       - name: Configure headless x86 system emulator for Android Bionic
         run: |
           set -euo pipefail

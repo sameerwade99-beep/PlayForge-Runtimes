@@ -33,13 +33,37 @@ jobs:
         run: |
           set -euo pipefail
           version=27.2.12479018
-          sdk="${ANDROID_HOME:?Android SDK missing}"
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk" && test -d "$sdk" || { echo "Android SDK missing"; exit 1; }
           ndk="$sdk/ndk/$version"
-          if [ ! -d "$ndk" ]; then
-            sdkmanager "ndk;$version"
+          compiler_rel=toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang
+          # Prefer the requested NDK; otherwise use an already installed, usable SDK NDK.
+          if [ ! -x "$ndk/$compiler_rel" ]; then
+            echo "Requested NDK $version unavailable; inspecting preinstalled NDKs."
+            if [ -d "$sdk/ndk" ]; then
+              while IFS= read -r candidate; do
+                if [ -x "$candidate/$compiler_rel" ] && [ -s "$candidate/source.properties" ]; then
+                  ndk="$candidate"
+                  break
+                fi
+              done < <(find "$sdk/ndk" -mindepth 1 -maxdepth 1 -type d | sort -Vr)
+            fi
+          fi
+          # Install only if no usable preinstalled NDK exists, using an absolute SDK tool path.
+          if [ ! -x "$ndk/$compiler_rel" ]; then
+            manager="$(command -v sdkmanager || true)"
+            if [ -z "$manager" ] && [ -d "$sdk/cmdline-tools" ]; then
+              manager="$(find "$sdk/cmdline-tools" -type f -path "*/bin/sdkmanager" | sort -V | tail -1)"
+            fi
+            test -n "$manager" && test -x "$manager" || { echo "No usable preinstalled NDK or sdkmanager found under $sdk"; exit 127; }
+            "$manager" --sdk_root="$sdk" "ndk;$version"
+            ndk="$sdk/ndk/$version"
           fi
           bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
           test -x "$bin/aarch64-linux-android28-clang"
+          test -s "$ndk/source.properties"
+          printf "Requested NDK: %s\nSelected NDK: %s\n" "$version" "$(basename "$ndk")" | tee "$RUNNER_TEMP/report/ndk-selection.txt"
+          "$bin/aarch64-linux-android28-clang" --version | tee "$RUNNER_TEMP/report/ndk-compiler-version.txt"
           echo "WINE_NDK_BIN=$bin" >> "$GITHUB_ENV"
           cat "$ndk/source.properties" | tee "$RUNNER_TEMP/report/ndk-version.txt"
           printf '#include <unistd.h>\nint main(void){return sysconf(_SC_PAGESIZE)>0?0:1;}\n' > "$RUNNER_TEMP/ndk-probe.c"

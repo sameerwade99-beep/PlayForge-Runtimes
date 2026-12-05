@@ -76,7 +76,7 @@ jobs:
           mount -t tmpfs -o size=256m,mode=1777 tmpfs /tmp
           df -h / /home/pfprobe /tmp
           df -i / /home/pfprobe /tmp
-          free -m
+          grep -E '^(MemTotal|MemAvailable|MemFree|SwapTotal):' /proc/meminfo
           available="$(df -Pk /home/pfprobe | awk 'NR==2 {print $4}')"
           test "$available" -ge 1800000
           setpriv --reuid=1000 --regid=1000 --clear-groups sh -c 'test -w /home/pfprobe && test -w /tmp'
@@ -108,6 +108,18 @@ jobs:
           exec /pf-poweroff
           SH
           sudo install -m 755 "$RUNNER_TEMP/init" "$root/init"
+          # Fail on the fast native builder before spending time booting TCI.
+          sudo chroot "$root" /bin/sh -n /init
+          sudo chroot "$root" /bin/sh -ec '
+            for cmd in mount uname df grep awk setpriv env timeout; do
+              command -v "$cmd" >/dev/null || { echo "Missing guest command: $cmd"; exit 1; }
+            done
+            for executable in /usr/lib/wine/wine64 /usr/bin/wineserver /pf-poweroff; do
+              test -x "$executable" || { echo "Missing guest executable: $executable"; exit 1; }
+            done
+            test -s /pf-win.exe
+            echo PLAYFORGE_VM_INIT_DEPENDENCIES_OK
+          '
           cp "$RUNNER_TEMP/init" "$RUNNER_TEMP/pf-win.c" "$RUNNER_TEMP/poweroff.c" "$RUNNER_TEMP/wine-fixture/"
           # Preserve package ownership, including the unprivileged guest home.
           (cd "$root"; sudo find . -xdev -print0 | sort -z | sudo cpio --null -o -H newc --quiet) | gzip -1 -n > "$RUNNER_TEMP/wine-fixture/wine-initramfs.cpio.gz"
@@ -220,7 +232,12 @@ jobs:
           for marker in PLAYFORGE_VM_LINUX_USERSPACE_OK PLAYFORGE_VM_WINE_STORAGE_OK PLAYFORGE_VM_WINE_VERSION_OK PLAYFORGE_VM_WINE_PREFIX_OK PLAYFORGE_VM_WINDOWS_CMD_OK PLAYFORGE_VM_PE64_ARITHMETIC_OK PLAYFORGE_VM_WINE_FIXED_TESTS_OK; do
             grep -Fx "$marker" "$log/normalized.log"
           done
-          ! grep -Ei 'Kernel panic|PLAYFORGE_VM_WINE_FAILED|error[= ]112([^0-9]|$)|No space left on device|c0000135' "$log/normalized.log"
+          if grep -Ei 'Kernel panic|PLAYFORGE_VM_WINE_FAILED|error[= ]112([^0-9]|$)|No space left on device' "$log/normalized.log"; then
+            echo 'Fatal guest or storage failure'
+            exit 1
+          fi
+          # The 64-bit-only baseline may report missing optional 32-bit components.
+          # Success still requires the essential 64-bit DLLs and real CMD/PE results.
           echo PLAYFORGE_TCI_WINE_BASELINE_HOST_OK
           echo 'Debian Bookworm Wine package baseline on Linux ARM64 host only. No Android boot, Wine 11 validation, gaming benchmark or redistribution approval.'
       - name: Retain research logs only

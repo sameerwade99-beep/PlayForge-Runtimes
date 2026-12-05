@@ -11,6 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
+      - name: Check out exact build recipe
+        uses: actions/checkout@v4
       - name: Prepare Android NDK and host build tools
         run: |
           set -euo pipefail
@@ -261,6 +263,68 @@ jobs:
           sha256sum qemu-system-x86_64 | tee "$RUNNER_TEMP/report/qemu-android.sha256"
           echo PLAYFORGE_TCI_ANDROID_SYSTEM_BUILD_OK
           printf '%s\n' 'Headless cross-build and ELF inspection only; no Android or guest execution.' 'No graphics, network, Windows boot, performance or Android policy compatibility claim.' > "$RUNNER_TEMP/report/qemu-scope.txt"
+      - name: Prepare quarantined research candidate and corresponding sources
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir -p candidate
+          cp qemu-android-build/qemu-system-x86_64 candidate/libplayforge_qemu_tci.so
+          chmod 644 candidate/libplayforge_qemu_tci.so
+          cp qemu-android-build/config-host.h candidate/config-host.h
+          cp report/qemu-android-elf.txt candidate/
+          cp report/ndk.txt report/qemu-dependency-versions.txt report/qemu-portability.txt candidate/
+          cp "$GITHUB_WORKSPACE/.github/workflows/qemu-tci-android-system-build.yml" candidate/build-recipe.yml
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json, os, re, subprocess
+          root = Path("candidate")
+          binary = root / "libplayforge_qemu_tci.so"
+          text = subprocess.check_output(["readelf", "-W", "-h", "-l", "-d", str(binary)], text=True)
+          assert "AArch64" in text and "/system/bin/linker64" in text
+          assert re.search(r"Type:\s+DYN\b", text), "Not a PIE ELF"
+          needed = sorted(set(re.findall(r"Shared library: \[([^\]]+)\]", text)))
+          assert needed and all(re.fullmatch(r"lib[A-Za-z0-9_+.-]+\.so", name) for name in needed), needed
+          assert not re.search(r"\b(?:RPATH|RUNPATH|TEXTREL)\b", text), "Unexpected dynamic tag"
+          stack = [line for line in text.splitlines() if line.strip().startswith("GNU_STACK")]
+          assert len(stack) == 1 and not re.search(r"\bRWE\b|\bR E\b", stack[0]), stack
+          for line in text.splitlines():
+              if line.strip().startswith("LOAD"):
+                  assert not re.search(r"\bRWE\b|\bRW E\b", line), line
+          conf = (root / "config-host.h").read_text()
+          assert re.search(r"^#define CONFIG_TCG_INTERPRETER(?: 1)?$", conf, re.M)
+          assert not re.search(r"^#define CONFIG_KVM(?: 1)?$", conf, re.M)
+          digest = hashlib.file_digest(binary.open("rb"), "sha256").hexdigest()
+          original = Path("report/qemu-android.sha256").read_text().split()[0]
+          assert digest == original
+          manifest = {
+              "scope": "research ELF only; not run on Android; not an installable APK",
+              "qemu": "10.2.0", "abi": "arm64-v8a", "ndk_api": 28,
+              "interpreter_only": True, "android_policy_changed": False,
+              "guest_execution": False, "build_commit": os.environ["GITHUB_SHA"],
+              "build_run": os.environ["GITHUB_RUN_ID"],
+              "file": binary.name, "bytes": binary.stat().st_size,
+              "sha256": digest, "dt_needed": needed
+          }
+          (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          print(json.dumps(manifest, indent=2))
+          PY
+          # Include modified corresponding source and pinned dependency trees.
+          # Exclude repository metadata, not source files; retain license notices.
+          tar --exclude=.git -cJf candidate/corresponding-source.tar.xz \
+            qemu-10.2.0 libffi glib-source
+          (
+            cd candidate
+            sha256sum libplayforge_qemu_tci.so corresponding-source.tar.xz build-recipe.yml manifest.json > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+          echo PLAYFORGE_TCI_ANDROID_CANDIDATE_ARTIFACT_OK
+      - name: Retain candidate for independent review only
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-tci-android-arm64-review-candidate
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 14
       - name: Retain research logs only
         if: always()
         uses: actions/upload-artifact@v4

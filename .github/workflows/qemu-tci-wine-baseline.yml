@@ -228,7 +228,14 @@ jobs:
           grep -E '^PLAYFORGE_VM_|^wine-[0-9]|^Guest kernel:|^Filesystem|^tmpfs|^Mem:' "$log/wine-guest.log" || true
           cat "$log/wine-resources.txt"
           test "$rc" = 0
-          tr -d '\r' < "$log/wine-guest.log" > "$log/normalized.log"
+          # Wine console toggles the cursor with ANSI CSI sequences, even per character.
+          # Preserve the raw log and strip only CSI codes and carriage returns.
+          python3 - "$log/wine-guest.log" "$log/normalized.log" <<'PY'
+          import pathlib, re, sys
+          raw = pathlib.Path(sys.argv[1]).read_bytes()
+          clean = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', raw).replace(b'\r', b'')
+          pathlib.Path(sys.argv[2]).write_bytes(clean)
+          PY
           for marker in PLAYFORGE_VM_LINUX_USERSPACE_OK PLAYFORGE_VM_WINE_STORAGE_OK PLAYFORGE_VM_WINE_VERSION_OK PLAYFORGE_VM_WINE_PREFIX_OK PLAYFORGE_VM_WINDOWS_CMD_OK PLAYFORGE_VM_PE64_ARITHMETIC_OK PLAYFORGE_VM_WINE_FIXED_TESTS_OK; do
             grep -Fx "$marker" "$log/normalized.log"
           done

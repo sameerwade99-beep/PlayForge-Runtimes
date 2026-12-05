@@ -92,7 +92,7 @@ jobs:
           cat > "$RUNNER_TEMP/init" <<'SH'
           #!/bin/sh
           set -eu
-          trap 'echo PLAYFORGE_VM_WINE_FAILED; df -h / /home/pfprobe /tmp || true; exec /pf-poweroff' EXIT
+          trap 'echo PLAYFORGE_VM_WINE_FAILED; if [ -f /tmp/pf-xvfb.log ]; then cat /tmp/pf-xvfb.log; fi; df -h / /home/pfprobe /tmp || true; exec /pf-poweroff' EXIT
           mount -t proc proc /proc
           mount -t sysfs sysfs /sys
           mount -t devtmpfs devtmpfs /dev
@@ -120,11 +120,15 @@ jobs:
             echo PLAYFORGE_VM_PREPARED_PREFIX_PRESENT
           fi
           echo PLAYFORGE_VM_XVFB_START
+          # The unprivileged Xvfb process must not reopen the root-owned serial console.
+          # Use guest-private tmpfs for stderr and retain the log on failure.
+          test ! -e /tmp/pf-xvfb.log
           timeout -k 10 900 setpriv --reuid=1000 --regid=1000 --clear-groups env -i \
             HOME=/home/pfprobe USER=pfprobe LOGNAME=pfprobe PATH=/usr/bin:/bin \
             LC_ALL=C WINEARCH=win64 WINEPREFIX=/home/pfprobe/prefix \
             WINEDEBUG=-all,err+all WINEDLLOVERRIDES=mscoree,mshtml= \
-            xvfb-run -a -e /dev/stderr -s '-screen 0 640x480x24 -nolisten tcp' /pf-wine-tests "$@"
+            xvfb-run -a -e /tmp/pf-xvfb.log -s '-screen 0 640x480x24 -nolisten tcp' /pf-wine-tests "$@"
+          if [ -f /tmp/pf-xvfb.log ]; then cat /tmp/pf-xvfb.log; fi
           if [ "$#" -eq 1 ]; then
             test -s /home/pfprobe/prefix/system.reg
             echo PLAYFORGE_VM_PREFIX_PREPARED

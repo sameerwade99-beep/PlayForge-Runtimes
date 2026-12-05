@@ -1,0 +1,168 @@
+name: Wine 11 Android ARM64 prefix data and dependency review
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wine11-android-native-prefix-data.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47515754827'
+          name: wine11-android-arm64-headless-unexecuted-candidate
+          path: ${{ runner.temp }}/candidate
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47515754827'
+          name: wine11-android-native-feasibility-report
+          path: ${{ runner.temp }}/build-report
+      - name: Install static PE inspection dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-pefile
+      - name: Verify source archive and prepare inert prefix data bundle
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/candidate"
+          echo '7427919fbb84da12ac238777ad53670464ff722940625c87c9165cd6e5cf8c1d  wine11-android-arm64-headless-candidate.tar.gz' | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/prefix-data" "$RUNNER_TEMP/prefix-report"
+          /usr/bin/python3 - "$RUNNER_TEMP/candidate/wine11-android-arm64-headless-candidate.tar.gz" "$RUNNER_TEMP/build-report/android-full-inventory.jsonl" "$RUNNER_TEMP/prefix-data" "$RUNNER_TEMP/prefix-report" <<'PY'
+          import collections, hashlib, json, pathlib, stat, struct, sys, tarfile, zipfile
+          import pefile
+          archive, inventory, dest, report = map(pathlib.Path, sys.argv[1:])
+          def safe(name):
+              if name.startswith("./"): name=name[2:]
+              name=name.rstrip("/")
+              if name in ("", "."): return ""
+              assert not name.startswith("/") and "\\" not in name and all(p not in ("",".","..") for p in name.split("/")), name
+              return name
+          rows={}
+          for line in inventory.read_text().splitlines():
+              row=json.loads(line)
+              name=safe(row["path"])
+              assert name and name not in rows, name
+              rows[name]=row
+          assert sum(r["type"]=="file" for r in rows.values())==2537
+          assert sum(r.get("bytes",0) for r in rows.values())==3250894972
+          selected={}
+          collision=set()
+          excluded=[]
+          native=[]
+          for name,row in rows.items():
+              parts=pathlib.PurePosixPath(name).parts
+              target=None
+              if row.get("format")=="ELF_AARCH64":
+                  native.append({"path":name,"bytes":row["bytes"],"sha256":row["sha256"]})
+              if row.get("format")=="PE_0xaa64" and len(parts)>1 and parts[-2]=="aarch64-windows":
+                  target="aarch64-windows/"+parts[-1]
+              else:
+                  for i in range(len(parts)-2):
+                      if parts[i:i+2]==("share","wine"):
+                          target="share/wine/"+"/".join(parts[i+2:])
+                          break
+              if not target: continue
+              if row["type"]!="file":
+                  if row["type"]!="directory": excluded.append({"source":name,"target":row.get("target"),"type":row["type"]})
+                  continue
+              assert row.get("format")!="ELF_AARCH64", name
+              assert target.casefold() not in collision, target
+              collision.add(target.casefold())
+              selected[name]=(target,row)
+          pe_names={pathlib.PurePosixPath(t).name.lower() for t,r in selected.values() if t.startswith("aarch64-windows/")}
+          core={"ntdll.dll","kernel32.dll","kernelbase.dll","wineboot.exe","cmd.exe"}
+          assert core<=pe_names, core-pe_names
+          assert any(t=="share/wine/wine.inf" for t,r in selected.values()), "wine.inf not found"
+          assert len(pe_names)<=754 and len(native)==28
+          pins={
+              "ntdll.dll":"9c6e8799f283d2421a27d533ac78d50e7c01f999f1ce3e79cc149f430f5e3e55",
+              "kernelbase.dll":"374d38ae23ded5f9f3eba0eb1835c0199c977388959d25cb77d45346e332bda8",
+              "kernel32.dll":"2470ea485cf5f92d973775f45b3337985a81321247c9e33d7a1939755fb9f8bd",
+              "wineboot.exe":"f0af09308ec4f540f2a32313cfb35769ec4d95840a76e98d262b4ed34023885e",
+              "cmd.exe":"fe4e6f32d460eabd208540901220e2619d8579bd0a67c465baae54198eb94dda",
+          }
+          manifest=[]
+          imports={}
+          seen=set()
+          written=0
+          def entry(z,name,data):
+              info=zipfile.ZipInfo(name)
+              info.create_system=3
+              info.external_attr=(stat.S_IFREG|0o600)<<16
+              info.compress_type=zipfile.ZIP_DEFLATED
+              z.writestr(info,data)
+          bundle=dest/"wine11-android-arm64-prefix-data.zip"
+          with tarfile.open(archive,"r|gz") as tf, zipfile.ZipFile(bundle,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=6,allowZip64=True) as z:
+              for m in tf:
+                  name=safe(m.name)
+                  if name not in selected: continue
+                  target,row=selected[name]
+                  assert name not in seen and m.isfile() and not m.islnk(), name
+                  assert m.size==row["bytes"] and 0<=m.size<=512*1024*1024, name
+                  with tf.extractfile(m) as stream: data=stream.read(m.size+1)
+                  sha=hashlib.sha256(data).hexdigest()
+                  assert len(data)==m.size and sha==row["sha256"], name
+                  assert not data.startswith(b"\x7fELF"), name
+                  if target.startswith("aarch64-windows/"):
+                      pe=pefile.PE(data=data,fast_load=True)
+                      assert pe.FILE_HEADER.Machine==0xaa64 and pe.OPTIONAL_HEADER.Magic==0x20b, name
+                      leaf=pathlib.PurePosixPath(target).name.lower()
+                      if leaf in pins: assert sha==pins[leaf], name
+                      pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"],pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT"]])
+                      ordinary={x.dll.decode("ascii").lower() for x in getattr(pe,"DIRECTORY_ENTRY_IMPORT",[])}
+                      delayed={x.dll.decode("ascii").lower() for x in getattr(pe,"DIRECTORY_ENTRY_DELAY_IMPORT",[])}
+                      imports[leaf]={"ordinary":sorted(ordinary),"delay":sorted(delayed)}
+                      pe.close()
+                  entry(z,target,data)
+                  seen.add(name)
+                  written+=len(data)
+                  manifest.append({"source":name,"path":target,"bytes":len(data),"sha256":sha})
+              assert seen==set(selected), sorted(set(selected)-seen)[:20]
+              assert written<=3250894972
+              manifest_data="".join(json.dumps(r,sort_keys=True)+"\n" for r in sorted(manifest,key=lambda x:x["path"]))
+              entry(z,"manifest.jsonl",manifest_data.encode())
+              entry(z,"README.txt",b"INERT DATA ONLY. No native ELF executables, archive links, Android graphics driver, or Windows execution. Not a runnable prefix.\n")
+          missing={}
+          reachable=set()
+          queue=list(core)
+          while queue:
+              name=queue.pop()
+              if name in reachable: continue
+              reachable.add(name)
+              for dep in imports[name]["ordinary"]:
+                  if dep not in pe_names:
+                      missing.setdefault(name,[]).append(dep)
+                  elif dep not in reachable: queue.append(dep)
+          all_missing={n:sorted(set(i["ordinary"])-pe_names) for n,i in imports.items() if set(i["ordinary"])-pe_names}
+          summary={"scope":"Static data preparation only; import names are not symbol, API-set, relocation or runtime validation","source_run":47515754827,"source_archive_sha256":"7427919fbb84da12ac238777ad53670464ff722940625c87c9165cd6e5cf8c1d","regular_data_files":len(manifest),"data_bytes":written,"arm64_pe_files":len(pe_names),"core_transitive_import_modules":len(reachable),"core_unmatched_import_names":missing,"all_unmatched_import_names":all_missing,"excluded_link_metadata":excluded,"native_elf_files_separately_listed":len(native)}
+          (report/"prefix-data-manifest.jsonl").write_text(manifest_data)
+          (report/"pe-imports.json").write_text(json.dumps(imports,indent=2,sort_keys=True)+"\n")
+          (report/"native-elf-inventory.json").write_text(json.dumps(native,indent=2)+"\n")
+          (report/"summary.json").write_text(json.dumps(summary,indent=2)+"\n")
+          print(json.dumps(summary,indent=2))
+          PY
+          cd "$RUNNER_TEMP/prefix-data"
+          sha256sum wine11-android-arm64-prefix-data.zip | tee SHA256SUMS
+          echo PLAYFORGE_ANDROID_NATIVE_PREFIX_DATA_REVIEW_OK
+          echo "Import findings are diagnostic, not a runtime pass. No Android security policy changes."
+      - name: Retain inert prefix data bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: wine11-android-arm64-prefix-data-inert
+          path: ${{ runner.temp }}/prefix-data/
+          retention-days: 14
+          if-no-files-found: error
+      - name: Retain static dependency and layout reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wine11-android-native-prefix-data-report
+          path: ${{ runner.temp }}/prefix-report/
+          retention-days: 14

@@ -1,0 +1,44 @@
+name: Publish reviewed Wine 11 Android native server probe
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wine11-android-native-probe-publish.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47517515202'
+          name: wine11-android-native-server-reviewed-inert
+          path: ${{ runner.temp }}/native-probe
+      - name: Check exact reviewed bytes and Android ABI
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/native-probe"
+          echo 'dc0c55d60f867edd24766cf5c4c7b7f368a61118a356875d05ce9532e23e02d7  wineserver.bin' | sha256sum -c -
+          readelf -W -h -l -d wineserver.bin > native-server-elf.txt
+          grep -q AArch64 native-server-elf.txt
+          grep -q '/system/bin/linker64' native-server-elf.txt
+          ! grep -Eq 'libc\.so\.6|ld-linux-aarch64\.so\.1' native-server-elf.txt
+          chmod 600 wineserver.bin
+          printf '%s\n' 'Wine 11.0, unmodified upstream source commit db11d0fe6a169c457e23d007e20404643d067aa8' 'Source: https://github.com/wine-mirror/wine/tree/db11d0fe6a169c457e23d007e20404643d067aa8' 'Build: https://github.com/sameerwade99-beep/PlayForge-Runtimes/actions/runs/47515754827' 'Review: https://github.com/sameerwade99-beep/PlayForge-Runtimes/actions/runs/47517515202' 'LGPL-2.1-or-later; inert binary for version-only diagnostic review. No Windows or graphics runtime included.' > provenance.txt
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/wine-mirror/wine/db11d0fe6a169c457e23d007e20404643d067aa8/COPYING.LIB -o COPYING.LIB
+      - name: Publish immutable reviewed probe asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/native-probe"
+          tag=wine11-android-native-server-probe-47517515202
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Existing release must not be overwritten"; exit 1
+          fi
+          gh release create "$tag" wineserver.bin wineserver.sha256 native-server-elf.txt provenance.txt COPYING.LIB --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Wine 11 Android native server: reviewed version probe" --notes-file provenance.txt
+          echo PLAYFORGE_ANDROID_NATIVE_PROBE_PUBLISHED

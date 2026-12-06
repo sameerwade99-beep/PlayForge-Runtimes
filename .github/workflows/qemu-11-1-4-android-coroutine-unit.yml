@@ -266,7 +266,7 @@ jobs:
             --host-cc=gcc --cpu=aarch64 \
             --cross-prefix="$FFI_NDK_BIN/aarch64-linux-android34-" \
             --target-list=x86_64-softmmu --without-default-features \
-            --enable-tcg --enable-tcg-interpreter --disable-kvm --enable-tests \
+            --enable-tcg --enable-tcg-interpreter --disable-kvm \
             --with-coroutine=sigaltstack --disable-coroutine-pool \
             --disable-pixman --disable-gtk --disable-sdl --disable-vnc \
             --disable-slirp --disable-docs --disable-werror \

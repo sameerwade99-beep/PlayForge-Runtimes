@@ -1,0 +1,528 @@
+name: QEMU 11.1.4 Android fixed synchronous disk IO research
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qemu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out exact build recipe
+        uses: actions/checkout@v4
+      - name: Prepare Android NDK and host build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends autoconf automake libtool texinfo make gcc pkg-config ninja-build python3-venv gettext cmake nasm bison flex binutils
+          mkdir -p "$RUNNER_TEMP/report"
+          ndk=$(find "${ANDROID_HOME:?Android SDK missing}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$bin/aarch64-linux-android34-clang"
+          cat "$ndk/source.properties" | tee "$RUNNER_TEMP/report/ndk.txt"
+          echo "FFI_NDK_BIN=$bin" >> "$GITHUB_ENV"
+      - name: Verify native statx declaration and link at API 34
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          cat > statx-probe.c <<'C'
+          #define _GNU_SOURCE
+          #include <sys/stat.h>
+          #include <fcntl.h>
+          #if !defined(__ANDROID_API__) || __ANDROID_API__ != 34
+          #error Incorrect Android API
+          #endif
+          int main(void) {
+              struct statx st = {0};
+              return statx(AT_FDCWD, ".", 0, STATX_BASIC_STATS, &st);
+          }
+          C
+          "$FFI_NDK_BIN/aarch64-linux-android34-clang" -Werror -fPIE -pie -Wl,-z,max-page-size=16384 statx-probe.c -o statx-probe
+          readelf -Ws statx-probe > report/statx-api34-symbols.txt
+          grep -E 'UND.*statx' report/statx-api34-symbols.txt
+          echo PLAYFORGE_ANDROID_API34_STATX_LINK_OK
+          rm statx-probe statx-probe.c
+      - name: Acquire pinned libffi upstream source
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 https://github.com/libffi/libffi/releases/download/v3.4.8/libffi-3.4.8.tar.gz -o libffi-3.4.8.tar.gz
+          echo 'bc9842a18898bfacb0ed1252c4febcc7e78fa139fd27fdc7a3e30d9d9356119b  libffi-3.4.8.tar.gz' | sha256sum -c -
+          mkdir libffi
+          tar -xzf libffi-3.4.8.tar.gz --strip-components=1 -C libffi
+          test -x libffi/configure
+          printf '%s\n' 'Official libffi 3.4.8 release tarball (pre-generated configure)' 'SHA256 reference: https://lists.freebsd.org/archives/dev-commits-ports-main/2025-April/146305.html' > "$RUNNER_TEMP/report/source.txt"
+      - name: Build native Android ARM64 static libffi
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ffi-android"
+          cd "$RUNNER_TEMP/ffi-android"
+          CC="$FFI_NDK_BIN/aarch64-linux-android34-clang" \
+          AR="$FFI_NDK_BIN/llvm-ar" RANLIB="$FFI_NDK_BIN/llvm-ranlib" \
+          STRIP="$FFI_NDK_BIN/llvm-strip" \
+          "$RUNNER_TEMP/libffi/configure" --host=aarch64-linux-android --disable-shared --enable-static --with-pic --prefix="$RUNNER_TEMP/ffi-install" \
+            2>&1 | tee "$RUNNER_TEMP/report/configure.log"
+          make -j2 > "$RUNNER_TEMP/report/build.log" 2>&1 || { tail -100 "$RUNNER_TEMP/report/build.log"; exit 1; }
+          make install > "$RUNNER_TEMP/report/install.log" 2>&1
+          echo PLAYFORGE_TCG_ANDROID_LIBFFI_BUILD_OK
+      - name: Acquire pinned GLib and configure Android cross compilation
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          python3 -m venv meson-env
+          meson-env/bin/pip install 'meson==1.8.5'
+          echo "$RUNNER_TEMP/meson-env/bin" >> "$GITHUB_PATH"
+          git init glib-source
+          git -C glib-source fetch --depth=1 https://github.com/GNOME/glib.git 41eca60845d3fc309af361f5e7f801ba339099aa
+          git -C glib-source checkout --detach FETCH_HEAD
+          test "$(git -C glib-source rev-parse HEAD)" = 41eca60845d3fc309af361f5e7f801ba339099aa
+          # The upstream relative submodule URL cannot resolve from a checkout
+          # initialized without a remote. Use the canonical URL in gvdb.wrap.
+          gvdb_pin=$(git -C glib-source ls-tree HEAD subprojects/gvdb | awk '$1=="160000" {print $3}')
+          test "$gvdb_pin" = 2b42fc75f09dbe1cd1057580b5782b08f2dcb400
+          git -C glib-source config submodule.subprojects/gvdb.url https://gitlab.gnome.org/GNOME/gvdb.git
+          git -C glib-source submodule update --init --depth 1 -- subprojects/gvdb
+          test "$(git -C glib-source/subprojects/gvdb rev-parse HEAD)" = "$gvdb_pin"
+          test -f glib-source/subprojects/gvdb/meson.build
+          printf '%s\n' "GVDB upstream commit: $gvdb_pin" | tee report/gvdb-source.txt
+          echo PLAYFORGE_TCI_GVDB_SOURCE_OK
+          printf '%s\n' 'GLib 2.84.4 / 41eca60845d3fc309af361f5e7f801ba339099aa' 'https://github.com/GNOME/glib/tree/41eca60845d3fc309af361f5e7f801ba339099aa' > report/glib-source.txt
+          ffipc=$(find "$RUNNER_TEMP/ffi-install" -name libffi.pc -type f -print -quit)
+          test -n "$ffipc"
+          pcdir=$(dirname "$ffipc")
+          # No host pkg-config search paths; use the Android libffi just built.
+          export PKG_CONFIG_LIBDIR="$pcdir"
+          export PKG_CONFIG_PATH=
+          pkg-config --modversion libffi | tee report/ffi-version.txt
+          cat > android-cross.ini <<EOF
+          [binaries]
+          c = '$FFI_NDK_BIN/aarch64-linux-android34-clang'
+          cpp = '$FFI_NDK_BIN/aarch64-linux-android34-clang++'
+          ar = '$FFI_NDK_BIN/llvm-ar'
+          strip = '$FFI_NDK_BIN/llvm-strip'
+          pkg-config = '/usr/bin/pkg-config'
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'aarch64'
+          endian = 'little'
+          [properties]
+          needs_exe_wrapper = true
+          pkg_config_libdir = ['$pcdir']
+          [built-in options]
+          default_library = 'static'
+          c_args = ['-fPIC']
+          EOF
+          cp android-cross.ini report/
+          # PCRE2 and zlib use the hashes in GLib's pinned upstream wrap files;
+          # proxy-libintl and gvdb use the commits in their wrap files.
+          meson-env/bin/meson setup glib-build glib-source --cross-file android-cross.ini \
+            --prefix="$RUNNER_TEMP/glib-install" --libdir=lib \
+            --buildtype=release -Dtests=false -Dinstalled_tests=false \
+            -Dintrospection=disabled -Ddocumentation=false -Dman-pages=disabled \
+            -Dnls=disabled -Dselinux=disabled -Dlibmount=disabled -Dlibelf=disabled \
+            -Dsysprof=disabled -Ddtrace=disabled -Dsystemtap=disabled \
+            2>&1 | tee report/glib-configure.log
+          echo PLAYFORGE_TCG_ANDROID_GLIB_CONFIG_OK
+      - name: Build and install Android GLib static libraries
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          ninja -C glib-build -j2 > report/glib-build.log 2>&1 || { tail -n 100 report/glib-build.log; exit 1; }
+          meson install -C glib-build --no-rebuild > report/glib-install.log 2>&1 || { tail -n 100 report/glib-install.log; exit 1; }
+          test -s glib-install/lib/libglib-2.0.a
+          test -s glib-install/lib/libgobject-2.0.a
+          echo PLAYFORGE_TCG_ANDROID_GLIB_BUILD_OK
+      - name: Cross-link fixed GLib and GObject ABI fixture
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          ffipc=$(find ffi-install -name libffi.pc -type f -print -quit)
+          test -n "$ffipc"
+          export PKG_CONFIG_LIBDIR="$RUNNER_TEMP/glib-install/lib/pkgconfig:$RUNNER_TEMP/$(dirname "$ffipc")"
+          export PKG_CONFIG_PATH=
+          pkg-config --modversion glib-2.0 gobject-2.0 | tee report/glib-version.txt
+          cat > glib-probe.c <<'C'
+          #include <glib.h>
+          #include <glib-object.h>
+          int main(void) {
+              GArray *a = g_array_new(FALSE, FALSE, sizeof(gint));
+              gint x = 6, y = 7;
+              g_array_append_val(a, x);
+              g_array_append_val(a, y);
+              GObject *o = g_object_new(G_TYPE_OBJECT, NULL);
+              gint result = g_array_index(a, gint, 0) * g_array_index(a, gint, 1);
+              g_object_unref(o);
+              g_array_unref(a);
+              return result == 42 ? 0 : 1;
+          }
+          C
+          "$FFI_NDK_BIN/aarch64-linux-android34-clang" -Wall -Wextra -Werror -fPIE -pie \
+            -Wl,-z,max-page-size=16384 glib-probe.c \
+            $(pkg-config --static --cflags --libs gobject-2.0 glib-2.0) -o glib-probe
+          readelf -W -h -l -d glib-probe | tee report/glib-probe-elf.txt
+          grep -q AArch64 report/glib-probe-elf.txt
+          grep -q '/system/bin/linker64' report/glib-probe-elf.txt
+          ! grep -Eq 'libc\.so\.6|ld-linux-aarch64\.so\.1' report/glib-probe-elf.txt
+          sha256sum glib-install/lib/libglib-2.0.a glib-install/lib/libgobject-2.0.a glib-probe | tee report/glib-hashes.txt
+          echo PLAYFORGE_TCG_ANDROID_GLIB_ABI_OK
+          echo "Build and link only. Android runtime execution, QEMU integration and Windows compatibility not verified."
+      - name: Acquire pinned QEMU 11.1.4 source
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 https://download.qemu.org/qemu-11.1.4.tar.xz -o qemu-11.1.4.tar.xz
+          echo '2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458  qemu-11.1.4.tar.xz' | sha256sum -c -
+          # Independent checksum: https://dev.freshports.org/emulators/qemu/
+          test "$(stat -c %s qemu-11.1.4.tar.xz)" = 141844288
+          tar -xJf qemu-11.1.4.tar.xz
+          test "$(cat qemu-11.1.4/VERSION)" = 11.1.4
+          mkdir -p qemu-android-build
+      - name: Apply narrow Android portability changes (unsupported POSIX shared memory)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-11.1.4"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("meson.build")
+          s = p.read_text()
+          old = """rt = not_found
+          if host_os != 'windows'
+            have_shm_open = cc.has_function('shm_open')
+            if not have_shm_open
+              rt = cc.find_library('rt', required: true)
+            endif
+          endif"""
+          new = """rt = not_found
+          if host_os != 'windows'
+            have_shm_open = cc.has_function('shm_open')
+            if not have_shm_open
+              if cc.get_define('__ANDROID__') == ''
+                rt = cc.find_library('rt', required: true)
+              endif
+            endif
+          endif"""
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, new))
+          p = Path("util/oslib-posix.c")
+          s = p.read_text()
+          old = """int qemu_shm_alloc(size_t size, Error **errp)
+          {
+              g_autoptr(GString) shm_name = g_string_new(NULL);"""
+          new = """int qemu_shm_alloc(size_t size, Error **errp)
+          {
+          #ifdef __ANDROID__
+              /* Android Bionic does not provide POSIX named shared memory.
+               * Report unsupported rather than emulate the missing interface. */
+              (void)size;
+              error_setg_errno(errp, ENOTSUP, "POSIX named shared memory unavailable on Android");
+              return -1;
+          #else
+              g_autoptr(GString) shm_name = g_string_new(NULL);"""
+          assert s.count(old) == 1
+          s = s.replace(old, new)
+          start = s.index("int qemu_shm_alloc(size_t size, Error **errp)")
+          end = s.index("\n    return fd;\n}", start)
+          s = s[:end] + s[end:].replace("\n    return fd;\n}", "\n    return fd;\n#endif\n}", 1)
+          p.write_text(s)
+          PY
+          printf '%s\n' 'Android-only librt dependency correction and explicit ENOTSUP for POSIX named shared memory. No replacement allocator, executable mapping changes, or platform policy changes.' > "$RUNNER_TEMP/report/qemu-portability.txt"
+          echo PLAYFORGE_TCG_ANDROID_POSIX_PORTABILITY_OK
+      - name: Instrument saved coroutine context ownership (fail closed)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-11.1.4"
+          cp util/coroutine-sigaltstack.c "$RUNNER_TEMP/report/coroutine-original.c"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("util/coroutine-sigaltstack.c")
+          s = p.read_text()
+          def edit(old, new):
+              global s
+              assert s.count(old) == 1, old
+              s = s.replace(old, new)
+          edit("    sigjmp_buf env;\n} CoroutineSigAltStack;", """    sigjmp_buf env;
+          #ifdef __ANDROID__
+              pid_t pf_saved_tid;
+              bool pf_context_saved;
+              bool pf_saved_at_bootstrap;
+          #endif
+          } CoroutineSigAltStack;""")
+          edit("static pthread_key_t thread_state_key;", """static pthread_key_t thread_state_key;
+          
+          #ifdef __ANDROID__
+          /*
+           * Research-only ownership check. Do not inspect or modify jmp_buf,
+           * replace Bionic context functions, or relax pointer authentication.
+           * Cross-thread restoration is not supported by this diagnostic.
+           */
+          static void pf_context_saved(CoroutineSigAltStack *co, bool bootstrap)
+          {
+              co->pf_saved_tid = gettid();
+              co->pf_context_saved = true;
+              co->pf_saved_at_bootstrap = bootstrap;
+          }
+          
+          static void pf_check_context(CoroutineSigAltStack *co,
+                                       CoroutineAction action)
+          {
+              pid_t tid = gettid();
+          
+              if (!co->pf_context_saved || co->pf_saved_tid != tid) {
+                  fprintf(stderr,
+                          "PLAYFORGE_CONTEXT_OWNERSHIP_REJECTED saved=%d same_thread=%d\\n",
+                          (int)co->pf_context_saved,
+                          (int)(co->pf_saved_tid == tid));
+                  fprintf(stderr,
+                          "PLAYFORGE_CONTEXT_PROVENANCE saved_tid=%ld current_tid=%ld phase=%s action=%s target=%s\\n",
+                          (long)co->pf_saved_tid, (long)tid,
+                          !co->pf_context_saved ? "unsaved" :
+                          co->pf_saved_at_bootstrap ? "bootstrap" : "switch",
+                          action == COROUTINE_ENTER ? "enter" :
+                          action == COROUTINE_YIELD ? "yield" :
+                          action == COROUTINE_TERMINATE ? "terminate" : "other",
+                          co->stack ? "coroutine" : "leader");
+                  fflush(stderr);
+                  abort();
+              }
+          }
+          #endif""")
+          edit("    if (!sigsetjmp(self->env, 0)) {\n        siglongjmp(*(sigjmp_buf *)co->entry_arg, 1);", """    if (!sigsetjmp(self->env, 0)) {
+          #ifdef __ANDROID__
+                  pf_context_saved(self, true);
+          #endif
+                  siglongjmp(*(sigjmp_buf *)co->entry_arg, 1);""")
+          edit("    ret = sigsetjmp(from->env, 0);\n    if (ret == 0) {\n        siglongjmp(to->env, action);", """    ret = sigsetjmp(from->env, 0);
+              if (ret == 0) {
+          #ifdef __ANDROID__
+                  pf_context_saved(from, false);
+                  pf_check_context(to, action);
+          #endif
+                  siglongjmp(to->env, action);""")
+          p.write_text(s)
+          PY
+          diff -u "$RUNNER_TEMP/report/coroutine-original.c" util/coroutine-sigaltstack.c > "$RUNNER_TEMP/report/coroutine-provenance.patch" || test "$?" = 1
+          grep -F 'PLAYFORGE_CONTEXT_OWNERSHIP_REJECTED' util/coroutine-sigaltstack.c
+          grep -F 'PLAYFORGE_CONTEXT_PROVENANCE' util/coroutine-sigaltstack.c
+          echo PLAYFORGE_COROUTINE_OWNER_INSTRUMENTED
+      - name: Add opt-in bounded regular-file synchronous IO comparison
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-11.1.4"
+          cp block/file-posix.c "$RUNNER_TEMP/report/file-posix-original.c"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("block/file-posix.c")
+          s = p.read_text()
+          def edit(old, new):
+              global s
+              assert s.count(old) == 1, old
+              s = s.replace(old, new)
+          edit("static int coroutine_fn raw_thread_pool_submit(ThreadPoolFunc func, void *arg)", """#ifdef __ANDROID__
+          /*
+           * Research-only comparison, explicitly opted in by the host.
+           * Limit to small regular files and small ordinary read/write requests.
+           * This is not a production asynchronous I/O backend. The host event
+           * loop can block on the filesystem; retain the external timeout.
+           */
+          static bool pf_fixed_sync_io(int fd, uint64_t bytes)
+          {
+              struct stat st;
+              const char *opt = getenv("PLAYFORGE_FIXED_SYNC_IO");
+
+              return opt && !strcmp(opt, "1") &&
+                     bytes <= (1U << 20) &&
+                     fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+                     st.st_size >= 0 && st.st_size <= (64LL << 20);
+          }
+
+          static void pf_fixed_sync_marker(void)
+          {
+              static int logged;
+
+              if (qatomic_cmpxchg(&logged, 0, 1) == 0) {
+                  fprintf(stderr, "PLAYFORGE_FIXED_SYNC_IO_ACTIVE\\n");
+                  fflush(stderr);
+              }
+          }
+          #endif
+
+          static int coroutine_fn raw_thread_pool_submit(ThreadPoolFunc func, void *arg)""")
+          edit("    ret = raw_thread_pool_submit(handle_aiocb_rw, &acb);", """#ifdef __ANDROID__
+              if ((type == QEMU_AIO_READ || type == QEMU_AIO_WRITE ||
+                   type == (QEMU_AIO_READ | QEMU_AIO_MISALIGNED) ||
+                   type == (QEMU_AIO_WRITE | QEMU_AIO_MISALIGNED)) &&
+                  pf_fixed_sync_io(s->fd, bytes)) {
+                  pf_fixed_sync_marker();
+                  ret = handle_aiocb_rw(&acb);
+              } else
+          #endif
+              {
+                  ret = raw_thread_pool_submit(handle_aiocb_rw, &acb);
+              }""")
+          edit("    return raw_thread_pool_submit(handle_aiocb_flush, &acb);", """#ifdef __ANDROID__
+              if (pf_fixed_sync_io(s->fd, 0)) {
+                  pf_fixed_sync_marker();
+                  return handle_aiocb_flush(&acb);
+              }
+          #endif
+              return raw_thread_pool_submit(handle_aiocb_flush, &acb);""")
+          p.write_text(s)
+          PY
+          diff -u "$RUNNER_TEMP/report/file-posix-original.c" block/file-posix.c > "$RUNNER_TEMP/report/fixed-sync-io.patch" || test "$?" = 1
+          grep -F 'PLAYFORGE_FIXED_SYNC_IO_ACTIVE' block/file-posix.c
+          echo PLAYFORGE_FIXED_SYNC_IO_INSTRUMENTED
+      - name: Configure headless x86 system emulator for Android Bionic
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          ffipc=$(find "$RUNNER_TEMP/ffi-install" -name libffi.pc -type f -print -quit)
+          test -n "$ffipc"
+          export PKG_CONFIG_LIBDIR="$RUNNER_TEMP/glib-install/lib/pkgconfig:$(dirname "$ffipc")"
+          export PKG_CONFIG_PATH=
+          # Use the NDK's public zlib ABI if GLib did not install zlib.pc.
+          if ! pkg-config --exists zlib; then
+            mkdir -p "$RUNNER_TEMP/ndk-pc"
+            zver=$(printf '#include <zlib.h>\n' | "$FFI_NDK_BIN/aarch64-linux-android34-clang" -dM -E -x c - | sed -n 's/^#define ZLIB_VERSION "\(.*\)"/\1/p')
+            test -n "$zver"
+            printf '#include <zlib.h>\nint main(void){return zlibVersion()==0;}\n' > zlib-probe.c
+            "$FFI_NDK_BIN/aarch64-linux-android34-clang" zlib-probe.c -lz -o zlib-probe
+            printf 'Name: zlib\nDescription: Android NDK public zlib ABI\nVersion: %s\nLibs: -lz\n' "$zver" > "$RUNNER_TEMP/ndk-pc/zlib.pc"
+            export PKG_CONFIG_LIBDIR="$PKG_CONFIG_LIBDIR:$RUNNER_TEMP/ndk-pc"
+          fi
+          pkg-config --modversion glib-2.0 gobject-2.0 libffi zlib | tee report/qemu-dependency-versions.txt
+          # Dependencies were built as static archives; resolve private link deps
+          # while preserving a dynamically linked Bionic host executable.
+          cat > "$RUNNER_TEMP/android-pkg-config" <<'SH'
+          #!/bin/sh
+          exec /usr/bin/pkg-config --static "$@"
+          SH
+          chmod 755 "$RUNNER_TEMP/android-pkg-config"
+          export PKG_CONFIG="$RUNNER_TEMP/android-pkg-config"
+          export AR="$FFI_NDK_BIN/llvm-ar" NM="$FFI_NDK_BIN/llvm-nm" RANLIB="$FFI_NDK_BIN/llvm-ranlib" STRIP="$FFI_NDK_BIN/llvm-strip" READELF="$FFI_NDK_BIN/llvm-readelf"
+          cd qemu-android-build
+          "$RUNNER_TEMP/qemu-11.1.4/configure" \
+            --cc="$FFI_NDK_BIN/aarch64-linux-android34-clang" \
+            --cxx="$FFI_NDK_BIN/aarch64-linux-android34-clang++" \
+            --host-cc=gcc --cpu=aarch64 \
+            --cross-prefix="$FFI_NDK_BIN/aarch64-linux-android34-" \
+            --target-list=x86_64-softmmu --without-default-features \
+            --enable-tcg --disable-tcg-interpreter --disable-kvm \
+            --with-coroutine=sigaltstack --disable-coroutine-pool \
+            --disable-pixman --disable-gtk --disable-sdl --disable-vnc \
+            --disable-slirp --disable-docs --disable-werror \
+            --extra-ldflags="-Wl,-z,max-page-size=16384" \
+            2>&1 | tee "$RUNNER_TEMP/report/qemu-configure.log"
+          ! grep -Eq '^#define CONFIG_TCG_INTERPRETER( 1)?$' config-host.h
+          ! grep -Eq '^#define CONFIG_KVM( 1)?$' config-host.h
+          ! grep -Eq '^#define CONFIG_COROUTINE_POOL( 1)?$' config-host.h
+          grep -F 'coroutine-sigaltstack.c' compile_commands.json >/dev/null
+          printf '%s\n' 'Native TCG comparison candidate plus Android-only saved-context ownership diagnostic. Invalid or cross-thread saved contexts abort with explicit marker before restoration. No change to Bionic authentication, platform policy or jmp_buf contents. Android execution not established.' > "$RUNNER_TEMP/report/pac-isolation.txt"
+          echo PLAYFORGE_QEMU_11_1_4_ANDROID_API34_TCG_CONFIG_OK
+      - name: Build and statically review Android ARM64 host emulator
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-android-build"
+          ninja -j2 qemu-system-x86_64 > "$RUNNER_TEMP/report/qemu-build.log" 2>&1 || { tail -n 120 "$RUNNER_TEMP/report/qemu-build.log"; exit 1; }
+          grep -F 'tcg/tcg.c' compile_commands.json >/dev/null
+          strings qemu-system-x86_64 | grep -F 'PLAYFORGE_CONTEXT_OWNERSHIP_REJECTED' > "$RUNNER_TEMP/report/provenance-marker.txt"
+          strings qemu-system-x86_64 | grep -F 'PLAYFORGE_CONTEXT_PROVENANCE' >> "$RUNNER_TEMP/report/provenance-marker.txt"
+          strings qemu-system-x86_64 | grep -F 'PLAYFORGE_FIXED_SYNC_IO_ACTIVE' > "$RUNNER_TEMP/report/fixed-sync-marker.txt"
+          readelf -Ws qemu-system-x86_64 > "$RUNNER_TEMP/report/owner-symbols.txt"
+          grep -E 'UND.*siglongjmp' "$RUNNER_TEMP/report/owner-symbols.txt"
+          grep -E 'UND.*sigsetjmp' "$RUNNER_TEMP/report/owner-symbols.txt"
+          ! grep -F 'tcg/tci.c' compile_commands.json >/dev/null
+          readelf -W -h -l -d qemu-system-x86_64 > "$RUNNER_TEMP/report/qemu-android-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/qemu-android-elf.txt"
+          grep -q '/system/bin/linker64' "$RUNNER_TEMP/report/qemu-android-elf.txt"
+          ! grep -Eq 'libc\.so\.6|ld-linux-aarch64\.so\.1' "$RUNNER_TEMP/report/qemu-android-elf.txt"
+          sha256sum qemu-system-x86_64 | tee "$RUNNER_TEMP/report/qemu-android.sha256"
+          echo PLAYFORGE_TCG_ANDROID_SYSTEM_BUILD_OK
+          printf '%s\n' 'Headless cross-build and ELF inspection only; no Android or guest execution.' 'No graphics, network, Windows boot, performance or Android policy compatibility claim.' > "$RUNNER_TEMP/report/qemu-scope.txt"
+      - name: Prepare quarantined research candidate and corresponding sources
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir -p candidate
+          cp qemu-android-build/qemu-system-x86_64 candidate/qemu-fixed-sync-io-research
+          chmod 644 candidate/qemu-fixed-sync-io-research
+          cp qemu-android-build/config-host.h candidate/config-host.h
+          cp report/qemu-android-elf.txt candidate/
+          cp report/ndk.txt report/qemu-dependency-versions.txt report/qemu-portability.txt report/coroutine-provenance.patch report/provenance-marker.txt report/fixed-sync-io.patch report/fixed-sync-marker.txt candidate/
+          cp "$GITHUB_WORKSPACE/.github/workflows/qemu-11-1-4-android-fixed-sync-io-research.yml" candidate/build-recipe.yml
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json, os, re, subprocess
+          root = Path("candidate")
+          binary = root / "qemu-fixed-sync-io-research"
+          text = subprocess.check_output(["readelf", "-W", "-h", "-l", "-d", str(binary)], text=True)
+          assert "AArch64" in text and "/system/bin/linker64" in text
+          assert re.search(r"Type:\s+DYN\b", text), "Not a PIE ELF"
+          needed = sorted(set(re.findall(r"Shared library: \[([^\]]+)\]", text)))
+          assert needed and all(re.fullmatch(r"lib[A-Za-z0-9_+.-]+\.so", name) for name in needed), needed
+          assert not re.search(r"\b(?:RPATH|RUNPATH|TEXTREL)\b", text), "Unexpected dynamic tag"
+          stack = [line for line in text.splitlines() if line.strip().startswith("GNU_STACK")]
+          assert len(stack) == 1 and not re.search(r"\bRWE\b|\bR E\b", stack[0]), stack
+          for line in text.splitlines():
+              if line.strip().startswith("LOAD"):
+                  assert not re.search(r"\bRWE\b|\bRW E\b", line), line
+          conf = (root / "config-host.h").read_text()
+          assert not re.search(r"^#define CONFIG_TCG_INTERPRETER(?: 1)?$", conf, re.M)
+          assert not re.search(r"^#define CONFIG_KVM(?: 1)?$", conf, re.M)
+          assert not re.search(r"^#define CONFIG_COROUTINE_POOL(?: 1)?$", conf, re.M)
+          digest = hashlib.file_digest(binary.open("rb"), "sha256").hexdigest()
+          original = Path("report/qemu-android.sha256").read_text().split()[0]
+          assert digest == original
+          manifest = {
+              "scope": "research ELF only; not run on Android; not an installable APK",
+              "qemu": "11.1.4", "abi": "arm64-v8a", "ndk_api": 34,
+              "interpreter_only": False, "android_policy_changed": False,
+              "coroutine_backend": "sigaltstack", "coroutine_pool": False,
+              "coroutine_owner_audit_research_only": True,
+              "cross_thread_restore_rejected": True,
+              "provenance_phase_action_tid_diagnostic": True,
+              "fixed_sync_io_opt_in_research_only": True,
+              "fixed_sync_io_default_enabled": False,
+              "guest_execution": False, "build_commit": os.environ["GITHUB_SHA"],
+              "build_run": os.environ["GITHUB_RUN_ID"],
+              "file": binary.name, "bytes": binary.stat().st_size,
+              "sha256": digest, "dt_needed": needed
+          }
+          (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          print(json.dumps(manifest, indent=2))
+          PY
+          # Include modified corresponding source and pinned dependency trees.
+          # Exclude repository metadata, not source files; retain license notices.
+          tar --exclude=.git -cJf candidate/corresponding-source.tar.xz \
+            qemu-11.1.4 libffi glib-source
+          (
+            cd candidate
+            sha256sum qemu-fixed-sync-io-research corresponding-source.tar.xz build-recipe.yml manifest.json coroutine-provenance.patch provenance-marker.txt fixed-sync-io.patch fixed-sync-marker.txt > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+          echo PLAYFORGE_QEMU_11_1_4_ANDROID_API34_TCG_CANDIDATE_OK
+      - name: Retain candidate for independent review only
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-11-1-4-android-fixed-sync-io-research-candidate
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain compact offline diagnostic binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-fixed-sync-io-compact-research
+          path: |
+            ${{ runner.temp }}/candidate/qemu-fixed-sync-io-research
+            ${{ runner.temp }}/candidate/manifest.json
+            ${{ runner.temp }}/candidate/fixed-sync-io.patch
+            ${{ runner.temp }}/candidate/coroutine-provenance.patch
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain research logs only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-11-1-4-android-fixed-sync-io-research-report
+          path: ${{ runner.temp }}/report/
+          retention-days: 14

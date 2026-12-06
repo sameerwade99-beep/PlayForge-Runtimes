@@ -1,0 +1,594 @@
+name: Wine Win64 bounded 16-frame live transport and touch research
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  wine-guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Prepare authenticated Debian x86_64 Wine baseline
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends debootstrap debian-archive-keyring cpio gcc libc6-dev gcc-mingw-w64-x86-64 qemu-system-x86
+          root="$RUNNER_TEMP/wine-root"
+          mkdir -p "$RUNNER_TEMP/wine-fixture"
+          sudo debootstrap --arch=amd64 --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.gpg bookworm "$root" https://deb.debian.org/debian
+          printf '#!/bin/sh\nexit 101\n' | sudo tee "$root/usr/sbin/policy-rc.d" >/dev/null
+          sudo chmod 755 "$root/usr/sbin/policy-rc.d"
+          sudo chroot "$root" apt-get update
+          sudo chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends wine64 wine util-linux xvfb xauth x11-utils xfonts-base python3 libx11-6 libxtst6
+          sudo chroot "$root" dpkg-query -W > "$RUNNER_TEMP/wine-fixture/packages.tsv"
+          sudo chroot "$root" dpkg-query -W wine64 libwine wine
+          sudo chroot "$root" useradd -m -u 1000 -s /bin/sh pfprobe
+          sudo chroot "$root" apt-get clean
+          sudo rm -rf "$root/var/lib/apt/lists/"*
+          sudo mkdir -p "$root/proc" "$root/sys" "$root/dev" "$root/run" "$root/tmp"
+          sudo chmod 1777 "$root/tmp"
+          sudo rm -f "$root/dev/console"
+          sudo mknod -m 600 "$root/dev/console" c 5 1
+          cat > "$RUNNER_TEMP/pf-win.c" <<'C'
+          #include <stdio.h>
+          int main(void) {
+            volatile int a=6,b=7;
+            if (a*b != 42) return 1;
+            puts("PLAYFORGE_VM_PE64_ARITHMETIC_OK");
+            return 42;
+          }
+          C
+          x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/pf-win.c" -o "$RUNNER_TEMP/pf-win.exe"
+          file "$RUNNER_TEMP/pf-win.exe"
+          sudo install -m 644 "$RUNNER_TEMP/pf-win.exe" "$root/pf-win.exe"
+          cat > "$RUNNER_TEMP/pf-gui.c" <<'C'
+          #include <windows.h>
+          #include <stdio.h>
+          static unsigned phase = 0, step = 0;
+          static BOOL pressed = FALSE;
+          static int down_x, down_y;
+          static BOOL expected_click(LPARAM lp) {
+              int x=(int)(short)LOWORD(lp), y=(int)(short)HIWORD(lp);
+              if (step != 3) return FALSE;
+              if (phase == 0) return x>=10 && x<90 && y>=10 && y<45;
+              if (phase == 1) return x>=110 && x<190 && y>=10 && y<90;
+              if (phase == 2) return x>=10 && x<90 && y>=55 && y<90;
+              return FALSE;
+          }
+          static const COLORREF left_colors[4] = {RGB(255,0,0), RGB(0,0,255), RGB(255,255,0), RGB(0,255,255)};
+          static const COLORREF right_colors[4] = {RGB(0,255,0), RGB(255,255,0), RGB(255,0,255), RGB(255,255,255)};
+          static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+              if (m == WM_LBUTTONDOWN) {
+                  pressed = expected_click(lp);
+                  down_x=(int)(short)LOWORD(lp); down_y=(int)(short)HIWORD(lp);
+                  return 0;
+              }
+              if (m == WM_LBUTTONUP) {
+                  BOOL matched = pressed && expected_click(lp) &&
+                      down_x==(int)(short)LOWORD(lp) && down_y==(int)(short)HIWORD(lp);
+                  pressed = FALSE;
+                  if (matched) {
+                      phase++;
+                      step=0;
+                      printf("PLAYFORGE_VM_POINTER_CLICK_OK_%u\n",phase);
+                      fflush(stdout);
+                      InvalidateRect(w,NULL,FALSE);
+                      UpdateWindow(w);
+                      GdiFlush();
+                  }
+                  return 0;
+              }
+              if (m == WM_PAINT) {
+                  PAINTSTRUCT ps;
+                  HDC dc = BeginPaint(w, &ps);
+                  RECT a = {0,0,100,100}, b = {100,0,200,100};
+                  HBRUSH red = CreateSolidBrush(left_colors[phase]);
+                  HBRUSH green = CreateSolidBrush(right_colors[phase]);
+                  FillRect(dc,&a,red); FillRect(dc,&b,green);
+                  RECT tick = {2+20*(int)step,2,12+20*(int)step,12};
+                  FillRect(dc,&tick,(HBRUSH)GetStockObject(BLACK_BRUSH));
+                  DeleteObject(red); DeleteObject(green);
+                  EndPaint(w,&ps);
+                  return 0;
+              }
+              return DefWindowProcA(w,m,wp,lp);
+          }
+          int main(void) {
+              WNDCLASSA cls = {0};
+              cls.lpfnWndProc = wndproc;
+              cls.hInstance = GetModuleHandleA(NULL);
+              cls.lpszClassName = "PlayForgeFixedGui";
+              if (!RegisterClassA(&cls)) return 11;
+              HWND w = CreateWindowExA(0,cls.lpszClassName,"PLAYFORGE_FIXED_GUI",
+                  WS_POPUP | WS_VISIBLE,40,40,200,100,NULL,NULL,cls.hInstance,NULL);
+              if (!w) return 12;
+              ShowWindow(w,SW_SHOW); UpdateWindow(w); GdiFlush();
+              for (unsigned i=0;i<2400;i++) {
+                  MSG msg;
+                  while (PeekMessageA(&msg,NULL,0,0,PM_REMOVE)) {
+                      TranslateMessage(&msg); DispatchMessageA(&msg);
+                  }
+                  if (step < 3) {
+                      char next[96];
+                      snprintf(next,sizeof(next),"Z:\\home\\pfprobe\\gui-step-%u",phase*4+step+1);
+                      if (GetFileAttributesA(next) != INVALID_FILE_ATTRIBUTES) {
+                          step++;
+                          InvalidateRect(w,NULL,FALSE);
+                          UpdateWindow(w);
+                          GdiFlush();
+                      }
+                  }
+                  if (phase == 3 && step == 3 && GetFileAttributesA("Z:\\home\\pfprobe\\gui-ack") != INVALID_FILE_ATTRIBUTES) {
+                      DestroyWindow(w);
+                      puts("PLAYFORGE_VM_WIN64_GUI_EXIT_OK");
+                      return 0;
+                  }
+                  Sleep(100);
+              }
+              DestroyWindow(w);
+              return 13;
+          }
+          C
+          x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/pf-gui.c" -o "$RUNNER_TEMP/pf-gui.exe" -lgdi32 -luser32
+          sudo install -m 644 "$RUNNER_TEMP/pf-gui.exe" "$root/pf-gui.exe"
+          cat > "$RUNNER_TEMP/pf-pixel.py" <<'PY'
+          import ctypes as c
+          import time
+          import base64, hashlib, zlib, os, select, termios, re
+          from pathlib import Path
+          x = c.CDLL("libX11.so.6")
+          xt = c.CDLL("libXtst.so.6")
+          xt.XTestQueryExtension.argtypes = [c.c_void_p] + [c.POINTER(c.c_int)] * 4
+          xt.XTestQueryExtension.restype = c.c_int
+          xt.XTestFakeMotionEvent.argtypes = [c.c_void_p,c.c_int,c.c_int,c.c_int,c.c_ulong]
+          xt.XTestFakeMotionEvent.restype = c.c_int
+          xt.XTestFakeButtonEvent.argtypes = [c.c_void_p,c.c_uint,c.c_int,c.c_ulong]
+          xt.XTestFakeButtonEvent.restype = c.c_int
+          x.XSync.argtypes = [c.c_void_p,c.c_int]
+          x.XSync.restype = c.c_int
+          x.XOpenDisplay.argtypes = [c.c_char_p]
+          x.XOpenDisplay.restype = c.c_void_p
+          x.XDefaultRootWindow.argtypes = [c.c_void_p]
+          x.XDefaultRootWindow.restype = c.c_ulong
+          x.XGetImage.argtypes = [c.c_void_p,c.c_ulong,c.c_int,c.c_int,c.c_uint,c.c_uint,c.c_ulong,c.c_int]
+          x.XGetImage.restype = c.c_void_p
+          x.XGetPixel.argtypes = [c.c_void_p,c.c_int,c.c_int]
+          x.XGetPixel.restype = c.c_ulong
+          x.XDestroyImage.argtypes = [c.c_void_p]
+          x.XDestroyImage.restype = c.c_int
+          x.XCloseDisplay.argtypes = [c.c_void_p]
+          x.XCloseDisplay.restype = c.c_int
+          # The only input is a bounded, dedicated serial record. Never evaluate a command.
+          def read_record(fd):
+              deadline=time.monotonic()+30
+              record=bytearray()
+              while len(record)<64:
+                  remain=deadline-time.monotonic()
+                  if remain<=0 or not select.select([fd],[],[],remain)[0]:
+                      raise SystemExit("Touch input timed out")
+                  ch=os.read(fd,1)
+                  if not ch:
+                      raise SystemExit("Serial input closed")
+                  if ch==b"\n":
+                      break
+                  record.extend(ch)
+              else:
+                  raise SystemExit("Touch input exceeds byte limit")
+              return bytes(record)
+          def receive_tap(fd,seq):
+              print("PLAYFORGE_TOUCH_READY_V1",seq,flush=True)
+              record=read_record(fd)
+              m=re.fullmatch(rb"PF_TAP_V1 ([1-3]) ([0-9]{1,3}) ([0-9]{1,3})",record)
+              if not m:
+                  raise SystemExit("Invalid touch record")
+              index,px,py=map(int,m.groups())
+              if index!=seq:
+                  raise SystemExit("Out of order touch")
+              regions=((50,130,50,85),(150,230,50,130),(50,130,95,130))
+              x0,x1,y0,y1=regions[seq-1]
+              if not (x0<=px<x1 and y0<=py<y1):
+                  raise SystemExit("Touch outside allowed region")
+              print("PLAYFORGE_TOUCH_ACCEPTED_V1",seq,px,py,flush=True)
+              return px,py
+          fd=os.open("/dev/ttyS0",os.O_RDONLY|os.O_NOCTTY)
+          attrs=termios.tcgetattr(fd)
+          # Input only: no echo, line editing, signal characters or software flow control.
+          attrs[0]=0
+          attrs[3]=0
+          attrs[6][termios.VMIN]=1
+          attrs[6][termios.VTIME]=0
+          termios.tcsetattr(fd,termios.TCSANOW,attrs)
+          termios.tcflush(fd,termios.TCIFLUSH)
+          d = x.XOpenDisplay(None)
+          if not d:
+              raise SystemExit("XOpenDisplay failed")
+          try:
+              root = x.XDefaultRootWindow(d)
+              ev,err,major,minor = (c.c_int() for _ in range(4))
+              assert xt.XTestQueryExtension(d,c.byref(ev),c.byref(err),c.byref(major),c.byref(minor)), "XTEST absent"
+              print("PLAYFORGE_VM_XTEST_OK",flush=True)
+              palette = [(0xff0000,0x00ff00),(0x0000ff,0xffff00),(0xffff00,0xff00ff),(0x00ffff,0xffffff)]
+              seen = set()
+              for seq in range(16):
+                  phase,step=divmod(seq,4)
+                  left,right=palette[phase]
+                  if seq and step==0:
+                      px,py=receive_tap(fd,phase)
+                      print("PLAYFORGE_VM_POINTER_REQUEST",phase,px,py,flush=True)
+                      assert xt.XTestFakeMotionEvent(d,-1,px,py,0)
+                      assert xt.XTestFakeButtonEvent(d,1,1,0)
+                      assert xt.XTestFakeButtonEvent(d,1,0,0)
+                      x.XSync(d,0)
+                  expected=(left,left,right,right,0)+tuple(0 if i==step else left for i in range(4))
+                  for _ in range(100):
+                      im=x.XGetImage(d,root,0,0,640,480,c.c_ulong(-1).value,2)
+                      if not im:
+                          raise SystemExit("XGetImage failed")
+                      frame=None
+                      try:
+                          pixels=tuple(x.XGetPixel(im,a,b)&0xffffff for a,b in [(60,60),(110,100),(160,60),(210,100),(300,300)]+[(46+20*i,46) for i in range(4)])
+                          if pixels==expected:
+                              frame=bytearray(320*240*3)
+                              offset=0
+                              for y in range(240):
+                                  for col in range(320):
+                                      v=x.XGetPixel(im,col*2,y*2)&0xffffff
+                                      frame[offset:offset+3]=v.to_bytes(3,"big")
+                                      offset+=3
+                      finally:
+                          x.XDestroyImage(im)
+                      if frame is not None:
+                          break
+                      time.sleep(0.2)
+                  else:
+                      raise SystemExit("Expected phase pixels not found: "+str(seq))
+                  assert len(frame)==230400
+                  packed=zlib.compress(frame,9)
+                  assert 1<=len(packed)<=4096
+                  digest=hashlib.sha256(frame).hexdigest()
+                  assert digest not in seen
+                  seen.add(digest)
+                  if seq==0:
+                      print("PLAYFORGE_VM_X11_PIXEL_READBACK_OK",flush=True)
+                      print("PLAYFORGE_SEQUENCE_BEGIN_V2 16",flush=True)
+                  print("PLAYFORGE_SEQUENCE_FRAME_V2",seq,"320 240 RGB24",digest,len(packed),base64.b64encode(packed).decode("ascii"),flush=True)
+                  assert read_record(fd)==b"PF_FRAME_ACK_V2 %d"%seq, "Invalid or out of order frame ACK"
+                  print("PLAYFORGE_FRAME_ACK_OK_V2",seq,flush=True)
+                  if step<3:
+                      time.sleep(0.1)
+                      Path("/home/pfprobe/gui-step-"+str(seq+1)).touch(exist_ok=False)
+              print("PLAYFORGE_SEQUENCE_END_V2 16",flush=True)
+              print("PLAYFORGE_VM_FRAME_SEQUENCE_OK",flush=True)
+              print("PLAYFORGE_VM_POINTER_PIXEL_RESPONSE_OK",flush=True)
+          finally:
+              x.XCloseDisplay(d)
+              os.close(fd)
+          PY
+          sudo install -m 644 "$RUNNER_TEMP/pf-pixel.py" "$root/pf-pixel.py"
+          cat > "$RUNNER_TEMP/poweroff.c" <<'C'
+          #include <sys/reboot.h>
+          #include <unistd.h>
+          #include <stdio.h>
+          int main(void) {
+            sync();
+            reboot(RB_POWER_OFF);
+            perror("poweroff");
+            for (;;) pause();
+          }
+          C
+          gcc -static -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/poweroff.c" -o "$RUNNER_TEMP/pf-poweroff"
+          sudo install -m 755 "$RUNNER_TEMP/pf-poweroff" "$root/pf-poweroff"
+          cat > "$RUNNER_TEMP/init" <<'SH'
+          #!/bin/sh
+          set -eu
+          trap 'echo PLAYFORGE_VM_WINE_FAILED; df -h / /home/pfprobe /tmp || true; df -i / /home/pfprobe /tmp || true; exec /pf-poweroff' EXIT
+          mount -t proc proc /proc
+          mount -t sysfs sysfs /sys
+          mount -t devtmpfs devtmpfs /dev
+          mount -t tmpfs -o mode=755 tmpfs /run
+          test "$(uname -m)" = x86_64
+          echo "Guest kernel: $(uname -srmo)"
+          echo PLAYFORGE_VM_LINUX_USERSPACE_OK
+          # Dedicated bounded writable guest storage, independent of initramfs free space.
+          # No host directories, persistent disks or network are attached.
+          mount -t tmpfs -o size=2048m,mode=0700,uid=1000,gid=1000 tmpfs /home/pfprobe
+          mount -t tmpfs -o size=256m,mode=1777 tmpfs /tmp
+          df -h / /home/pfprobe /tmp
+          df -i / /home/pfprobe /tmp
+          grep -E '^(MemTotal|MemAvailable|MemFree|SwapTotal):' /proc/meminfo
+          available="$(df -Pk /home/pfprobe | awk 'NR==2 {print $4}')"
+          test "$available" -ge 1800000
+          setpriv --reuid=1000 --regid=1000 --clear-groups sh -c 'test -w /home/pfprobe && test -w /tmp'
+          echo PLAYFORGE_VM_WINE_STORAGE_OK
+          # Only the isolated guest test user may read the fixed serial input device.
+          test -c /dev/ttyS0
+          chown 1000:1000 /dev/ttyS0
+          chmod 600 /dev/ttyS0
+          # X server and all Windows test processes run as the dedicated guest user.
+          timeout -k 15 600 setpriv --reuid=1000 --regid=1000 --clear-groups env -i \
+            HOME=/home/pfprobe USER=pfprobe LOGNAME=pfprobe PATH=/usr/bin:/bin LC_ALL=C \
+            xvfb-run -a -s '-screen 0 640x480x24 -nolisten tcp' /bin/sh /pf-gui-suite </dev/null
+          trap - EXIT
+          exec /pf-poweroff
+          SH
+          cat > "$RUNNER_TEMP/pf-gui-suite" <<'SH'
+          #!/bin/sh
+          set -eu
+          run_wine() {
+            timeout -k 10 300 env \
+              HOME=/home/pfprobe USER=pfprobe LOGNAME=pfprobe PATH=/usr/bin:/bin \
+              LC_ALL=C WINEARCH=win64 WINEPREFIX=/home/pfprobe/prefix \
+              WINEDEBUG=-all,err+all WINEDLLOVERRIDES=mscoree,mshtml= "$@"
+          }
+          xdpyinfo >/dev/null
+          echo PLAYFORGE_VM_XVFB_OK
+          run_wine /usr/lib/wine/wine64 --version
+          echo PLAYFORGE_VM_WINE_VERSION_OK
+          run_wine /usr/lib/wine/wine64 wineboot.exe --init
+          run_wine /usr/bin/wineserver -w
+          test -s /home/pfprobe/prefix/system.reg
+          test -s /home/pfprobe/prefix/drive_c/windows/system32/ntdll.dll
+          for dll in shell32.dll ucrtbase.dll user32.dll kernel32.dll; do
+            test -s "/home/pfprobe/prefix/drive_c/windows/system32/$dll"
+          done
+          df -h / /home/pfprobe /tmp
+          echo PLAYFORGE_VM_WINE_PREFIX_OK
+          run_wine /usr/lib/wine/wine64 cmd.exe /c echo PLAYFORGE_VM_WINDOWS_CMD_OK
+          rc=0
+          run_wine /usr/lib/wine/wine64 /pf-win.exe || rc=$?
+          test "$rc" = 42
+          run_wine /usr/bin/wineserver -w
+          rm -f /home/pfprobe/gui-ack /home/pfprobe/gui-step-*
+          run_wine /usr/lib/wine/wine64 /pf-gui.exe &
+          gui=$!
+          /usr/bin/python3 /pf-pixel.py
+          xwininfo -name PLAYFORGE_FIXED_GUI >/dev/null
+          : > /home/pfprobe/gui-ack
+          wait "$gui"
+          run_wine /usr/bin/wineserver -w
+          echo PLAYFORGE_VM_GUI_FIXED_TESTS_OK
+          echo PLAYFORGE_VM_WINE_FIXED_TESTS_OK
+          SH
+          sudo install -m 755 "$RUNNER_TEMP/pf-gui-suite" "$root/pf-gui-suite"
+          sudo install -m 755 "$RUNNER_TEMP/init" "$root/init"
+          sudo chroot "$root" /bin/sh -n /pf-gui-suite
+          sudo chroot "$root" /bin/sh -ec 'for cmd in xvfb-run Xvfb xauth xdpyinfo xwininfo python3; do command -v "$cmd"; done; python3 -c "import ctypes; ctypes.CDLL(\"libX11.so.6\")"'
+          # Fail on the fast native builder before spending time booting TCI.
+          sudo chroot "$root" /bin/sh -n /init
+          sudo chroot "$root" /bin/sh -ec '
+            for cmd in mount uname df grep awk setpriv env timeout; do
+              command -v "$cmd" >/dev/null || { echo "Missing guest command: $cmd"; exit 1; }
+            done
+            for executable in /usr/lib/wine/wine64 /usr/bin/wineserver /pf-poweroff; do
+              test -x "$executable" || { echo "Missing guest executable: $executable"; exit 1; }
+            done
+            test -s /pf-win.exe
+            echo PLAYFORGE_VM_INIT_DEPENDENCIES_OK
+          '
+          cp "$RUNNER_TEMP/init" "$RUNNER_TEMP/pf-win.c" "$RUNNER_TEMP/poweroff.c" "$RUNNER_TEMP/pf-gui.c" "$RUNNER_TEMP/pf-pixel.py" "$RUNNER_TEMP/pf-gui-suite" "$RUNNER_TEMP/wine-fixture/"
+          # Preserve package ownership, including the unprivileged guest home.
+          (cd "$root"; sudo find . -xdev -print0 | sort -z | sudo cpio --null -o -H newc --quiet) | gzip -1 -n > "$RUNNER_TEMP/wine-fixture/wine-initramfs.cpio.gz"
+          cd "$RUNNER_TEMP/wine-fixture"
+          sha256sum wine-initramfs.cpio.gz packages.tsv init pf-win.c poweroff.c pf-gui.c pf-pixel.py pf-gui-suite > SHA256SUMS
+          test "$(stat -c %s wine-initramfs.cpio.gz)" -le 550000000
+          du -h wine-initramfs.cpio.gz
+      - name: Retrieve exact reviewed Linux kernel and firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: android-linux-guest-review
+          run-id: 47555134013
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/review
+      - name: Run fixed offline GUI guest on x86_64 Linux host
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/review"
+          mkdir -p "$RUNNER_TEMP/gui-report"
+          cd "$root"
+          printf '%s\n' \
+            '83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd  guest/bzImage' \
+            'ae6f6aa973aaccc143f57aa960fb035fd9de4daee4ad0cd713322f8c259e7650  firmware/bios-256k.bin' \
+            '1ecfb26c19da9dc00cdec0d0d738db69aeea4f1231c0c0ffc483ff69b3cda6ce  firmware/linuxboot.bin' \
+            '9c49e255340c78fc12e54ed043462bca02fb7fca29b7cfab62ff88a5344b6950  firmware/linuxboot_dma.bin' | sha256sum -c -
+          (cd "$RUNNER_TEMP/wine-fixture"; sha256sum -c SHA256SUMS)
+          log="$RUNNER_TEMP/gui-report"
+          python3 - "$root" "$RUNNER_TEMP/wine-fixture" "$log" <<'PY'
+          import os,sys,subprocess,select,time,pathlib,re,base64,hashlib,zlib,json
+          root,fixture,report=map(pathlib.Path,sys.argv[1:])
+          # Deliberately different valid coordinates from preview 135, not guest-generated taps.
+          taps=[(72,68),(184,72),(82,114)]
+          args=["qemu-system-x86_64","-no-user-config","-L",str(root/"firmware"),
+                "-bios",str(root/"firmware/bios-256k.bin"),"-machine","pc,accel=tcg",
+                "-cpu","qemu64","-smp","1","-m","5120","-nodefaults","-display","none",
+                "-monitor","none","-serial","stdio","-nic","none","-no-reboot",
+                "-global","apic.vapic=off","-kernel",str(root/"guest/bzImage"),
+                "-initrd",str(fixture/"wine-initramfs.cpio.gz"),
+                "-append","console=ttyS0 rdinit=/init panic=1"]
+          p=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,bufsize=0)
+          deadline=time.monotonic()+900
+          pending=bytearray()
+          sent=[]
+          receipts=[]
+          seen=set()
+          started=False
+          ended=False
+          palette=[(0xff0000,0x00ff00),(0x0000ff,0xffff00),(0xffff00,0xff00ff),(0x00ffff,0xffffff)]
+          total=0
+          def verify_live(line,seq):
+              assert len(line)<=5600
+              m=re.fullmatch(rb"PLAYFORGE_SEQUENCE_FRAME_V2 ([0-9]|1[0-5]) 320 240 RGB24 ([a-f0-9]{64}) ([1-9][0-9]{0,3}) ([A-Za-z0-9+/]+={0,2})",line)
+              assert m is not None
+              index,digest,n,payload=m.groups()
+              assert int(index)==seq and digest not in seen
+              packed=base64.b64decode(payload,validate=True)
+              assert base64.b64encode(packed)==payload and len(packed)==int(n) and 1<=len(packed)<=4096
+              d=zlib.decompressobj()
+              rgb=d.decompress(packed,230401)
+              assert len(rgb)==230400 and d.eof and not d.unused_data and not d.unconsumed_tail
+              assert hashlib.sha256(rgb).hexdigest().encode()==digest
+              phase,step=divmod(seq,4)
+              left,right=palette[phase]
+              checks=[(30,30,left),(55,50,left),(80,30,right),(105,50,right),(150,150,0)]
+              checks.extend((23+10*i,23,0 if i==step else left) for i in range(4))
+              for x,y,want in checks:
+                  i=(y*320+x)*3
+                  assert rgb[i:i+3]==want.to_bytes(3,"big"),(seq,x,y)
+              seen.add(digest)
+              return digest.decode()
+          try:
+              with (report/"guest.log").open("wb") as log:
+                  while True:
+                      remain=deadline-time.monotonic()
+                      assert remain>0,"Host deadline exceeded"
+                      assert select.select([p.stdout],[],[],remain)[0],"Host read timed out"
+                      data=os.read(p.stdout.fileno(),8192)
+                      if not data:
+                          break
+                      total+=len(data)
+                      assert total<=2*1024*1024,"Guest log limit exceeded"
+                      log.write(data)
+                      log.flush()
+                      pending.extend(data)
+                      while b"\n" in pending:
+                          line,_,rest=pending.partition(b"\n")
+                          pending=bytearray(rest)
+                          line=re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]',b'',line).replace(b"\r",b"")
+                          if line==b"PLAYFORGE_SEQUENCE_BEGIN_V2 16":
+                              assert not started and not ended and not receipts
+                              started=True
+                          elif line.startswith(b"PLAYFORGE_SEQUENCE_FRAME_V2"):
+                              seq=len(receipts)
+                              assert started and not ended and seq<16 and p.poll() is None
+                              assert len(sent)==seq//4
+                              digest=verify_live(line,seq)
+                              record=b"PF_FRAME_ACK_V2 %d\n"%seq
+                              assert p.stdin.write(record)==len(record)
+                              p.stdin.flush()
+                              receipts.append({"seq":seq,"sha256":digest,"monotonic_ns":time.monotonic_ns()})
+                          elif line==b"PLAYFORGE_SEQUENCE_END_V2 16":
+                              assert started and not ended and len(receipts)==16
+                              ended=True
+                          elif line.startswith(b"PLAYFORGE_SEQUENCE_"):
+                              raise AssertionError("Unexpected sequence record")
+                          elif line.startswith(b"PLAYFORGE_TOUCH_READY_V1"):
+                              seq=len(sent)+1
+                              assert started and not ended and seq<=3 and len(receipts)==seq*4 and line==b"PLAYFORGE_TOUCH_READY_V1 %d"%seq
+                              px,py=taps[seq-1]
+                              record=b"PF_TAP_V1 %d %d %d\n"%(seq,px,py)
+                              assert p.poll() is None
+                              assert p.stdin.write(record)==len(record)
+                              p.stdin.flush()
+                              sent.append(record)
+                      assert len(pending)<=8192,"Guest record limit exceeded"
+              rc=p.wait(timeout=10)
+              (report/"exit.txt").write_text(str(rc)+"\n")
+              assert rc==0 and len(sent)==3 and len(receipts)==16 and ended,"Host live transport did not complete"
+              (report/"live-receipts.json").write_text(json.dumps(receipts,indent=2)+"\n")
+              (report/"host-taps.txt").write_bytes(b"".join(sent))
+          finally:
+              if p.poll() is None:
+                  p.kill()
+                  p.wait(timeout=10)
+              p.stdin.close()
+              p.stdout.close()
+          PY
+          rc="$(cat "$log/exit.txt")"
+          tail -n 100 "$log/guest.log"
+          test "$rc" = 0
+          (cd "$RUNNER_TEMP/wine-fixture"; sha256sum -c SHA256SUMS)
+          python3 - "$log/guest.log" <<'PY'
+          import sys,re,pathlib,base64,hashlib,zlib,struct,json
+          raw=pathlib.Path(sys.argv[1]).read_bytes()
+          assert len(raw) <= 2*1024*1024, "Unexpected log size"
+          clean=re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]',b'',raw).replace(b'\r',b'')
+          lines=clean.splitlines()
+          markers=[b"PLAYFORGE_VM_LINUX_USERSPACE_OK",b"PLAYFORGE_VM_WINE_STORAGE_OK",b"PLAYFORGE_VM_XVFB_OK",b"PLAYFORGE_VM_WINE_VERSION_OK",b"PLAYFORGE_VM_WINE_PREFIX_OK",b"PLAYFORGE_VM_WINDOWS_CMD_OK",b"PLAYFORGE_VM_PE64_ARITHMETIC_OK",b"PLAYFORGE_VM_XTEST_OK",b"PLAYFORGE_VM_X11_PIXEL_READBACK_OK",b"PLAYFORGE_VM_FRAME_SEQUENCE_OK",b"PLAYFORGE_VM_POINTER_PIXEL_RESPONSE_OK",b"PLAYFORGE_VM_WIN64_GUI_EXIT_OK",b"PLAYFORGE_VM_GUI_FIXED_TESTS_OK",b"PLAYFORGE_VM_WINE_FIXED_TESTS_OK"]
+          positions=[]
+          for marker in markers:
+              assert lines.count(marker)==1,(marker,lines.count(marker))
+              positions.append(lines.index(marker))
+              print(marker.decode())
+          assert positions==sorted(positions)
+          assert b"reboot: Power down" in clean
+          assert not re.search(rb'Kernel panic|PLAYFORGE_VM_WINE_FAILED|No space left on device',clean,re.I)
+          begin=b"PLAYFORGE_SEQUENCE_BEGIN_V2 16"
+          end=b"PLAYFORGE_SEQUENCE_END_V2 16"
+          records=[line for line in lines if line.startswith(b"PLAYFORGE_SEQUENCE_")]
+          assert len(records)==18 and records[0]==begin and records[-1]==end
+          assert lines.index(b"PLAYFORGE_VM_X11_PIXEL_READBACK_OK") < lines.index(begin)
+          assert lines.index(end) < lines.index(b"PLAYFORGE_VM_FRAME_SEQUENCE_OK")
+          palette=[(0xff0000,0x00ff00),(0x0000ff,0xffff00),(0xffff00,0xff00ff),(0x00ffff,0xffffff)]
+          seen=set()
+          out=pathlib.Path(sys.argv[1]).parent
+          def chunk(t,data):
+              return struct.pack(">I",len(data))+t+data+struct.pack(">I",zlib.crc32(t+data)&0xffffffff)
+          for seq,line in enumerate(records[1:-1]):
+              assert len(line)<=5600
+              match=re.fullmatch(rb"PLAYFORGE_SEQUENCE_FRAME_V2 ([0-9]|1[0-5]) 320 240 RGB24 ([a-f0-9]{64}) ([1-9][0-9]{0,3}) ([A-Za-z0-9+/]+={0,2})",line)
+              assert match is not None
+              index,digest,n,payload=match.groups()
+              assert int(index)==seq and digest not in seen
+              seen.add(digest)
+              packed=base64.b64decode(payload,validate=True)
+              assert base64.b64encode(packed)==payload and len(packed)==int(n) and 1<=len(packed)<=4096
+              d=zlib.decompressobj()
+              rgb=d.decompress(packed,230401)
+              assert len(rgb)==230400 and d.eof and not d.unused_data and not d.unconsumed_tail
+              assert hashlib.sha256(rgb).hexdigest().encode()==digest
+              phase,step=divmod(seq,4)
+              left,right=palette[phase]
+              checks=[((30,30),left),((55,50),left),((80,30),right),((105,50),right),((150,150),0)]
+              checks.extend(((23+10*i,23),0 if i==step else left) for i in range(4))
+              for (x,y),want in checks:
+                  i=(y*320+x)*3
+                  assert rgb[i:i+3]==want.to_bytes(3,"big"),(seq,x,y)
+              scan=b"".join(b"\0"+rgb[y*960:(y+1)*960] for y in range(240))
+              png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",320,240,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(scan,9))+chunk(b"IEND",b"")
+              (out/("captured-frame-%d.png"%seq)).write_bytes(png)
+              print("PLAYFORGE_HOST_SEQUENCE_FRAME_OK",seq,digest.decode(),len(packed))
+          assert len(seen)==16
+          acks=[l for l in lines if l.startswith(b"PLAYFORGE_FRAME_ACK_OK_V2")]
+          assert acks==[b"PLAYFORGE_FRAME_ACK_OK_V2 %d"%i for i in range(16)]
+          receipts=json.loads((out/"live-receipts.json").read_text())
+          assert [r["seq"] for r in receipts]==list(range(16))
+          assert [r["sha256"] for r in receipts]==[r.split()[5].decode() for r in records[1:-1]]
+          times=[r["monotonic_ns"] for r in receipts]
+          assert all(a<b for a,b in zip(times,times[1:]))
+          for i in range(16):
+              assert lines.index(records[i+1]) < lines.index(acks[i]) < lines.index(records[i+2])
+          print("PLAYFORGE_HOST_LIVE_FRAMES_ACKNOWLEDGED 16/16")
+          print("PLAYFORGE_HOST_LIVE_WINDOW_MS",round((times[-1]-times[0])/1e6))
+          clicks=[l for l in lines if l.startswith(b"PLAYFORGE_VM_POINTER_CLICK_OK")]
+          requests=[l for l in lines if l.startswith(b"PLAYFORGE_VM_POINTER_REQUEST")]
+          assert clicks==[b"PLAYFORGE_VM_POINTER_CLICK_OK_%d"%i for i in (1,2,3)], ("Unexpected click markers", clicks)
+          taps=((1,72,68),(2,184,72),(3,82,114))
+          assert requests==[b"PLAYFORGE_VM_POINTER_REQUEST %d %d %d"%v for v in taps], ("Unexpected pointer requests", requests)
+          ready=[l for l in lines if l.startswith(b"PLAYFORGE_TOUCH_READY_V1")]
+          accepted=[l for l in lines if l.startswith(b"PLAYFORGE_TOUCH_ACCEPTED_V1")]
+          assert ready==[b"PLAYFORGE_TOUCH_READY_V1 %d"%i for i in (1,2,3)]
+          assert accepted==[b"PLAYFORGE_TOUCH_ACCEPTED_V1 %d %d %d"%v for v in taps]
+          assert (out/"host-taps.txt").read_bytes()==b"".join(b"PF_TAP_V1 %d %d %d\n"%v for v in taps)
+          for i in range(1,4):
+              assert lines.index(acks[i*4-1]) < lines.index(ready[i-1]) < lines.index(accepted[i-1]) < lines.index(requests[i-1]) < lines.index(clicks[i-1]) < lines.index(records[i*4+1])
+          print("PLAYFORGE_HOST_POINTER_INPUT_OK")
+          print("PLAYFORGE_HOST_TOUCH_TRANSPORT_OK")
+          print("PLAYFORGE_HOST_FRAME_SEQUENCE_OK")
+          print("PLAYFORGE_HOST_WIN64_GUI_PIXEL_TEST_OK")
+          PY
+      - name: Retain host validated fixture for research only
+        uses: actions/upload-artifact@v4
+        with:
+          name: fixed-wine-win64-paced-frames-research
+          path: ${{ runner.temp }}/wine-fixture/
+          retention-days: 14
+          if-no-files-found: error
+      - name: Retain research logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wine-win64-paced-frames-host-report
+          path: ${{ runner.temp }}/gui-report/
+          retention-days: 14
+          if-no-files-found: warn

@@ -1,0 +1,88 @@
+name: Independently review Android fixed sync IO research
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Retrieve exact device-tested candidate and compact archive
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-11-1-4-android-fixed-sync-io-research-candidate
+          run-id: 47637418392
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Retrieve compact candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-fixed-sync-io-compact-research
+          run-id: 47637418392
+          github-token: ${{ github.token }}
+          path: compact
+      - name: Verify pinned build, binary identity and restricted scope
+        run: |
+          set -euo pipefail
+          cd candidate
+          sha256sum -c SHA256SUMS
+          echo '1af28d8f9c3ab2916b9ddbab6a505cc3f600c6a02ab658ba13e3cd93627467f7  qemu-fixed-sync-io-research' | sha256sum -c -
+          for f in qemu-fixed-sync-io-research manifest.json fixed-sync-io.patch coroutine-provenance.patch; do
+            cmp "$f" "../compact/$f"
+          done
+          readelf -W -h -l -d qemu-fixed-sync-io-research > elf-review.txt
+          readelf -Ws qemu-fixed-sync-io-research > symbols-review.txt
+          strings qemu-fixed-sync-io-research > strings-review.txt
+          for marker in PLAYFORGE_CONTEXT_OWNERSHIP_REJECTED PLAYFORGE_CONTEXT_PROVENANCE PLAYFORGE_FIXED_SYNC_IO_ACTIVE PLAYFORGE_FIXED_SYNC_IO; do
+            grep -F "$marker" strings-review.txt
+          done
+          grep -E 'UND.*sigsetjmp' symbols-review.txt
+          grep -E 'UND.*siglongjmp' symbols-review.txt
+          python3 - <<'PY'
+          import json, re
+          from pathlib import Path
+          m = json.loads(Path("manifest.json").read_text())
+          assert m["build_commit"] == "d980029ea86b30e1745b8ec5cf6ada4b21f72552"
+          assert str(m["build_run"]) == "47637418392"
+          assert m["qemu"] == "11.1.4" and m["ndk_api"] == 34
+          assert m["coroutine_backend"] == "sigaltstack" and m["coroutine_pool"] is False
+          assert m["cross_thread_restore_rejected"] is True
+          assert m["fixed_sync_io_opt_in_research_only"] is True
+          assert m["fixed_sync_io_default_enabled"] is False
+          assert m["android_policy_changed"] is False and m["interpreter_only"] is False
+          e = Path("elf-review.txt").read_text()
+          assert "AArch64" in e and "/system/bin/linker64" in e
+          assert re.search(r"Type:\s+DYN\b", e)
+          assert not re.search(r"\b(?:RPATH|RUNPATH|TEXTREL)\b", e)
+          for line in e.splitlines():
+              if line.strip().startswith(("LOAD", "GNU_STACK")):
+                  assert not re.search(r"\bRWE\b|\bRW E\b|\bR E\b" if line.strip().startswith("GNU_STACK") else r"\bRWE\b|\bRW E\b", line), line
+          conf = Path("config-host.h").read_text()
+          for key in ["CONFIG_KVM", "CONFIG_TCG_INTERPRETER", "CONFIG_COROUTINE_POOL"]:
+              assert not re.search(r"^#define " + key + r"(?: 1)?$", conf, re.M)
+          p = Path("fixed-sync-io.patch").read_text()
+          for token in ['getenv("PLAYFORGE_FIXED_SYNC_IO")', '!strcmp(opt, "1")', 'bytes <= (1U << 20)', 'S_ISREG(st.st_mode)', 'st.st_size <= (64LL << 20)', 'ret = handle_aiocb_rw(&acb);', 'return handle_aiocb_flush(&acb);', 'raw_thread_pool_submit(handle_aiocb_rw, &acb)']:
+              assert token in p, token
+          c = Path("coroutine-provenance.patch").read_text()
+          assert "pf_check_context(to, action);" in c
+          assert "abort();" in c
+          assert not re.search(r"^[-+]\s*siglongjmp\s*\(", c, re.M)
+          print("PLAYFORGE_FIXED_SYNC_STATIC_REVIEW_OK")
+          PY
+          tar -xJOf corresponding-source.tar.xz qemu-11.1.4/block/file-posix.c > reviewed-file-posix.c
+          tar -xJOf corresponding-source.tar.xz qemu-11.1.4/util/coroutine-sigaltstack.c > reviewed-coroutine.c
+          grep -F 'pf_fixed_sync_io(s->fd, bytes)' reviewed-file-posix.c
+          grep -F 'pf_check_context(to, action);' reviewed-coroutine.c
+          grep -F 'siglongjmp(to->env, action);' reviewed-coroutine.c
+          mkdir -p ../review
+          cp manifest.json elf-review.txt reviewed-file-posix.c reviewed-coroutine.c fixed-sync-io.patch coroutine-provenance.patch ../review/
+          printf '%s\n' 'Static checks only. Device PASS reported separately for the fixed small offline Linux disk fixture. No general runtime, Windows, larger disk or performance approval. Keep opt-in, owner guard, original Bionic functions and existing application unchanged.' > ../review/SCOPE.txt
+      - name: Retain review evidence only
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-fixed-sync-io-independent-review
+          path: review/
+          if-no-files-found: error
+          retention-days: 14

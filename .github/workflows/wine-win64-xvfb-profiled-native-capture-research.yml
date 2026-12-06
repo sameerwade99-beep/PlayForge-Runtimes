@@ -1,6 +1,10 @@
 name: Wine Win64 bounded 60-frame native capture and timing research
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/wine-win64-xvfb-profiled-native-capture-research.yml'
 permissions:
   contents: read
   actions: read

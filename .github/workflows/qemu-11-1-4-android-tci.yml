@@ -210,6 +210,23 @@ jobs:
           PY
           printf '%s\n' 'Android-only librt dependency correction and explicit ENOTSUP for POSIX named shared memory. No replacement allocator, executable mapping changes, or platform policy changes.' > "$RUNNER_TEMP/report/qemu-portability.txt"
           echo PLAYFORGE_TCI_ANDROID_POSIX_PORTABILITY_OK
+      - name: Guard statx direct I/O alignment probe on Android Bionic
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-11.1.4"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("block/file-posix.c")
+          s = p.read_text()
+          old = "#if defined(__linux__) && defined(STATX_DIOALIGN)"
+          new = "#if defined(__linux__) && defined(STATX_DIOALIGN) && !defined(__ANDROID__)"
+          assert s.count(old) == 1, "Unexpected statx probe guard"
+          assert 'statx(fd, "", AT_EMPTY_PATH, STATX_DIOALIGN, &stx)' in s
+          s = s.replace(old, new)
+          p.write_text(s)
+          PY
+          printf '%s\n' 'Android API 28 Bionic: skip unavailable optional statx alignment query; retain upstream XFS ioctl, logical block-size and alignment probing fallbacks.' >> "$RUNNER_TEMP/report/qemu-portability.txt"
+          echo PLAYFORGE_ANDROID_STATX_COMPAT_OK
       - name: Configure headless x86 system emulator for Android Bionic
         run: |
           set -euo pipefail

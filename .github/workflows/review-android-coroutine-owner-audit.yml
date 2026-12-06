@@ -1,0 +1,73 @@
+name: Independently review Android coroutine ownership audit
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/review-android-coroutine-owner-audit.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download exact research artifact from successful build
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-11-1-4-android-coroutine-owner-audit-candidate
+          run-id: 47601864973
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Independently verify binary, configuration and corresponding source archive (no execution)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd candidate
+          sha256sum -c SHA256SUMS
+          echo '67619fe3aac7a731d85e52e6a2d6aa85f4fbb2924a48b9d24c8793881599e621  qemu-coroutine-owner-audit' | sha256sum -c -
+          readelf -W -h -l -d qemu-coroutine-owner-audit > elf-review.txt
+          readelf -Ws qemu-coroutine-owner-audit > symbols-review.txt
+          strings qemu-coroutine-owner-audit > strings-review.txt
+          grep -F 'PLAYFORGE_CONTEXT_OWNERSHIP_REJECTED' strings-review.txt
+          grep -E 'UND.*sigsetjmp' symbols-review.txt
+          grep -E 'UND.*siglongjmp' symbols-review.txt
+          python3 - <<'PY'
+          import json, re
+          from pathlib import Path
+          m = json.loads(Path("manifest.json").read_text())
+          assert m["build_commit"] == "d61e348043c25f0d5fd524be674240d0d0e5016a"
+          assert str(m["build_run"]) == "47601864973"
+          assert m["qemu"] == "11.1.4" and m["ndk_api"] == 34
+          assert m["coroutine_backend"] == "sigaltstack" and m["coroutine_pool"] is False
+          assert m["interpreter_only"] is False and m["android_policy_changed"] is False
+          assert m["guest_execution"] is False and m["cross_thread_restore_rejected"] is True
+          e = Path("elf-review.txt").read_text()
+          assert "AArch64" in e and "/system/bin/linker64" in e
+          assert re.search(r"Type:\s+DYN\b", e)
+          assert not re.search(r"\b(?:RPATH|RUNPATH|TEXTREL)\b", e)
+          for line in e.splitlines():
+              if line.strip().startswith(("LOAD", "GNU_STACK")):
+                  assert not re.search(r"\bRWE\b|\bRW E\b", line), line
+          assert not re.search(r"^#define CONFIG_COROUTINE_POOL(?: 1)?$", Path("config-host.h").read_text(), re.M)
+          patch = Path("coroutine-owner.patch").read_text()
+          assert "pf_check_context(to);" in patch and "pf_context_saved(from);" in patch
+          assert "pf_context_saved(self);" in patch
+          assert "PLAYFORGE_CONTEXT_OWNERSHIP_REJECTED" in patch
+          assert not re.search(r"^[-+]\s*siglongjmp\s*\(", patch, re.M)
+          print("PLAYFORGE_COROUTINE_OWNER_STATIC_REVIEW_OK")
+          print("Static review only; not a safety certification or successful Android execution.")
+          PY
+          tar -xJOf corresponding-source.tar.xz qemu-11.1.4/util/coroutine-sigaltstack.c > reviewed-coroutine.c
+          grep -F 'pf_check_context(to);' reviewed-coroutine.c
+          grep -F 'siglongjmp(to->env, action);' reviewed-coroutine.c
+          mkdir -p ../reviewed
+          cp qemu-coroutine-owner-audit manifest.json coroutine-owner.patch reviewed-coroutine.c elf-review.txt ../reviewed/
+          (cd ../reviewed && sha256sum qemu-coroutine-owner-audit manifest.json coroutine-owner.patch reviewed-coroutine.c elf-review.txt > SHA256SUMS)
+      - name: Retain compact reviewed diagnostic package (not an APK)
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-11-1-4-android-coroutine-owner-audit-reviewed
+          path: reviewed/
+          if-no-files-found: error
+          retention-days: 14

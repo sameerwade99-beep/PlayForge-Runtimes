@@ -67,7 +67,7 @@ jobs:
                   pressed = FALSE;
                   if (matched) {
                       phase++;
-                      printf("PLAYFORGE_VM_POINTER_CLICK_OK %u\n",phase);
+                      printf("PLAYFORGE_VM_POINTER_CLICK_OK_%u\n",phase);
                       fflush(stdout);
                       InvalidateRect(w,NULL,FALSE);
                       UpdateWindow(w);
@@ -388,8 +388,8 @@ jobs:
           assert len(seen)==4
           clicks=[l for l in lines if l.startswith(b"PLAYFORGE_VM_POINTER_CLICK_OK")]
           requests=[l for l in lines if l.startswith(b"PLAYFORGE_VM_POINTER_REQUEST")]
-          assert clicks==[b"PLAYFORGE_VM_POINTER_CLICK_OK %d"%i for i in (1,2,3)]
-          assert requests==[b"PLAYFORGE_VM_POINTER_REQUEST %d %d %d"%v for v in ((1,60,60),(2,160,60),(3,60,100))]
+          assert clicks==[b"PLAYFORGE_VM_POINTER_CLICK_OK_%d"%i for i in (1,2,3)], ("Unexpected click markers", clicks)
+          assert requests==[b"PLAYFORGE_VM_POINTER_REQUEST %d %d %d"%v for v in ((1,60,60),(2,160,60),(3,60,100))], ("Unexpected pointer requests", requests)
           for i in range(1,4):
               assert lines.index(records[i]) < lines.index(requests[i-1]) < lines.index(clicks[i-1]) < lines.index(records[i+1])
           print("PLAYFORGE_HOST_POINTER_INPUT_OK")

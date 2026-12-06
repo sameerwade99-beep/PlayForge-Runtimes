@@ -21,7 +21,7 @@ jobs:
           printf '#!/bin/sh\nexit 101\n' | sudo tee "$root/usr/sbin/policy-rc.d" >/dev/null
           sudo chmod 755 "$root/usr/sbin/policy-rc.d"
           sudo chroot "$root" apt-get update
-          sudo chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends wine64 wine util-linux xvfb xauth x11-utils xfonts-base python3-minimal libx11-6
+          sudo chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends wine64 wine util-linux xvfb xauth x11-utils xfonts-base python3 libx11-6
           sudo chroot "$root" dpkg-query -W > "$RUNNER_TEMP/wine-fixture/packages.tsv"
           sudo chroot "$root" dpkg-query -W wine64 libwine wine
           sudo chroot "$root" useradd -m -u 1000 -s /bin/sh pfprobe

@@ -1,0 +1,77 @@
+name: Independently review isolated Android coroutine test
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/qemu-11-1-4-coroutine-unit-review.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Retrieve exact successful build archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/coroutine-review"
+          cd "$RUNNER_TEMP/coroutine-review"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15964868585/zip" > candidate.zip
+          echo '1e870aff7778b7ddc0e75a26474ff35409064f1407ca7590daa5035a6387a857  candidate.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import zipfile, pathlib, stat
+          expected = {"test-coroutine", "elf.txt", "symbols.txt", "SHA256SUMS", "test-coroutine.c", "coroutine-sigaltstack.c", "scope.txt"}
+          with zipfile.ZipFile("candidate.zip") as z:
+              assert set(z.namelist()) == expected and len(z.infolist()) == len(expected)
+              for f in z.infolist():
+                  assert 0 < f.file_size < 64*1024*1024
+                  assert not stat.S_ISLNK(f.external_attr >> 16)
+                  pathlib.Path(f.filename).write_bytes(z.read(f))
+          PY
+          python3 - <<'PY'
+          import re, hashlib
+          from pathlib import Path
+          s=Path("SHA256SUMS").read_text().strip()
+          assert re.fullmatch(r"[0-9a-f]{64}  test-coroutine",s)
+          assert hashlib.file_digest(Path("test-coroutine").open("rb"),"sha256").hexdigest()==s.split()[0]
+          PY
+          sha256sum -c SHA256SUMS
+          readelf -W -h -l -d test-coroutine > reviewed-elf.txt
+          grep -q AArch64 reviewed-elf.txt
+          grep -q '/system/bin/linker64' reviewed-elf.txt
+          ! grep -Eq 'RPATH|RUNPATH|TEXTREL|libc\.so\.6|ld-linux-aarch64\.so\.1' reviewed-elf.txt
+          python3 - <<'PY'
+          import struct
+          with open("test-coroutine","rb") as f:
+              hdr=f.read(64)
+              assert hdr[:6]==b"\x7fELF\x02\x01"
+              typ,machine=struct.unpack_from("<HH",hdr,16)
+              assert typ==3 and machine==183
+              phoff=struct.unpack_from("<Q",hdr,32)[0]
+              size,count=struct.unpack_from("<HH",hdr,54)
+              assert size==56 and 0<count<256
+              for i in range(count):
+                  f.seek(phoff+i*size)
+                  ptype,flags=struct.unpack("<II",f.read(8))
+                  if ptype==1: assert flags&3!=3
+                  if ptype==0x6474e551: assert not flags&1
+          PY
+          readelf -Ws test-coroutine > reviewed-symbols.txt
+          grep -q qemu_coroutine_switch reviewed-symbols.txt
+          grep -n 'g_test_add' test-coroutine.c | tee test-cases.txt
+          cat SHA256SUMS
+          echo PLAYFORGE_COROUTINE_UNIT_STATIC_REVIEW_OK
+          printf '%s\n' 'Static review only. No Android execution, guest boot, disk access test, or protection changes.' > review-scope.txt
+      - name: Retain review report only
+        uses: actions/upload-artifact@v4
+        with:
+          name: coroutine-unit-static-review
+          path: |
+            ${{ runner.temp }}/coroutine-review/reviewed-elf.txt
+            ${{ runner.temp }}/coroutine-review/test-cases.txt
+            ${{ runner.temp }}/coroutine-review/SHA256SUMS
+            ${{ runner.temp }}/coroutine-review/review-scope.txt
+          retention-days: 14

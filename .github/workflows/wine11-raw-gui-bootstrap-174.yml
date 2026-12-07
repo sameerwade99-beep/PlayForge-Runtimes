@@ -1,0 +1,361 @@
+name: Wine 11 GUI small bootstrap and serial frame transport 174
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wine11-raw-gui-bootstrap-174.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  gui-host:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - name: Retrieve exact device-tested Wine 11 source fixture
+        uses: actions/download-artifact@v4
+        with:
+          name: wine11-170-android-raw-fixture
+          run-id: 47829364769
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/wine-fixture
+      - name: Install host build tools
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev zlib1g-dev libfdt-dev libffi-dev nasm binutils curl xz-utils time strace e2fsprogs gcc-x86-64-linux-gnu gcc-mingw-w64-x86-64 cpio libc6-dev-amd64-cross linux-libc-dev-amd64-cross binutils-x86-64-linux-gnu
+          mkdir -p "$RUNNER_TEMP/report"
+          dpkg-query -W libc6-dev-amd64-cross linux-libc-dev-amd64-cross | tee "$RUNNER_TEMP/report/cross-libc-packages.tsv"
+          printf '#include <stdint.h>\n#include <stdio.h>\nint main(void){return 0;}\n' > "$RUNNER_TEMP/cross-preflight.c"
+          x86_64-linux-gnu-gcc -static -Wall -Wextra -Werror "$RUNNER_TEMP/cross-preflight.c" -o "$RUNNER_TEMP/cross-preflight"
+          x86_64-linux-gnu-readelf -h "$RUNNER_TEMP/cross-preflight" | grep -F 'Advanced Micro Devices X86-64'
+          echo PLAYFORGE_GUI_173_CROSS_LIBC_OK
+      - name: Build fixed Win64 window and independent guest framebuffer reader
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/pf-gui.c" <<'C'
+          #include <windows.h>
+          #include <stdio.h>
+          static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+              if (m == WM_PAINT) {
+                  PAINTSTRUCT ps;
+                  HDC dc = BeginPaint(w, &ps);
+                  RECT a = {0,0,100,100}, b = {100,0,200,100};
+                  HBRUSH red = CreateSolidBrush(RGB(255,0,0));
+                  HBRUSH green = CreateSolidBrush(RGB(0,255,0));
+                  FillRect(dc,&a,red); FillRect(dc,&b,green);
+                  DeleteObject(red); DeleteObject(green);
+                  EndPaint(w,&ps);
+                  return 0;
+              }
+              return DefWindowProcA(w,m,wp,lp);
+          }
+          int main(void) {
+              WNDCLASSA cls = {0};
+              cls.lpfnWndProc = wndproc;
+              cls.hInstance = GetModuleHandleA(NULL);
+              cls.lpszClassName = "PlayForgeFixedGui";
+              if (!RegisterClassA(&cls)) return 11;
+              HWND w = CreateWindowExA(0,cls.lpszClassName,"PLAYFORGE_FIXED_GUI",
+                  WS_POPUP | WS_VISIBLE,40,40,200,100,NULL,NULL,cls.hInstance,NULL);
+              if (!w) return 12;
+              ShowWindow(w,SW_SHOW); UpdateWindow(w); GdiFlush();
+              for (unsigned i=0;i<1200;i++) {
+                  MSG msg;
+                  while (PeekMessageA(&msg,NULL,0,0,PM_REMOVE)) {
+                      TranslateMessage(&msg); DispatchMessageA(&msg);
+                  }
+                  if (GetFileAttributesA("Z:\\home\\pfprobe\\gui-ack") != INVALID_FILE_ATTRIBUTES) {
+                      DestroyWindow(w);
+                      puts("PLAYFORGE_VM_WIN64_GUI_EXIT_OK");
+                      return 0;
+                  }
+                  Sleep(100);
+              }
+              DestroyWindow(w);
+              return 13;
+          }
+          C
+          x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/pf-gui.c" -o "$RUNNER_TEMP/pf-gui.exe" -lgdi32 -luser32
+          cat > "$RUNNER_TEMP/pf-xwd.c" <<'C'
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <unistd.h>
+          #include <string.h>
+          static uint32_t be(const unsigned char *p) {
+              return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];
+          }
+          static uint32_t pixel(const unsigned char *p, unsigned order) {
+              if (order==1) return be(p);
+              return ((uint32_t)p[3]<<24)|((uint32_t)p[2]<<16)|((uint32_t)p[1]<<8)|p[0];
+          }
+          int main(void) {
+              unsigned char h[100];
+              unsigned char *data=malloc(640u*480u*4u);
+              if (!data) return 1;
+              const unsigned xy[5][2]={{60,60},{110,100},{160,60},{210,100},{300,300}};
+              const uint32_t wanted[5]={0xff0000,0xff0000,0x00ff00,0x00ff00,0};
+              for (int tries=0;tries<300;tries++) {
+                  FILE *f=fopen("/tmp/pf-fb/Xvfb_screen0","rb");
+                  if (!f) { usleep(200000); continue; }
+                  if (fread(h,1,sizeof(h),f)!=sizeof(h)) { fclose(f); usleep(200000); continue; }
+                  uint32_t hdr=be(h), order=be(h+28), stride=be(h+48), ncolors=be(h+76);
+                  if (hdr<100 || hdr>4096 || be(h+4)!=7 || be(h+8)!=2 ||
+                      be(h+12)!=24 || be(h+16)!=640 || be(h+20)!=480 || be(h+24)!=0 ||
+                      order>1 || be(h+44)!=32 || stride!=2560 || ncolors>65536 ||
+                      be(h+56)!=0xff0000 || be(h+60)!=0x00ff00 || be(h+64)!=0x0000ff) {
+                      fclose(f); fprintf(stderr,"Unexpected XWD framebuffer layout\n"); return 2;
+                  }
+                  if (fseek(f,(long)hdr+(long)ncolors*12L,SEEK_SET) ||
+                      fread(data,1,640u*480u*4u,f)!=640u*480u*4u) {
+                      fclose(f); usleep(200000); continue;
+                  }
+                  fclose(f);
+                  int match=1;
+                  for (int i=0;i<5;i++) if ((pixel(data+xy[i][1]*stride+xy[i][0]*4,order)&0xffffff)!=wanted[i]) match=0;
+                  if (!match) { usleep(200000); continue; }
+                  FILE *out=fopen("/home/pfprobe/pf-gui-capture.ppm","wb");
+                  if (!out) return 3;
+                  if (fprintf(out,"P6\n640 480\n255\n")<0) return 4;
+                  for (unsigned i=0;i<640u*480u;i++) {
+                      uint32_t v=pixel(data+i*4,order);
+                      unsigned char rgb[3]={(unsigned char)(v>>16),(unsigned char)(v>>8),(unsigned char)v};
+                      if (fwrite(rgb,1,3,out)!=3) return 4;
+                  }
+                  if (fclose(out)) return 4;
+                  free(data);
+                  puts("PLAYFORGE_VM_X11_PIXEL_READBACK_OK");
+                  return 0;
+              }
+              free(data); fputs("Expected red/green frame not found\n",stderr); return 5;
+          }
+          C
+          x86_64-linux-gnu-gcc -static -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/pf-xwd.c" -o "$RUNNER_TEMP/pf-xwd"
+          file "$RUNNER_TEMP/pf-gui.exe" "$RUNNER_TEMP/pf-xwd"
+          x86_64-linux-gnu-readelf -h "$RUNNER_TEMP/pf-xwd" | grep -F 'Advanced Micro Devices X86-64'
+          cp "$RUNNER_TEMP/pf-gui.c" "$RUNNER_TEMP/pf-xwd.c" "$RUNNER_TEMP/report/"
+          echo PLAYFORGE_GUI_173_PROBES_COMPILED_OK
+      - name: Acquire pinned upstream QEMU source
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 https://download.qemu.org/qemu-11.1.4.tar.xz -o qemu-11.1.4.tar.xz
+          echo '2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458  qemu-11.1.4.tar.xz' | sha256sum -c -
+          test "$(stat -c %s qemu-11.1.4.tar.xz)" = 141844288
+          tar -xJf qemu-11.1.4.tar.xz
+          test "$(cat qemu-11.1.4/VERSION)" = 11.1.4
+          printf '%s\n' 'QEMU 11.1.4 fixed research baseline, not a production release' 'https://download.qemu.org/qemu-11.1.4.tar.xz' '2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458' 'https://dev.freshports.org/emulators/qemu/' > report/source.txt
+      - name: Configure native ARM64 TCG with matching coroutine settings
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/qemu-build"
+          cd "$RUNNER_TEMP/qemu-build"
+          "$RUNNER_TEMP/qemu-11.1.4/configure" \
+            --target-list=x86_64-softmmu --enable-tcg --disable-tcg-interpreter \
+            --disable-kvm --with-coroutine=sigaltstack --disable-coroutine-pool --disable-docs --disable-gtk --disable-sdl \
+            --disable-vnc --disable-slirp --disable-werror \
+            2>&1 | tee "$RUNNER_TEMP/report/configure.log"
+          if grep -Eq '^#define CONFIG_(TCG_INTERPRETER|KVM|COROUTINE_POOL)( 1)?$' config-host.h; then
+            echo 'Unexpected acceleration or coroutine configuration'
+            exit 1
+          fi
+          cp config-host.h "$RUNNER_TEMP/report/config-host.h"
+          echo PLAYFORGE_NATIVE_TCG_CONFIG_OK
+      - name: Build ARM64 native TCG host emulator
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-build"
+          ninja -j2 qemu-system-x86_64 > "$RUNNER_TEMP/report/build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/build.log"; exit 1; }
+          if grep -F 'tcg/tci.c' compile_commands.json >/dev/null; then exit 1; fi
+          grep -F 'tcg/tcg.c' compile_commands.json >/dev/null
+          grep -F 'coroutine-sigaltstack.c' compile_commands.json >/dev/null
+          readelf -W -h -l -d qemu-system-x86_64 > "$RUNNER_TEMP/report/host-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/host-elf.txt"
+          ./qemu-system-x86_64 --version | tee "$RUNNER_TEMP/report/version.txt"
+          grep -E '^QEMU emulator version 11\.1\.4([[:space:]]|$)' "$RUNNER_TEMP/report/version.txt"
+          sha256sum qemu-system-x86_64 | tee "$RUNNER_TEMP/report/host.sha256"
+          echo PLAYFORGE_NATIVE_TCG_ARM64_BUILD_OK
+      - name: Verify original 170 fixture and prepare private disposable GUI disk
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wine-fixture"
+          sha256sum -c BUNDLE_SHA256SUMS
+          printf '%s\n' \
+            '2e080b53d4af88a96215221e9a987735730ae9dbc558cb6df6432252bc36fa85  wine-root.ext4.gz' \
+            'eb261781890175321bd375be3a3e70d0fbc52cba763d473f0ec978232d610f26  root-bootstrap.cpio.gz' \
+            '83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd  bzImage' \
+            'ae6f6aa973aaccc143f57aa960fb035fd9de4daee4ad0cd713322f8c259e7650  firmware/bios-256k.bin' \
+            '1ecfb26c19da9dc00cdec0d0d738db69aeea4f1231c0c0ffc483ff69b3cda6ce  firmware/linuxboot.bin' \
+            '9c49e255340c78fc12e54ed043462bca02fb7fca29b7cfab62ff88a5344b6950  firmware/linuxboot_dma.bin' | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gui173"
+          disk="$RUNNER_TEMP/gui173/wine-root.ext4"
+          gzip -dc wine-root.ext4.gz | dd of="$disk" bs=4M conv=sparse status=none
+          test "$(stat -c %s "$disk")" = 8589934592
+          echo "467c81100a15d1ecbb103d47f9b2b9e945a76108f9b9a653d160ad039098ab6b  $disk" | sha256sum -c -
+          # Match device 172: leave the verified raw bytes intact before boot.
+          cp init "$RUNNER_TEMP/gui173/init-original"
+      - name: Build small fixed GUI bootstrap overlay without changing the original disk
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/gui173"
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path("init-original").read_text()
+          old="setpriv --reuid=1000 --regid=1000 --clear-groups Xvfb :99 -screen 0 640x480x24 -nolisten tcp"
+          assert s.count(old)==1
+          s=s.replace(old,"mkdir -m 700 /tmp/pf-fb\nchown 1000:1000 /tmp/pf-fb\n"+old+" -fbdir /tmp/pf-fb")
+          anchor="  run_wine /github/home/wine-wow64/bin/wineserver -w"
+          # Existing shell uses top-level final wineserver line; preserve prior CMD and PE tests.
+          final="run_wine /github/home/wine-wow64/bin/wineserver -w\necho PLAYFORGE_VM_WINE_FIXED_TESTS_OK"
+          assert s.count(final)==1
+          extra="""echo PLAYFORGE_VM_XVFB_OK
+          test ! -e /home/pfprobe/gui-ack
+          test ! -e /home/pfprobe/pf-gui-capture.ppm
+          run_wine /github/home/wine-wow64/bin/wine /pf-gui.exe &
+          gui=$!
+          timeout -k 5 90 setpriv --reuid=1000 --regid=1000 --clear-groups /pf-xwd
+          setpriv --reuid=1000 --regid=1000 --clear-groups /bin/sh -c ': > /home/pfprobe/gui-ack'
+          wait "$gui"
+          echo PLAYFORGE_VM_GUI_FIXED_TESTS_OK
+          test "$(stat -c %s /home/pfprobe/pf-gui-capture.ppm)" = 921615
+          gzip -n -c /home/pfprobe/pf-gui-capture.ppm > /tmp/pf-gui-frame.gz
+          test "$(stat -c %s /tmp/pf-gui-frame.gz)" -le 65536
+          echo PF_GUI_FRAME_BEGIN
+          base64 -w 76 /tmp/pf-gui-frame.gz
+          echo PF_GUI_FRAME_END
+          """
+          s=s.replace(final,extra+final)
+          Path("init-gui").write_text(s)
+          PY
+          sh -n init-gui
+          fixture="$RUNNER_TEMP/wine-fixture"
+          overlay="$RUNNER_TEMP/gui174-overlay"
+          mkdir -p "$overlay/pf-overlay"
+          install -m 644 init-original "$overlay/pf-overlay/init-original"
+          install -m 755 init-gui "$overlay/pf-overlay/init-gui"
+          install -m 644 "$RUNNER_TEMP/pf-gui.exe" "$overlay/pf-overlay/pf-gui.exe"
+          install -m 755 "$RUNNER_TEMP/pf-xwd" "$overlay/pf-overlay/pf-xwd"
+          python3 - "$fixture/root-bootstrap-init" "$overlay/init" <<'PY'
+          import pathlib,sys
+          s=pathlib.Path(sys.argv[1]).read_text()
+          anchor="echo PLAYFORGE_VM_ROOT_DISK_MOUNT_OK\nexec /bin/busybox switch_root /newroot /init"
+          assert s.count(anchor)==1
+          replacement="""# Only the verified disposable raw guest is attached.
+          /bin/busybox cmp /pf-overlay/init-original /newroot/init
+          test ! -e /newroot/pf-gui.exe
+          test ! -e /newroot/pf-xwd
+          /bin/busybox cp /pf-overlay/init-gui /newroot/init
+          /bin/busybox chmod 0755 /newroot/init
+          /bin/busybox cp /pf-overlay/pf-gui.exe /newroot/pf-gui.exe
+          /bin/busybox chmod 0644 /newroot/pf-gui.exe
+          /bin/busybox cp /pf-overlay/pf-xwd /newroot/pf-xwd
+          /bin/busybox chmod 0755 /newroot/pf-xwd
+          /bin/busybox cmp /pf-overlay/init-gui /newroot/init
+          /bin/busybox cmp /pf-overlay/pf-gui.exe /newroot/pf-gui.exe
+          /bin/busybox cmp /pf-overlay/pf-xwd /newroot/pf-xwd
+          echo PF_GUI_OVERLAY_INSTALLED
+          echo PLAYFORGE_VM_ROOT_DISK_MOUNT_OK
+          exec /bin/busybox switch_root /newroot /init"""
+          pathlib.Path(sys.argv[2]).write_text(s.replace(anchor,replacement))
+          PY
+          chmod 755 "$overlay/init"
+          sh -n "$overlay/init"
+          # Linux initramfs accepts concatenated gzip-compressed newc archives.
+          (cd "$overlay"; find . -print0 | sort -z | cpio --null -o -H newc --owner=0:0 --quiet) | gzip -1 -n > "$PWD/gui174-overlay.cpio.gz"
+          cat "$fixture/root-bootstrap.cpio.gz" "$PWD/gui174-overlay.cpio.gz" > "$PWD/gui174-bootstrap.cpio.gz"
+          test "$(stat -c %s "$PWD/gui174-bootstrap.cpio.gz")" -lt 4194304
+          gzip -t "$PWD/gui174-bootstrap.cpio.gz"
+          echo "467c81100a15d1ecbb103d47f9b2b9e945a76108f9b9a653d160ad039098ab6b  $PWD/wine-root.ext4" | sha256sum -c -
+          cp init-original init-gui "$overlay/init" "$RUNNER_TEMP/report/"
+          cp "$PWD/gui174-bootstrap.cpio.gz" "$RUNNER_TEMP/report/"
+          (cd "$RUNNER_TEMP/report"; sha256sum gui174-bootstrap.cpio.gz > GUI174_BOOTSTRAP_SHA256)
+      - name: Execute fixed Wine 11 GUI at 3 GiB on pinned ARM64 QEMU
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/wine-fixture"
+          work="$RUNNER_TEMP/gui173"
+          disk="$work/wine-root.ext4"
+          timeout -k 10 300 "$RUNNER_TEMP/qemu-build/qemu-system-x86_64" \
+            -no-user-config -L "$fixture/firmware" -bios "$fixture/firmware/bios-256k.bin" \
+            -machine pc,accel=tcg -cpu max -smp 1 -m 3072 \
+            -nodefaults -display none -monitor none -serial stdio -nic none -no-reboot \
+            -global apic.vapic=off -kernel "$fixture/bzImage" -initrd "$work/gui174-bootstrap.cpio.gz" \
+            -drive "file=$disk,format=raw,if=ide" -append "console=ttyS0 rdinit=/init panic=1" \
+            2>&1 | tee "$RUNNER_TEMP/report/gui173-guest.log"
+          python3 - "$RUNNER_TEMP/report/gui173-guest.log" <<'PY'
+          import pathlib,re,sys
+          s=pathlib.Path(sys.argv[1]).read_text(errors="replace").replace("\r","")
+          s=re.sub(r'\x1b\[\?25[lh]','',s)
+          expected=["PLAYFORGE_VM_"+x for x in "ROOT_DISK_MOUNT_OK LINUX_USERSPACE_OK WINE_STORAGE_OK WINE_VERSION_OK PREPARED_PREFIX_PRESENT WINE_PREFIX_OK WINDOWS_CMD_OK PE64_ARITHMETIC_OK PE32_ARITHMETIC_OK XVFB_OK X11_PIXEL_READBACK_OK WIN64_GUI_EXIT_OK GUI_FIXED_TESTS_OK WINE_FIXED_TESTS_OK".split()]
+          found=[]
+          for line in s.splitlines():
+              if line.startswith("PLAYFORGE_VM_"):
+                  m=re.fullmatch(r"(PLAYFORGE_VM_[A-Z0-9_]+)(?:\[\s*\d+\.\d+\]\s+[^\r\n]*)?",line)
+                  assert m,line
+                  found.append(m.group(1))
+          assert found==expected,found
+          assert s.splitlines().count("PF_GUI_OVERLAY_INSTALLED")==1
+          assert "reboot: Power down" in s
+          assert not re.search(r"Kernel panic|Oops:|BUG: unable to handle page fault|PLAYFORGE_VM_WINE_FAILED|boot event wait timed out|No space left on device",s,re.I)
+          PY
+          # QEMU has exited. Recover any pending journal only on the test copy.
+          if e2fsck -p "$disk"; then :; else rc=$?; test "$rc" -eq 1; fi
+          e2fsck -fn "$disk"
+          debugfs -R "dump /home/pfprobe/pf-gui-capture.ppm $RUNNER_TEMP/report/gui173-frame.ppm" "$disk"
+          python3 - "$RUNNER_TEMP/report" <<'PY'
+          import pathlib,struct,zlib,sys
+          p=pathlib.Path(sys.argv[1])
+          header=b"P6\n640 480\n255\n"
+          raw=(p/"gui173-frame.ppm").read_bytes()
+          assert raw.startswith(header)
+          # Verify transported bytes against the independent on-disk capture.
+          import base64,gzip,re
+          log=(p/"gui173-guest.log").read_text(errors="replace").replace("\r","")
+          lines=log.splitlines()
+          assert lines.count("PF_GUI_FRAME_BEGIN")==1 and lines.count("PF_GUI_FRAME_END")==1
+          i,j=lines.index("PF_GUI_FRAME_BEGIN"),lines.index("PF_GUI_FRAME_END")
+          assert i<j and j-i<1200
+          payload=lines[i+1:j]
+          assert payload and all(re.fullmatch(r"[A-Za-z0-9+/=]{1,76}",line) for line in payload)
+          compressed=base64.b64decode("".join(payload),validate=True)
+          assert 0<len(compressed)<=65536
+          import io
+          with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as stream:
+              transported=stream.read(921616)
+              assert len(transported)==921615 and not stream.read(1)
+          assert transported==raw
+          print("PLAYFORGE_GUI_174_SERIAL_FRAME_MATCH")
+          rgb=raw[len(header):]
+          assert len(rgb)==640*480*3
+          for x,y,value in [(60,60,b"\xff\x00\x00"),(110,100,b"\xff\x00\x00"),(160,60,b"\x00\xff\x00"),(210,100,b"\x00\xff\x00"),(300,300,b"\0\0\0")]:
+              i=(y*640+x)*3
+              assert rgb[i:i+3]==value,(x,y)
+          def chunk(t,d):
+              return struct.pack(">I",len(d))+t+d+struct.pack(">I",zlib.crc32(t+d)&0xffffffff)
+          scan=b"".join(b"\0"+rgb[i:i+1920] for i in range(0,len(rgb),1920))
+          png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",640,480,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(scan))+chunk(b"IEND",b"")
+          (p/"gui173-frame.png").write_bytes(png)
+          print("PLAYFORGE_WINE11_GUI_174_BOOTSTRAP_HOST_OK")
+          PY
+          (cd "$fixture"; sha256sum -c BUNDLE_SHA256SUMS)
+          e2fsck -fn "$disk"
+          echo PLAYFORGE_WINE11_GUI_173_ORIGINAL_UNCHANGED
+          rm -- "$disk"
+      - name: Publish hashes and sizes of validated diagnostic bootstrap
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/report"
+          sha256sum -c GUI174_BOOTSTRAP_SHA256
+          stat -c 'GUI174_BOOTSTRAP_BYTES=%s' gui174-bootstrap.cpio.gz
+          cat GUI174_BOOTSTRAP_SHA256
+          echo PLAYFORGE_GUI_174_BOOTSTRAP_READY
+      - name: Retain GUI evidence and source only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wine11-gui-174-bootstrap-host-report
+          path: ${{ runner.temp }}/report/
+          retention-days: 14
+          if-no-files-found: error

@@ -1,0 +1,127 @@
+name: Box64 ARM64 fixed dynarec research (host only)
+on:
+  push:
+    paths:
+      - '.github/workflows/box64-arm64-fixed-dynarec-research.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: box64-fixed-dynarec-research
+  cancel-in-progress: false
+jobs:
+  host-dynarec:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Prepare ARM64 Linux host and fixed tools
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends git ca-certificates build-essential cmake ninja-build python3 binutils-x86-64-linux-gnu
+          mkdir -p "$RUNNER_TEMP/pf-box64-report" "$RUNNER_TEMP/pf-box64-home"
+      - name: Fetch exact previously used upstream Box64 revision
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/box64-source"
+          git -C "$RUNNER_TEMP/box64-source" remote add origin https://github.com/ptitSeb/box64.git
+          git -C "$RUNNER_TEMP/box64-source" fetch --depth=1 origin PIN_PLACEHOLDER
+          git -C "$RUNNER_TEMP/box64-source" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/box64-source" rev-parse HEAD)" = PIN_PLACEHOLDER
+          git -C "$RUNNER_TEMP/box64-source" rev-parse HEAD > "$RUNNER_TEMP/pf-box64-report/source-revision.txt"
+      - name: Build Linux ARM64 Box64 with dynarec enabled, no installation
+        run: |
+          set -euo pipefail
+          cmake -S "$RUNNER_TEMP/box64-source" -B "$RUNNER_TEMP/box64-build" -G Ninja -DARM64=ON -DARM_DYNAREC=ON -DBOX32=OFF -DBOX32_BINFMT=OFF -DHAVE_TRACE=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          grep -Fx 'ARM_DYNAREC:BOOL=ON' "$RUNNER_TEMP/box64-build/CMakeCache.txt"
+          cmake --build "$RUNNER_TEMP/box64-build" --parallel 4
+          test -x "$RUNNER_TEMP/box64-build/box64"
+          file "$RUNNER_TEMP/box64-build/box64" | tee "$RUNNER_TEMP/pf-box64-report/engine-file.txt"
+          sha256sum "$RUNNER_TEMP/box64-build/box64" > "$RUNNER_TEMP/pf-box64-report/engine-sha256.txt"
+      - name: Assemble deterministic fixed x86_64 arithmetic fixture
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/pf-box64-report"
+          cat > "$dir/fixed-arithmetic.S" <<'ASM'
+          .section .text
+          .global _start
+          _start:
+              xor %rax,%rax
+              mov $1000000,%rcx
+          loop_sum:
+              add %rcx,%rax
+              dec %rcx
+              jne loop_sum
+              movabs $500000500000,%rdx
+              cmp %rdx,%rax
+              jne failure
+              mov $1,%eax
+              mov $1,%edi
+              lea message(%rip),%rsi
+              mov $message_len,%edx
+              syscall
+              cmp $message_len,%rax
+              jne failure
+              xor %edi,%edi
+              jmp done
+          failure:
+              mov $1,%edi
+          done:
+              mov $60,%eax
+              syscall
+          .section .rodata
+          message: .ascii "PLAYFORGE_BOX64_FIXED_ARITHMETIC_OK\n"
+          .set message_len, .-message
+          .section .note.GNU-stack,"",@progbits
+          ASM
+          x86_64-linux-gnu-as --64 "$dir/fixed-arithmetic.S" -o "$RUNNER_TEMP/pf-fixed.o"
+          x86_64-linux-gnu-ld -m elf_x86_64 -static -nostdlib -z noexecstack "$RUNNER_TEMP/pf-fixed.o" -o "$RUNNER_TEMP/pf-fixed.elf"
+          readelf -h -l "$RUNNER_TEMP/pf-fixed.elf" | tee "$dir/fixture-elf.txt"
+          ! readelf -l "$RUNNER_TEMP/pf-fixed.elf" | grep -q INTERP
+          sha256sum "$RUNNER_TEMP/pf-fixed.elf" > "$dir/fixture-sha256.txt"
+      - name: Compare fixed arithmetic with dynarec disabled and enabled
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, statistics, subprocess, time
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          engine = root / "box64-build/box64"
+          fixture = root / "pf-fixed.elf"
+          out = root / "pf-box64-report"
+          original = hashlib.sha256(fixture.read_bytes()).hexdigest()
+          reports = {}
+          for mode in (0, 1):
+              runs = []
+              for index in range(3):
+                  env = {"PATH": "/usr/bin:/bin", "HOME": str(root / "pf-box64-home"),
+                         "LC_ALL": "C", "BOX64_LOG": "1", "BOX64_DYNAREC": str(mode)}
+                  start = time.monotonic_ns()
+                  p = subprocess.run([str(engine), str(fixture)], env=env,
+                                     cwd=root, capture_output=True, timeout=20)
+                  ms = (time.monotonic_ns() - start) / 1e6
+                  raw = p.stdout + b"\n--- stderr ---\n" + p.stderr
+                  (out / f"mode-{mode}-run-{index}.txt").write_bytes(raw)
+                  assert p.returncode == 0, (mode, index, p.returncode)
+                  assert b"PLAYFORGE_BOX64_FIXED_ARITHMETIC_OK" in p.stdout.splitlines(), (mode, index)
+                  assert hashlib.sha256(fixture.read_bytes()).hexdigest() == original
+                  runs.append(ms)
+              reports[str(mode)] = {"requested_BOX64_DYNAREC": mode, "runs_ms": runs,
+                                    "median_ms": statistics.median(runs)}
+          summary = {"scope": "Linux ARM64 host, fixed static x86_64 ELF only; process startup included",
+                     "fixture_sha256": original, "results": reports,
+                     "median_ratio_disabled_over_enabled": reports["0"]["median_ms"]/reports["1"]["median_ms"],
+                     "limitations": "No Android, Wine, GPU, external game, or independent proof of dynarec activation from timing alone."}
+          (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+          print(json.dumps(summary, indent=2))
+          print("PLAYFORGE_HOST_BOX64_FIXED_COMPARISON_OK")
+          PY
+      - name: Retain research reports and fixture source only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: box64-arm64-fixed-dynarec-host-report
+          path: |
+            ${{ runner.temp }}/pf-box64-report/
+          if-no-files-found: warn
+          retention-days: 14

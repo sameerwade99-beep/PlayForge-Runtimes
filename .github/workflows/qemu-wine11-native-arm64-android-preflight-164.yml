@@ -53,54 +53,26 @@ jobs:
             --disable-kvm --with-coroutine=sigaltstack --disable-coroutine-pool --disable-docs --disable-gtk --disable-sdl \
             --disable-vnc --disable-slirp --disable-werror \
             2>&1 | tee "$RUNNER_TEMP/report/configure.log"
-          ! grep -Eq '^#define CONFIG_TCG_INTERPRETER( 1)?
-          grep -E 'CONFIG_TCG_INTERPRETER|CONFIG_KVM' config-host.h | tee "$RUNNER_TEMP/report/accelerator.txt"
-          ! grep -Eq '^#define CONFIG_KVM( 1)?$' config-host.h
+          if grep -Eq '^#define CONFIG_(TCG_INTERPRETER|KVM|COROUTINE_POOL)( 1)?$' config-host.h; then
+            echo 'Unexpected acceleration or coroutine configuration'
+            exit 1
+          fi
+          cp config-host.h "$RUNNER_TEMP/report/config-host.h"
           echo PLAYFORGE_NATIVE_TCG_CONFIG_OK
       - name: Build ARM64 native TCG host emulator
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/qemu-build"
           ninja -j2 qemu-system-x86_64 > "$RUNNER_TEMP/report/build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/build.log"; exit 1; }
-          ! grep -F 'tcg/tci.c' compile_commands.json >/dev/null
+          if grep -F 'tcg/tci.c' compile_commands.json >/dev/null; then exit 1; fi
           grep -F 'tcg/tcg.c' compile_commands.json >/dev/null
           grep -F 'coroutine-sigaltstack.c' compile_commands.json >/dev/null
           readelf -W -h -l -d qemu-system-x86_64 > "$RUNNER_TEMP/report/host-elf.txt"
           grep -q AArch64 "$RUNNER_TEMP/report/host-elf.txt"
           ./qemu-system-x86_64 --version | tee "$RUNNER_TEMP/report/version.txt"
+          grep -E '^QEMU emulator version 11\.1\.4([[:space:]]|$)' "$RUNNER_TEMP/report/version.txt"
           sha256sum qemu-system-x86_64 | tee "$RUNNER_TEMP/report/host.sha256"
           echo PLAYFORGE_NATIVE_TCG_ARM64_BUILD_OK
- config-host.h
-          ! grep -Eq '^#define CONFIG_COROUTINE_POOL( 1)?
-          grep -E 'CONFIG_TCG_INTERPRETER|CONFIG_KVM' config-host.h | tee "$RUNNER_TEMP/report/accelerator.txt"
-          ! grep -Eq '^#define CONFIG_KVM( 1)?$' config-host.h
-          echo PLAYFORGE_TCI_CONFIG_OK
-      - name: Build ARM64 host interpreter
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/qemu-build"
-          ninja -j2 qemu-system-x86_64 > "$RUNNER_TEMP/report/build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/build.log"; exit 1; }
-          grep -F 'tcg/tci.c' compile_commands.json >/dev/null
-          readelf -W -h -l -d qemu-system-x86_64 > "$RUNNER_TEMP/report/host-elf.txt"
-          grep -q AArch64 "$RUNNER_TEMP/report/host-elf.txt"
-          ./qemu-system-x86_64 --version | tee "$RUNNER_TEMP/report/version.txt"
-          sha256sum qemu-system-x86_64 | tee "$RUNNER_TEMP/report/host.sha256"
-          echo PLAYFORGE_TCI_ARM64_BUILD_OK
- config-host.h
-          grep -E 'CONFIG_TCG_INTERPRETER|CONFIG_KVM' config-host.h | tee "$RUNNER_TEMP/report/accelerator.txt"
-          ! grep -Eq '^#define CONFIG_KVM( 1)?$' config-host.h
-          echo PLAYFORGE_TCI_CONFIG_OK
-      - name: Build ARM64 host interpreter
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/qemu-build"
-          ninja -j2 qemu-system-x86_64 > "$RUNNER_TEMP/report/build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/build.log"; exit 1; }
-          grep -F 'tcg/tci.c' compile_commands.json >/dev/null
-          readelf -W -h -l -d qemu-system-x86_64 > "$RUNNER_TEMP/report/host-elf.txt"
-          grep -q AArch64 "$RUNNER_TEMP/report/host-elf.txt"
-          ./qemu-system-x86_64 --version | tee "$RUNNER_TEMP/report/version.txt"
-          sha256sum qemu-system-x86_64 | tee "$RUNNER_TEMP/report/host.sha256"
-          echo PLAYFORGE_TCI_ARM64_BUILD_OK
       - name: Retrieve the exact reviewed guest and minimal firmware
         uses: actions/download-artifact@v4
         with:

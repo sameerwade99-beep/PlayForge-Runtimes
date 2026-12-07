@@ -1,0 +1,217 @@
+name: Wine 11 real disposable raw guest preparation 170
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wine11-raw-guest-170.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-tcg:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 65
+    steps:
+      - name: Retrieve exact successful 163 prepared disk before expiry
+        uses: actions/download-artifact@v4
+        with:
+          name: wine11-disk-163-fixture
+          run-id: 47805633123
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/wine-fixture
+      - name: Retrieve independent successful 163 execution report
+        uses: actions/download-artifact@v4
+        with:
+          name: wine11-disk-163-arm64-report
+          run-id: 47805633123
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/163-report
+      - name: Install host build tools
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev zlib1g-dev libfdt-dev libffi-dev nasm binutils curl xz-utils time strace
+          mkdir -p "$RUNNER_TEMP/report"
+      - name: Acquire pinned upstream QEMU source
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 https://download.qemu.org/qemu-11.1.4.tar.xz -o qemu-11.1.4.tar.xz
+          echo '2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458  qemu-11.1.4.tar.xz' | sha256sum -c -
+          test "$(stat -c %s qemu-11.1.4.tar.xz)" = 141844288
+          tar -xJf qemu-11.1.4.tar.xz
+          test "$(cat qemu-11.1.4/VERSION)" = 11.1.4
+          printf '%s\n' 'QEMU 11.1.4 fixed research baseline, not a production release' 'https://download.qemu.org/qemu-11.1.4.tar.xz' '2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458' 'https://dev.freshports.org/emulators/qemu/' > report/source.txt
+      - name: Configure native ARM64 TCG with matching coroutine settings
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/qemu-build"
+          cd "$RUNNER_TEMP/qemu-build"
+          "$RUNNER_TEMP/qemu-11.1.4/configure" \
+            --target-list=x86_64-softmmu --enable-tcg --disable-tcg-interpreter \
+            --disable-kvm --with-coroutine=sigaltstack --disable-coroutine-pool --disable-docs --disable-gtk --disable-sdl \
+            --disable-vnc --disable-slirp --disable-werror \
+            2>&1 | tee "$RUNNER_TEMP/report/configure.log"
+          if grep -Eq '^#define CONFIG_(TCG_INTERPRETER|KVM|COROUTINE_POOL)( 1)?$' config-host.h; then
+            echo 'Unexpected acceleration or coroutine configuration'
+            exit 1
+          fi
+          cp config-host.h "$RUNNER_TEMP/report/config-host.h"
+          echo PLAYFORGE_NATIVE_TCG_CONFIG_OK
+      - name: Build ARM64 native TCG host emulator
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-build"
+          ninja -j2 qemu-system-x86_64 > "$RUNNER_TEMP/report/build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/build.log"; exit 1; }
+          if grep -F 'tcg/tci.c' compile_commands.json >/dev/null; then exit 1; fi
+          grep -F 'tcg/tcg.c' compile_commands.json >/dev/null
+          grep -F 'coroutine-sigaltstack.c' compile_commands.json >/dev/null
+          readelf -W -h -l -d qemu-system-x86_64 > "$RUNNER_TEMP/report/host-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/host-elf.txt"
+          ./qemu-system-x86_64 --version | tee "$RUNNER_TEMP/report/version.txt"
+          grep -E '^QEMU emulator version 11\.1\.4([[:space:]]|$)' "$RUNNER_TEMP/report/version.txt"
+          sha256sum qemu-system-x86_64 | tee "$RUNNER_TEMP/report/host.sha256"
+          echo PLAYFORGE_NATIVE_TCG_ARM64_BUILD_OK
+      - name: Retrieve the exact reviewed guest and minimal firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: android-linux-guest-review
+          run-id: 47555134013
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/review
+      - name: Verify independent fixed hashes
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/report"
+          cd "$RUNNER_TEMP/review"
+          printf '%s\n' \
+            '83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd  guest/bzImage' \
+            'bc6ff688c2c39364b3cdf2b19fc9f29559ae20cb0fcf2dd4126fa76664dbc537  guest/initramfs.cpio.gz' \
+            'ae6f6aa973aaccc143f57aa960fb035fd9de4daee4ad0cd713322f8c259e7650  firmware/bios-256k.bin' \
+            '1ecfb26c19da9dc00cdec0d0d738db69aeea4f1231c0c0ffc483ff69b3cda6ce  firmware/linuxboot.bin' \
+            '9c49e255340c78fc12e54ed043462bca02fb7fca29b7cfab62ff88a5344b6950  firmware/linuxboot_dma.bin' > "$RUNNER_TEMP/report/guest-pins.txt"
+          sha256sum -c "$RUNNER_TEMP/report/guest-pins.txt"
+          test "$(find firmware -maxdepth 1 -type f | wc -l)" = 3
+          cp guest/package.txt "$RUNNER_TEMP/report/guest-package.txt"
+          cp REVIEW.txt "$RUNNER_TEMP/report/review-limitations.txt"
+          echo PLAYFORGE_MINIMAL_FIRMWARE_PIN_OK
+      - name: Verify real Wine 11 EXT4 guest with disposable direct raw disk
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/wine-fixture"
+          root="$RUNNER_TEMP/review"
+          cd "$fixture"
+          sha256sum -c SHA256SUMS
+          cmp SHA256SUMS "$RUNNER_TEMP/163-report/SHA256SUMS"
+          cmp ROOT_SHA256SUMS "$RUNNER_TEMP/163-report/ROOT_SHA256SUMS"
+          echo 'eb261781890175321bd375be3a3e70d0fbc52cba763d473f0ec978232d610f26  root-bootstrap.cpio.gz' | sha256sum -c -
+          gzip -dc wine-root.ext4.gz | dd of=wine-root.ext4 bs=4M conv=sparse status=none
+          test "$(stat -c %s wine-root.ext4)" = 8589934592
+          sha256sum -c ROOT_SHA256SUMS
+          chmod 0600 wine-root.ext4
+          test -f wine-root.ext4 && test ! -L wine-root.ext4
+          echo PLAYFORGE_WINE11_RAW_INITIAL_HASH_OK
+          cp SHA256SUMS ROOT_SHA256SUMS packages.tsv init pf-win.c poweroff.c wine11-input.sha256 WINE_SOURCE_COMMIT rootfs-bytes.txt native-prepare.log root-bootstrap-init kernel-config "$RUNNER_TEMP/report/"
+          free -m | tee "$RUNNER_TEMP/report/host-memory.txt"
+          mkdir -p "$RUNNER_TEMP/raw-170-private"
+          export TMPDIR="$RUNNER_TEMP/raw-170-private"
+          log="$RUNNER_TEMP/report/wine-guest.log"
+          mode=prepared
+          set +e
+          /usr/bin/time -v -o "$RUNNER_TEMP/report/wine-resources.txt" timeout -k 10 2700 "$RUNNER_TEMP/qemu-build/qemu-system-x86_64" \
+            -no-user-config -L "$root/firmware" -bios "$root/firmware/bios-256k.bin" \
+            -machine pc,accel=tcg -cpu max -smp 1 -m 6144 \
+            -nodefaults -display none -monitor none -serial stdio -nic none -no-reboot \
+            -global apic.vapic=off \
+            -kernel "$root/guest/bzImage" -initrd "$fixture/root-bootstrap.cpio.gz" \
+            -drive "file=$fixture/wine-root.ext4,format=raw,if=ide" \
+            -append "console=ttyS0 rdinit=/init panic=1" 2>&1 | tee "$log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "QEMU exit: $rc"
+          # The raw file is the disposable decompressed copy, so changes are expected.
+          # Reverify the entire retained compressed input against independently reviewed pins.
+          sha256sum -c SHA256SUMS
+          cmp SHA256SUMS "$RUNNER_TEMP/163-report/SHA256SUMS"
+          cmp ROOT_SHA256SUMS "$RUNNER_TEMP/163-report/ROOT_SHA256SUMS"
+          test "$(stat -c %s wine-root.ext4)" = 8589934592
+          sha256sum wine-root.ext4 > "$RUNNER_TEMP/report/RAW_AFTER_SHA256"
+          test "$rc" = 0
+          echo PLAYFORGE_WINE11_RAW_SOURCE_UNCHANGED
+          python3 - "$log" "$mode" <<'PY'
+          import pathlib,re,sys
+          raw=pathlib.Path(sys.argv[1]).read_bytes()
+          clean=re.sub(rb'\x1b\[\?25[lh]',b'',raw).replace(b'\r',b'')
+          pathlib.Path(sys.argv[1]+".normalized").write_bytes(clean)
+          lines=clean.splitlines()
+          mode=sys.argv[2]
+          special="WINEBOOT_RETURNED" if mode=="prepare" else "PREPARED_PREFIX_PRESENT"
+          markers=("ROOT_DISK_MOUNT_OK LINUX_USERSPACE_OK WINE_STORAGE_OK WINE_VERSION_OK "+special+" WINE_PREFIX_OK WINDOWS_CMD_OK PE64_ARITHMETIC_OK PE32_ARITHMETIC_OK WINE_FIXED_TESTS_OK").split()
+          positions=[]
+          for m in markers:
+              marker=("PLAYFORGE_VM_"+m).encode()
+              assert lines.count(marker)==1,m
+              positions.append(lines.index(marker))
+              print(marker.decode())
+          assert positions==sorted(positions)
+          assert b"reboot: Power down" in clean
+          assert not re.search(rb'Kernel panic|Oops:|BUG: unable to handle page fault|PLAYFORGE_VM_WINE_FAILED|boot event wait timed out|No space left on device|error[= ]112([^0-9]|$)',clean,re.I)
+          PY
+          echo PLAYFORGE_WINE11_NATIVE_TCG_ARM64_RAW_DISK_OK
+          echo 'Real Wine 11 prepared prefix on disposable raw disk, ARM64 Linux host only. Android Wine 11 execution, cold WineBoot, GPU and games remain unverified.'
+      - name: Prepare pinned offline Wine 11 guest bundle for the next Android diagnostic
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/wine-fixture"
+          root="$RUNNER_TEMP/review"
+          out="$RUNNER_TEMP/wine11-170-bundle"
+          mkdir -p "$out"
+          (cd "$fixture"; sha256sum -c SHA256SUMS)
+          cmp "$fixture/SHA256SUMS" "$RUNNER_TEMP/163-report/SHA256SUMS"
+          cmp "$fixture/ROOT_SHA256SUMS" "$RUNNER_TEMP/163-report/ROOT_SHA256SUMS"
+          for name in wine-root.ext4.gz root-bootstrap.cpio.gz ROOT_SHA256SUMS SHA256SUMS packages.tsv init pf-win.c poweroff.c wine11-input.sha256 WINE_SOURCE_COMMIT rootfs-bytes.txt native-prepare.log root-bootstrap-init kernel-config; do
+            cp "$fixture/$name" "$out/"
+          done
+          cp "$root/guest/bzImage" "$out/bzImage"
+          mkdir -p "$out/firmware"
+          for name in bios-256k.bin linuxboot.bin linuxboot_dma.bin; do
+            cp "$root/firmware/$name" "$out/firmware/$name"
+          done
+          cp "$RUNNER_TEMP/report/guest-pins.txt" "$out/"
+          cp "$RUNNER_TEMP/report/wine-guest.log.normalized" "$RUNNER_TEMP/report/RAW_AFTER_SHA256" "$out/"
+          python3 - "$out" <<'PY'
+          import hashlib,json,pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          names=["wine-root.ext4.gz","root-bootstrap.cpio.gz","bzImage","firmware/bios-256k.bin","firmware/linuxboot.bin","firmware/linuxboot_dma.bin"]
+          entries={}
+          for name in names:
+              with (p/name).open("rb") as f:
+                  digest=hashlib.file_digest(f,"sha256").hexdigest()
+              entries[name]={"bytes":(p/name).stat().st_size,"sha256":digest}
+          raw=(p/"ROOT_SHA256SUMS").read_text().split()
+          assert len(raw)==2 and raw[1]=="wine-root.ext4" and len(raw[0])==64
+          manifest={"schema":1,"source_run":47805633123,"source_artifact":16052434624,"raw_bytes":8589934592,"raw_sha256":raw[0],"guest_ram_mib":6144,"guest_vcpus":1,"network":False,"snapshot":False,"prepared_prefix":True,"host_raw_test_passed":True,"android_wine_execution_verified":False,"entries":entries}
+          (p/"android-wine11-170-manifest.json").write_text(json.dumps(manifest,indent=2,sort_keys=True)+"\n")
+          print(json.dumps(manifest,indent=2))
+          PY
+          printf '%s\n' 'Internal diagnostic fixture only. Original compressed guest is unchanged; only disposable extracted raw copy may be written. Android execution is not yet approved or verified; no user disk or network. Corresponding source and redistribution review required before public release.' > "$out/STATUS.txt"
+          (cd "$out"; find . -type f ! -name BUNDLE_SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > BUNDLE_SHA256SUMS; sha256sum -c BUNDLE_SHA256SUMS)
+          cp "$out/android-wine11-170-manifest.json" "$RUNNER_TEMP/report/"
+          rm -- "$fixture/wine-root.ext4"
+          echo PLAYFORGE_WINE11_ANDROID_RAW_FIXTURE_READY
+      - name: Retain verified original guest bundle for private Android diagnostic integration
+        uses: actions/upload-artifact@v4
+        with:
+          name: wine11-170-android-raw-fixture
+          path: ${{ runner.temp }}/wine11-170-bundle/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+      - name: Retain native host research report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wine11-raw-170-host-report
+          path: ${{ runner.temp }}/report/
+          retention-days: 14

@@ -1,0 +1,70 @@
+name: Box64 Android ARM64 NDK compile research (no execution)
+on:
+  push:
+    paths:
+      - '.github/workflows/box64-android-arm64-compile-research.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: box64-android-arm64-compile-research
+  cancel-in-progress: false
+jobs:
+  android-compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Retrieve exact previously reviewed upstream Box64 source
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/box64-source"
+          git -C "$RUNNER_TEMP/box64-source" remote add origin https://github.com/ptitSeb/box64.git
+          git -C "$RUNNER_TEMP/box64-source" fetch --depth=1 origin 50da984f1445908a92de56e2bee93ef6148464d2
+          git -C "$RUNNER_TEMP/box64-source" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/box64-source" rev-parse HEAD)" = 50da984f1445908a92de56e2bee93ef6148464d2
+      - name: Configure Android ARM64 cross compilation using installed NDK
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/box64-android-report"
+          NDK=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          test -f "$NDK/build/cmake/android.toolchain.cmake"
+          cp "$NDK/source.properties" "$RUNNER_TEMP/box64-android-report/ndk-source.properties"
+          cat "$NDK/source.properties"
+          cmake --version
+          ninja --version
+          cmake -S "$RUNNER_TEMP/box64-source" -B "$RUNNER_TEMP/box64-android-build" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
+            -DCMAKE_BUILD_TYPE=Release -DARM64=ON -DANDROID=ON -DTERMUX=OFF \
+            -DARM_DYNAREC=ON -DBOX32=OFF -DNO_LIB_INSTALL=ON -DNO_CONF_INSTALL=ON \
+            -DBUNDLE_X86_LIBS=OFF -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            2>&1 | tee "$RUNNER_TEMP/box64-android-report/configure.txt"
+          cp "$RUNNER_TEMP/box64-android-build/CMakeCache.txt" "$RUNNER_TEMP/box64-android-report/"
+          grep -Fx 'ARM_DYNAREC:BOOL=ON' "$RUNNER_TEMP/box64-android-build/CMakeCache.txt"
+          grep -Fx 'BOX32:BOOL=OFF' "$RUNNER_TEMP/box64-android-build/CMakeCache.txt"
+      - name: Compile candidate only without installing or executing
+        run: |
+          set -euo pipefail
+          cmake --build "$RUNNER_TEMP/box64-android-build" --target box64 --parallel 2 \
+            2>&1 | tee "$RUNNER_TEMP/box64-android-report/compile.txt"
+          echo PLAYFORGE_BOX64_ANDROID_NDK_COMPILE_OK
+      - name: Inspect candidate ELF metadata without execution
+        run: |
+          set -euo pipefail
+          NDK=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          ELF="$RUNNER_TEMP/box64-android-build/box64"
+          test -f "$ELF"
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h -l -d -n "$ELF" \
+            | tee "$RUNNER_TEMP/box64-android-report/elf.txt"
+          grep -E 'Machine:.*AArch64' "$RUNNER_TEMP/box64-android-report/elf.txt"
+          sha256sum "$ELF" | tee "$RUNNER_TEMP/box64-android-report/candidate-sha256.txt"
+          printf '%s\n' 'Compile-only research. No installation, Android device execution, guest execution, APK integration, or executable artifact publication.' > "$RUNNER_TEMP/box64-android-report/SCOPE.txt"
+          echo PLAYFORGE_BOX64_ANDROID_ELF_INSPECTION_OK
+      - name: Retain diagnostic text reports only including failures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: box64-android-arm64-compile-research-report
+          path: ${{ runner.temp }}/box64-android-report/
+          if-no-files-found: warn
+          retention-days: 14

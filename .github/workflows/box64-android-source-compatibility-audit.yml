@@ -1,0 +1,72 @@
+name: Box64 Android ARM64 source compatibility audit (read only)
+on:
+  push:
+    paths:
+      - '.github/workflows/box64-android-source-compatibility-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: box64-android-source-compatibility-audit
+  cancel-in-progress: false
+jobs:
+  source-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Retrieve pinned upstream source without building or installing
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/box64-source"
+          git -C "$RUNNER_TEMP/box64-source" remote add origin https://github.com/ptitSeb/box64.git
+          git -C "$RUNNER_TEMP/box64-source" fetch --depth=1 origin 50da984f1445908a92de56e2bee93ef6148464d2
+          git -C "$RUNNER_TEMP/box64-source" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/box64-source" rev-parse HEAD)" = 50da984f1445908a92de56e2bee93ef6148464d2
+      - name: Inventory Android build options and platform compatibility surfaces
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,pathlib,re,subprocess
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])
+          src=root/"box64-source"
+          out=root/"box64-android-source-audit"
+          out.mkdir()
+          tracked=subprocess.check_output(["git","-C",str(src),"ls-files","-z"]).decode().split("\0")
+          groups={
+              "android_build":r"(?i)\b(?:android|bionic|ANDROID_NDK|ANDROID_ABI|CMAKE_ANDROID_ARCH_ABI|CMAKE_SYSTEM_NAME|TERMUX)\b",
+              "dynamic_translation":r"\b(?:ARM_DYNAREC|BOX64_DYNAREC|MAP_JIT|PROT_EXEC|__builtin___clear_cache)\b",
+              "libc_compatibility":r"\b(?:__GLIBC__|__BIONIC__|__ANDROID__|dlvsym|gnu_get_libc_version|GLIBC_[0-9.]+)\b",
+              "process_and_loader":r"\b(?:execve|dlopen|posix_spawn|PT_INTERP|ld-linux-aarch64|linker64)\b",
+          }
+          results={}
+          for label,pattern in groups.items():
+              regex=re.compile(pattern)
+              hits=[]
+              count=0
+              for name in tracked:
+                  if not name: continue
+                  p=src/name
+                  if p.is_symlink() or not p.is_file() or p.stat().st_size>2_000_000: continue
+                  if p.suffix.lower() not in (".c",".h",".cpp",".cmake",".md",".txt",".yml",".yaml",".sh") and p.name!="CMakeLists.txt": continue
+                  for n,line in enumerate(p.read_text(errors="replace").splitlines(),1):
+                      if regex.search(line):
+                          count+=1
+                          if len(hits)<300: hits.append({"file":name,"line":n,"text":line.strip()[:350]})
+              results[label]={"match_count":count,"recorded":len(hits),"truncated":count>len(hits),"matches":hits}
+          cmake=(src/"CMakeLists.txt").read_text()
+          options=[{"line":n,"text":line.strip()} for n,line in enumerate(cmake.splitlines(),1) if re.search(r"(?i)android|bionic|termux|arm_dynarec|arm64",line)]
+          report={"source_revision":subprocess.check_output(["git","-C",str(src),"rev-parse","HEAD"],text=True).strip(),
+                  "scope":"Static source inventory only. No compilation, Android execution, guest execution, APK modification, or runtime activation.",
+                  "cmake_platform_lines":options,"groups":results,
+                  "limitations":"Text matches identify review locations only, not compatibility or safety proof. No Android target has been approved."}
+          (out/"audit.json").write_text(json.dumps(report,indent=2)+"\n")
+          print(json.dumps({"scope":report["scope"],"source_revision":report["source_revision"],"match_counts":{k:v["match_count"] for k,v in results.items()},"cmake_platform_lines":options},indent=2))
+          print("PLAYFORGE_BOX64_ANDROID_SOURCE_AUDIT_COMPLETE")
+          PY
+      - name: Retain static compatibility report only
+        uses: actions/upload-artifact@v4
+        with:
+          name: box64-android-source-compatibility-audit
+          path: ${{ runner.temp }}/box64-android-source-audit/
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,240 @@
+name: Wine 11 native ARM64 and Android disk compatibility preflight 164
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/qemu-wine11-native-arm64-android-preflight-164.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-tcg:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 65
+    steps:
+      - name: Retrieve exact successful 163 prepared disk before expiry
+        uses: actions/download-artifact@v4
+        with:
+          name: wine11-disk-163-fixture
+          run-id: 47805633123
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/wine-fixture
+      - name: Retrieve independent successful 163 execution report
+        uses: actions/download-artifact@v4
+        with:
+          name: wine11-disk-163-arm64-report
+          run-id: 47805633123
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/163-report
+      - name: Install host build tools
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev zlib1g-dev libfdt-dev libffi-dev nasm binutils curl xz-utils time strace
+          mkdir -p "$RUNNER_TEMP/report"
+      - name: Acquire pinned upstream QEMU source
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 https://download.qemu.org/qemu-11.1.4.tar.xz -o qemu-11.1.4.tar.xz
+          echo '2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458  qemu-11.1.4.tar.xz' | sha256sum -c -
+          test "$(stat -c %s qemu-11.1.4.tar.xz)" = 141844288
+          tar -xJf qemu-11.1.4.tar.xz
+          test "$(cat qemu-11.1.4/VERSION)" = 11.1.4
+          printf '%s\n' 'QEMU 11.1.4 fixed research baseline, not a production release' 'https://download.qemu.org/qemu-11.1.4.tar.xz' '2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458' 'https://dev.freshports.org/emulators/qemu/' > report/source.txt
+      - name: Configure native ARM64 TCG with matching coroutine settings
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/qemu-build"
+          cd "$RUNNER_TEMP/qemu-build"
+          "$RUNNER_TEMP/qemu-11.1.4/configure" \
+            --target-list=x86_64-softmmu --enable-tcg --disable-tcg-interpreter \
+            --disable-kvm --with-coroutine=sigaltstack --disable-coroutine-pool --disable-docs --disable-gtk --disable-sdl \
+            --disable-vnc --disable-slirp --disable-werror \
+            2>&1 | tee "$RUNNER_TEMP/report/configure.log"
+          ! grep -Eq '^#define CONFIG_TCG_INTERPRETER( 1)?
+          grep -E 'CONFIG_TCG_INTERPRETER|CONFIG_KVM' config-host.h | tee "$RUNNER_TEMP/report/accelerator.txt"
+          ! grep -Eq '^#define CONFIG_KVM( 1)?$' config-host.h
+          echo PLAYFORGE_NATIVE_TCG_CONFIG_OK
+      - name: Build ARM64 native TCG host emulator
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-build"
+          ninja -j2 qemu-system-x86_64 > "$RUNNER_TEMP/report/build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/build.log"; exit 1; }
+          ! grep -F 'tcg/tci.c' compile_commands.json >/dev/null
+          grep -F 'tcg/tcg.c' compile_commands.json >/dev/null
+          grep -F 'coroutine-sigaltstack.c' compile_commands.json >/dev/null
+          readelf -W -h -l -d qemu-system-x86_64 > "$RUNNER_TEMP/report/host-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/host-elf.txt"
+          ./qemu-system-x86_64 --version | tee "$RUNNER_TEMP/report/version.txt"
+          sha256sum qemu-system-x86_64 | tee "$RUNNER_TEMP/report/host.sha256"
+          echo PLAYFORGE_NATIVE_TCG_ARM64_BUILD_OK
+ config-host.h
+          ! grep -Eq '^#define CONFIG_COROUTINE_POOL( 1)?
+          grep -E 'CONFIG_TCG_INTERPRETER|CONFIG_KVM' config-host.h | tee "$RUNNER_TEMP/report/accelerator.txt"
+          ! grep -Eq '^#define CONFIG_KVM( 1)?$' config-host.h
+          echo PLAYFORGE_TCI_CONFIG_OK
+      - name: Build ARM64 host interpreter
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-build"
+          ninja -j2 qemu-system-x86_64 > "$RUNNER_TEMP/report/build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/build.log"; exit 1; }
+          grep -F 'tcg/tci.c' compile_commands.json >/dev/null
+          readelf -W -h -l -d qemu-system-x86_64 > "$RUNNER_TEMP/report/host-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/host-elf.txt"
+          ./qemu-system-x86_64 --version | tee "$RUNNER_TEMP/report/version.txt"
+          sha256sum qemu-system-x86_64 | tee "$RUNNER_TEMP/report/host.sha256"
+          echo PLAYFORGE_TCI_ARM64_BUILD_OK
+ config-host.h
+          grep -E 'CONFIG_TCG_INTERPRETER|CONFIG_KVM' config-host.h | tee "$RUNNER_TEMP/report/accelerator.txt"
+          ! grep -Eq '^#define CONFIG_KVM( 1)?$' config-host.h
+          echo PLAYFORGE_TCI_CONFIG_OK
+      - name: Build ARM64 host interpreter
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-build"
+          ninja -j2 qemu-system-x86_64 > "$RUNNER_TEMP/report/build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/build.log"; exit 1; }
+          grep -F 'tcg/tci.c' compile_commands.json >/dev/null
+          readelf -W -h -l -d qemu-system-x86_64 > "$RUNNER_TEMP/report/host-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/host-elf.txt"
+          ./qemu-system-x86_64 --version | tee "$RUNNER_TEMP/report/version.txt"
+          sha256sum qemu-system-x86_64 | tee "$RUNNER_TEMP/report/host.sha256"
+          echo PLAYFORGE_TCI_ARM64_BUILD_OK
+      - name: Retrieve the exact reviewed guest and minimal firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: android-linux-guest-review
+          run-id: 47555134013
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/review
+      - name: Verify independent fixed hashes
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/report"
+          cd "$RUNNER_TEMP/review"
+          printf '%s\n' \
+            '83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd  guest/bzImage' \
+            'bc6ff688c2c39364b3cdf2b19fc9f29559ae20cb0fcf2dd4126fa76664dbc537  guest/initramfs.cpio.gz' \
+            'ae6f6aa973aaccc143f57aa960fb035fd9de4daee4ad0cd713322f8c259e7650  firmware/bios-256k.bin' \
+            '1ecfb26c19da9dc00cdec0d0d738db69aeea4f1231c0c0ffc483ff69b3cda6ce  firmware/linuxboot.bin' \
+            '9c49e255340c78fc12e54ed043462bca02fb7fca29b7cfab62ff88a5344b6950  firmware/linuxboot_dma.bin' > "$RUNNER_TEMP/report/guest-pins.txt"
+          sha256sum -c "$RUNNER_TEMP/report/guest-pins.txt"
+          test "$(find firmware -maxdepth 1 -type f | wc -l)" = 3
+          cp guest/package.txt "$RUNNER_TEMP/report/guest-package.txt"
+          cp REVIEW.txt "$RUNNER_TEMP/report/review-limitations.txt"
+          echo PLAYFORGE_MINIMAL_FIRMWARE_PIN_OK
+      - name: Verify exact immutable 163 disk with native ARM64 TCG
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/wine-fixture"
+          root="$RUNNER_TEMP/review"
+          cd "$fixture"
+          sha256sum -c SHA256SUMS
+          cmp SHA256SUMS "$RUNNER_TEMP/163-report/SHA256SUMS"
+          cmp ROOT_SHA256SUMS "$RUNNER_TEMP/163-report/ROOT_SHA256SUMS"
+          echo 'eb261781890175321bd375be3a3e70d0fbc52cba763d473f0ec978232d610f26  root-bootstrap.cpio.gz' | sha256sum -c -
+          gzip -dc wine-root.ext4.gz | dd of=wine-root.ext4 bs=4M conv=sparse status=none
+          test "$(stat -c %s wine-root.ext4)" = 8589934592
+          sha256sum -c ROOT_SHA256SUMS
+          chmod 0444 wine-root.ext4
+          cp SHA256SUMS ROOT_SHA256SUMS packages.tsv init pf-win.c poweroff.c wine11-input.sha256 WINE_SOURCE_COMMIT rootfs-bytes.txt native-prepare.log root-bootstrap-init kernel-config "$RUNNER_TEMP/report/"
+          free -m | tee "$RUNNER_TEMP/report/host-memory.txt"
+          mkdir -p "$RUNNER_TEMP/tci-snapshot"
+          export TMPDIR="$RUNNER_TEMP/tci-snapshot"
+          log="$RUNNER_TEMP/report/wine-guest.log"
+          mode=prepared
+          set +e
+          /usr/bin/time -v -o "$RUNNER_TEMP/report/wine-resources.txt" timeout -k 10 2700 "$RUNNER_TEMP/qemu-build/qemu-system-x86_64" \
+            -no-user-config -L "$root/firmware" -bios "$root/firmware/bios-256k.bin" \
+            -machine pc,accel=tcg -cpu max -smp 2 -m 6144 \
+            -nodefaults -display none -monitor none -serial stdio -nic none -no-reboot \
+            -global apic.vapic=off \
+            -kernel "$root/guest/bzImage" -initrd "$fixture/root-bootstrap.cpio.gz" \
+            -drive "file=$fixture/wine-root.ext4,format=raw,if=ide,snapshot=on" \
+            -append "console=ttyS0 rdinit=/init panic=1" 2>&1 | tee "$log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "QEMU exit: $rc"
+          sha256sum -c ROOT_SHA256SUMS
+          test "$rc" = 0
+          python3 - "$log" "$mode" <<'PY'
+          import pathlib,re,sys
+          raw=pathlib.Path(sys.argv[1]).read_bytes()
+          clean=re.sub(rb'\x1b\[\?25[lh]',b'',raw).replace(b'\r',b'')
+          pathlib.Path(sys.argv[1]+".normalized").write_bytes(clean)
+          lines=clean.splitlines()
+          mode=sys.argv[2]
+          special="WINEBOOT_RETURNED" if mode=="prepare" else "PREPARED_PREFIX_PRESENT"
+          markers=("ROOT_DISK_MOUNT_OK LINUX_USERSPACE_OK WINE_STORAGE_OK WINE_VERSION_OK "+special+" WINE_PREFIX_OK WINDOWS_CMD_OK PE64_ARITHMETIC_OK PE32_ARITHMETIC_OK WINE_FIXED_TESTS_OK").split()
+          positions=[]
+          for m in markers:
+              marker=("PLAYFORGE_VM_"+m).encode()
+              assert lines.count(marker)==1,m
+              positions.append(lines.index(marker))
+              print(marker.decode())
+          assert positions==sorted(positions)
+          assert b"reboot: Power down" in clean
+          assert not re.search(rb'Kernel panic|Oops:|BUG: unable to handle page fault|PLAYFORGE_VM_WINE_FAILED|boot event wait timed out|No space left on device|error[= ]112([^0-9]|$)',clean,re.I)
+          PY
+          echo PLAYFORGE_WINE11_NATIVE_TCG_ARM64_PREPARED_DISK_OK
+          echo 'Fixed prepared prefix on ARM64 Linux native TCG only. Android Bionic disk backend, cold WineBoot, games and GPU remain unverified.'
+      - name: Retain native host research report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wine11-native-arm64-164-report
+          path: ${{ runner.temp }}/report/
+          retention-days: 14
+  android-disk-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Retrieve existing Android native TCG candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-11-1-4-android-fixed-sync-io-research-candidate
+          run-id: 47637418392
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate
+      - name: Retrieve independent Android candidate review
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-fixed-sync-io-independent-review
+          run-id: 47639318480
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/review
+      - name: Audit exact Android ELF and fixed synchronous IO size boundary
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/report"
+          cd "$RUNNER_TEMP/candidate"
+          sha256sum -c SHA256SUMS
+          cmp fixed-sync-io.patch "$RUNNER_TEMP/review/fixed-sync-io.patch"
+          echo '1af28d8f9c3ab2916b9ddbab6a505cc3f600c6a02ab658ba13e3cd93627467f7  qemu-fixed-sync-io-research' | sha256sum -c -
+          test "$(stat -c %s qemu-fixed-sync-io-research)" = 67450688
+          readelf -W -h -l -d qemu-fixed-sync-io-research > "$RUNNER_TEMP/report/android-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/android-elf.txt"
+          grep -q '/system/bin/linker64' "$RUNNER_TEMP/report/android-elf.txt"
+          grep -F 'st.st_size <= (64LL << 20)' fixed-sync-io.patch
+          grep -F 'bytes <= (1U << 20)' fixed-sync-io.patch
+          cp fixed-sync-io.patch coroutine-provenance.patch manifest.json "$RUNNER_TEMP/report/"
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          limit=64*1024**2
+          disk=8*1024**3
+          assert disk>limit
+          report={"engine":"reviewed Android native TCG 11.1.4","disk_bytes":disk,"sync_regular_file_limit_bytes":limit,"request_limit_bytes":1024**2,"existing_sync_path_eligible_for_base_disk":False,"ordinary_async_path_on_android":"unverified","device_boot_approved":False,"policy_changes":False}
+          Path(os.environ["RUNNER_TEMP"],"report","android-disk-gate.json").write_text(json.dumps(report,indent=2)+"\n")
+          print(json.dumps(report,indent=2))
+          PY
+          echo PLAYFORGE_ANDROID_DISK_LIMIT_AUDIT_OK
+          echo PLAYFORGE_ANDROID_LARGE_DISK_DEVICE_BOOT_NOT_VERIFIED
+      - name: Retain Android static compatibility report only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wine11-android-disk-gate-164-report
+          path: ${{ runner.temp }}/report/
+          retention-days: 14

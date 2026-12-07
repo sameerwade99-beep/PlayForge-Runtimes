@@ -1,0 +1,145 @@
+name: Review 182 - independently verify quarantined Android owner trace 177
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/review-android-owner-trace-182.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Retrieve pinned 177 candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-11-1-4-android-owner-trace-177-candidate
+          run-id: 47864431366
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Retrieve separate 177 compact copy
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-owner-trace-177-compact-research
+          run-id: 47864431366
+          github-token: ${{ github.token }}
+          path: compact
+      - name: Retrieve exact reviewed 166 baseline
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-large-disk-166-independent-review
+          run-id: 47824113551
+          github-token: ${{ github.token }}
+          path: baseline
+      - name: Verify binary identity and unchanged execution restrictions
+        run: |
+          set -euo pipefail
+          cd candidate
+          sha256sum -c SHA256SUMS
+          echo 'f8b663e530ab42c9561cc73d7a82231cd522561c9555aab9ea9b530c7c03790e  qemu-fixed-sync-io-research' | sha256sum -c -
+          test "$(stat -c %s qemu-fixed-sync-io-research)" = 67454696
+          for f in qemu-fixed-sync-io-research manifest.json fixed-sync-io.patch coroutine-provenance.patch owner-trace-177.patch io-trace-177.patch trace-177-markers.txt; do
+            cmp "$f" "../compact/$f"
+          done
+          readelf -W -h -l -d qemu-fixed-sync-io-research > elf-review.txt
+          readelf -Ws qemu-fixed-sync-io-research > symbols-review.txt
+          strings qemu-fixed-sync-io-research > strings-review.txt
+          for marker in PLAYFORGE_CONTEXT_OWNERSHIP_REJECTED PLAYFORGE_CONTEXT_PROVENANCE PLAYFORGE_FIXED_SYNC_IO_ACTIVE PLAYFORGE_LARGE_BASE_SYNC_IO_ACTIVE PLAYFORGE_LARGE_DISK_PATH PLAYFORGE_177_REJECT_STACK PLAYFORGE_177_RAW_POOL_FALLBACK; do
+            grep -F "$marker" strings-review.txt
+          done
+          for symbol in sigsetjmp siglongjmp backtrace dladdr; do
+            grep -E "UND.*$symbol" symbols-review.txt
+          done
+          python3 - <<'PY'
+          import json,re
+          from pathlib import Path
+          m=json.loads(Path("manifest.json").read_text())
+          expected={"build_commit":"f2063ab9af122ec0657583afd49904a5affb2722","build_run":"47864431366","qemu":"11.1.4","abi":"arm64-v8a","ndk_api":34,"coroutine_backend":"sigaltstack","coroutine_pool":False,"cross_thread_restore_rejected":True,"bounded_rejection_backtrace":True,"raw_fallback_first_32_trace":True,"fixed_sync_io_opt_in_research_only":True,"fixed_sync_io_default_enabled":False,"large_disk_explicit_path_required":True,"large_disk_same_inode_required":True,"large_disk_exact_size_bytes":8589934592,"max_sync_request_bytes":1048576,"large_disk_device_execution_verified":False,"guest_execution":False,"android_policy_changed":False,"interpreter_only":False,"bytes":67454696,"sha256":"f8b663e530ab42c9561cc73d7a82231cd522561c9555aab9ea9b530c7c03790e"}
+          for k,v in expected.items():
+              assert m[k]==v,(k,m[k],v)
+          e=Path("elf-review.txt").read_text()
+          assert "AArch64" in e and "/system/bin/linker64" in e and re.search(r"Type:\s+DYN\b",e)
+          assert not re.search(r"\b(?:RPATH|RUNPATH|TEXTREL)\b",e)
+          assert set(re.findall(r"Shared library: \[([^\]]+)\]",e))=={"libc.so","libdl.so","libm.so","libz.so"}
+          for line in e.splitlines():
+              if line.strip().startswith(("LOAD","GNU_STACK")):
+                  assert not re.search(r"\bRWE\b|\bRW E\b",line),line
+                  if line.strip().startswith("GNU_STACK"):
+                      assert not re.search(r"\bR E\b",line),line
+          conf=Path("config-host.h").read_text()
+          for key in ("CONFIG_KVM","CONFIG_TCG_INTERPRETER","CONFIG_COROUTINE_POOL"):
+              assert not re.search(r"^#define "+key+r"(?: 1)?$",conf,re.M)
+          print("PLAYFORGE_182_TRACE_ELF_REVIEW_OK")
+          PY
+      - name: Independently compare complete source against reviewed 166
+        run: |
+          set -euo pipefail
+          cd candidate
+          tar -xJOf corresponding-source.tar.xz qemu-11.1.4/util/coroutine-sigaltstack.c > reviewed-coroutine.c
+          tar -xJOf corresponding-source.tar.xz qemu-11.1.4/block/file-posix.c > reviewed-file-posix.c
+          python3 - <<'PY'
+          from pathlib import Path
+          def replace_once(s,a,b):
+              assert s.count(a)==1,a
+              return s.replace(a,b)
+          base=Path("../baseline/reviewed-coroutine.c").read_text()
+          candidate=Path("reviewed-coroutine.c").read_text()
+          base=replace_once(base,'#include "qemu/osdep.h"','#include "qemu/osdep.h"\n#ifdef __ANDROID__\n#include <execinfo.h>\n#include <dlfcn.h>\n#endif')
+          anchor="static void pf_check_context(CoroutineSigAltStack *co,\n"
+          extra='''/* Diagnostic only. No change to saved context or ownership policy. */
+          static void pf_rejected_stack(void)
+          {
+              void *frames[16];
+              int n = backtrace(frames, 16);
+              fprintf(stderr, "PLAYFORGE_177_REJECT_STACK_COUNT=%d\\n", n);
+              for (int i = 0; i < n && i < 16; i++) {
+                  Dl_info info;
+                  if (dladdr(frames[i], &info) && info.dli_fbase) {
+                      const char *name = info.dli_fname ? strrchr(info.dli_fname, '/') : NULL;
+                      name = name ? name + 1 : (info.dli_fname ? info.dli_fname : "unknown");
+                      fprintf(stderr, "PLAYFORGE_177_REJECT_STACK index=%d module=%s offset=0x%" PRIxPTR "\\n",
+                              i, name, (uintptr_t)frames[i] - (uintptr_t)info.dli_fbase);
+                  }
+              }
+              fflush(stderr);
+          }
+
+          '''
+          base=replace_once(base,anchor,extra+anchor)
+          base=replace_once(base,"        fflush(stderr);\n        abort();","        fflush(stderr);\n        pf_rejected_stack();\n        abort();")
+          assert candidate==base,"Unexpected coroutine source change"
+          assert "if (!co->pf_context_saved || co->pf_saved_tid != tid)" in candidate
+          assert candidate.count("pf_check_context(to, action);")==1
+          assert candidate.count("siglongjmp(to->env, action);")==1
+          base=Path("../baseline/reviewed-file-posix.c").read_text()
+          candidate=Path("reviewed-file-posix.c").read_text()
+          anchor="static int coroutine_fn raw_thread_pool_submit(ThreadPoolFunc func, void *arg)\n{"
+          extra='''
+          #ifdef __ANDROID__
+              static int pf_fallback_count;
+              const char *pf_trace = getenv("PLAYFORGE_FIXED_SYNC_IO");
+              if (pf_trace && !strcmp(pf_trace, "1")) {
+                  int seq = qatomic_fetch_inc(&pf_fallback_count);
+                  if (seq < 32) {
+                      fprintf(stderr, "PLAYFORGE_177_RAW_POOL_FALLBACK seq=%d tid=%ld\\n",
+                              seq, (long)gettid());
+                      fflush(stderr);
+                  }
+              }
+          #endif'''
+          base=replace_once(base,anchor,anchor+extra)
+          assert candidate==base,"Unexpected disk I/O source change"
+          print("PLAYFORGE_182_TRACE_ONLY_SOURCE_DELTA_OK")
+          PY
+          mkdir -p ../review
+          cp manifest.json elf-review.txt symbols-review.txt reviewed-coroutine.c reviewed-file-posix.c owner-trace-177.patch io-trace-177.patch ../review/
+          printf '%s\n' 'Static review only. Diagnostic candidate 177 remains quarantined. No Android execution, no change to ownership rejection, no broader disk policy, no APK or release. Device test must be separately reviewed and explicitly selected.' > ../review/SCOPE.txt
+      - name: Retain independent review evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-owner-trace-182-independent-review
+          path: review/
+          retention-days: 14
+          if-no-files-found: error

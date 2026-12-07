@@ -26,7 +26,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends debootstrap debian-archive-keyring cpio gcc libc6-dev gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 qemu-system-x86 python3
           root="$RUNNER_TEMP/wine-root"
-          mkdir -p "$RUNNER_TEMP/wine-fixture"
+          mkdir -p "$RUNNER_TEMP/wine-fixture" "$RUNNER_TEMP/report"
           sudo debootstrap --arch=amd64 --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.gpg bookworm "$root" https://deb.debian.org/debian
           printf '#!/bin/sh\nexit 101\n' | sudo tee "$root/usr/sbin/policy-rc.d" >/dev/null
           sudo chmod 755 "$root/usr/sbin/policy-rc.d"
@@ -105,6 +105,8 @@ jobs:
           mount -t tmpfs -o mode=755 tmpfs /run
           test "$(uname -m)" = x86_64
           echo "Guest kernel: $(uname -srmo)"
+          echo "Guest rootfs type: $(stat -f -c %T /)"
+          grep -E "^(MemTotal|MemAvailable):" /proc/meminfo
           echo PLAYFORGE_VM_LINUX_USERSPACE_OK
           mount -t tmpfs -o size=3G,mode=700,uid=1000,gid=1000 tmpfs /home/pfprobe
           mount -t tmpfs -o size=256M,mode=1777 tmpfs /tmp
@@ -145,12 +147,21 @@ jobs:
           exec /pf-poweroff
           SH
           sudo install -m 755 "$RUNNER_TEMP/init" "$root/init"
+          sudo chroot "$root" /bin/sh -c 'test -x /init && test -x /bin/sh'
+          sudo du -sx --block-size=1 "$root" | tee "$RUNNER_TEMP/report/rootfs-bytes.txt"
           cp "$RUNNER_TEMP/init" "$RUNNER_TEMP/pf-win.c" "$RUNNER_TEMP/poweroff.c" "$RUNNER_TEMP/wine-fixture/"
           # Preserve package ownership, including the unprivileged guest home.
           (cd "$root"; sudo find . -xdev -print0 | sort -z | sudo cpio --null -o -H newc --quiet) | gzip -1 -n > "$RUNNER_TEMP/wine-fixture/wine-initramfs.cpio.gz"
           cd "$RUNNER_TEMP/wine-fixture"
           sha256sum wine-initramfs.cpio.gz packages.tsv init pf-win.c poweroff.c wine11-input.sha256 WINE_SOURCE_COMMIT > SHA256SUMS
           du -h wine-initramfs.cpio.gz
+          gzip -t wine-initramfs.cpio.gz
+          printf 'compressed_bytes=%s\n' "$(stat -c %s wine-initramfs.cpio.gz)" | tee "$RUNNER_TEMP/report/initramfs-sizes.txt"
+          uncompressed_bytes=$(gzip -dc wine-initramfs.cpio.gz | wc -c)
+          printf 'uncompressed_bytes=%s\n' "$uncompressed_bytes" | tee -a "$RUNNER_TEMP/report/initramfs-sizes.txt"
+          gzip -dc wine-initramfs.cpio.gz | cpio -it --quiet > "$RUNNER_TEMP/initramfs-entries.txt"
+          grep -Ex '(\./)?init' "$RUNNER_TEMP/initramfs-entries.txt"
+          echo PLAYFORGE_INITRAMFS_INTEGRITY_OK | tee "$RUNNER_TEMP/report/initramfs-preflight.txt"
       - name: Retrieve the exact reviewed guest and minimal firmware
         uses: actions/download-artifact@v4
         with:
@@ -189,7 +200,7 @@ jobs:
             -nodefaults -display none -monitor none -serial stdio -nic none -no-reboot \
             -global apic.vapic=off \
             -kernel "$root/guest/bzImage" -initrd "$RUNNER_TEMP/wine-fixture/wine-initramfs.cpio.gz" \
-            -append "console=ttyS0 rdinit=/init panic=1" > "$log/wine-guest.log" 2>&1
+            -append "console=ttyS0 rdinit=/init panic=1 rootfstype=ramfs" > "$log/wine-guest.log" 2>&1
           rc=$?
           set -e
           echo "QEMU exit: $rc" | tee "$log/exit.txt"
@@ -197,10 +208,13 @@ jobs:
           cat "$log/wine-resources.txt"
           test "$rc" = 0
           tr -d '\r' < "$log/wine-guest.log" > "$log/normalized.log"
+          if grep -E 'Initramfs unpacking failed|Kernel panic|PLAYFORGE_VM_WINE_FAILED' "$log/normalized.log"; then
+            echo "Guest boot or Wine failure detected despite QEMU exit status"
+            exit 1
+          fi
           for marker in PLAYFORGE_VM_LINUX_USERSPACE_OK PLAYFORGE_VM_WINE_VERSION_OK PLAYFORGE_VM_WINE_PREFIX_OK PLAYFORGE_VM_WINDOWS_CMD_OK PLAYFORGE_VM_PE64_ARITHMETIC_OK PLAYFORGE_VM_PE32_ARITHMETIC_OK PLAYFORGE_VM_WINE_FIXED_TESTS_OK; do
             grep -Fx "$marker" "$log/normalized.log"
           done
-          ! grep -E 'Kernel panic|PLAYFORGE_VM_WINE_FAILED' "$log/normalized.log"
           echo PLAYFORGE_WINE11_QEMU_HOST_OK
           echo 'Wine 11 fixed console probes in offline QEMU on x86_64 Linux host only. No Android execution, GPU, arbitrary EXE, distribution or Android policy changes.'
       - name: Retain research logs only

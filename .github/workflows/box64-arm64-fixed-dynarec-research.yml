@@ -26,9 +26,9 @@ jobs:
           set -euo pipefail
           git init "$RUNNER_TEMP/box64-source"
           git -C "$RUNNER_TEMP/box64-source" remote add origin https://github.com/ptitSeb/box64.git
-          git -C "$RUNNER_TEMP/box64-source" fetch --depth=1 origin PIN_PLACEHOLDER
+          git -C "$RUNNER_TEMP/box64-source" fetch --depth=1 origin 50da984f1445908a92de56e2bee93ef6148464d2
           git -C "$RUNNER_TEMP/box64-source" checkout --detach FETCH_HEAD
-          test "$(git -C "$RUNNER_TEMP/box64-source" rev-parse HEAD)" = PIN_PLACEHOLDER
+          test "$(git -C "$RUNNER_TEMP/box64-source" rev-parse HEAD)" = 50da984f1445908a92de56e2bee93ef6148464d2
           git -C "$RUNNER_TEMP/box64-source" rev-parse HEAD > "$RUNNER_TEMP/pf-box64-report/source-revision.txt"
       - name: Build Linux ARM64 Box64 with dynarec enabled, no installation
         run: |

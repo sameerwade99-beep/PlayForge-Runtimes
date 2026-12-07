@@ -1,0 +1,111 @@
+name: Review 183 - independently verify bounded raw I/O trace
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/review-android-io-trace-183.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Retrieve pinned 183 candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-11-1-4-android-io-trace-183-candidate
+          run-id: 47939225278
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Retrieve separate 183 compact copy
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-io-trace-183-compact-research
+          run-id: 47939225278
+          github-token: ${{ github.token }}
+          path: compact
+      - name: Retrieve exact independently reviewed 177 baseline
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-owner-trace-182-independent-review
+          run-id: 47932472998
+          github-token: ${{ github.token }}
+          path: baseline
+      - name: Verify binary identity and unchanged execution restrictions
+        run: |
+          set -euo pipefail
+          cd candidate
+          sha256sum -c SHA256SUMS
+          echo 'bb63a4b5d916b3be3b694b31ff5c2f8c494f7dd24c8bbdbeeacdf17ed79f0841  qemu-fixed-sync-io-research' | sha256sum -c -
+          test "$(stat -c %s qemu-fixed-sync-io-research)" = 67454320
+          for f in qemu-fixed-sync-io-research manifest.json fixed-sync-io.patch coroutine-provenance.patch owner-trace-177.patch io-trace-177.patch trace-177-markers.txt; do
+            cmp "$f" "../compact/$f"
+          done
+          readelf -W -h -l -d qemu-fixed-sync-io-research > elf-review.txt
+          readelf -Ws qemu-fixed-sync-io-research > symbols-review.txt
+          strings qemu-fixed-sync-io-research > strings-review.txt
+          for marker in PLAYFORGE_CONTEXT_OWNERSHIP_REJECTED PLAYFORGE_CONTEXT_PROVENANCE PLAYFORGE_FIXED_SYNC_IO_ACTIVE PLAYFORGE_LARGE_BASE_SYNC_IO_ACTIVE PLAYFORGE_LARGE_DISK_PATH PLAYFORGE_177_REJECT_STACK PLAYFORGE_177_RAW_POOL_FALLBACK PLAYFORGE_183_RAW_REQUEST; do
+            grep -F "$marker" strings-review.txt
+          done
+          for symbol in sigsetjmp siglongjmp backtrace dladdr; do
+            grep -E "UND.*$symbol" symbols-review.txt
+          done
+          python3 - <<'PY'
+          import json,re
+          from pathlib import Path
+          m=json.loads(Path("manifest.json").read_text())
+          expected={"build_commit":"cac017bd9febe0db3fa2a7b018ab222a05db6e8c","build_run":"47939225278","qemu":"11.1.4","abi":"arm64-v8a","ndk_api":34,"coroutine_backend":"sigaltstack","coroutine_pool":False,"cross_thread_restore_rejected":True,"bounded_rejection_backtrace":True,"raw_fallback_first_32_trace":True,"raw_request_metadata_first_32_trace":True,"fixed_sync_io_opt_in_research_only":True,"fixed_sync_io_default_enabled":False,"large_disk_explicit_path_required":True,"large_disk_same_inode_required":True,"large_disk_exact_size_bytes":8589934592,"max_sync_request_bytes":1048576,"large_disk_device_execution_verified":False,"guest_execution":False,"android_policy_changed":False,"interpreter_only":False,"bytes":67454320,"sha256":"bb63a4b5d916b3be3b694b31ff5c2f8c494f7dd24c8bbdbeeacdf17ed79f0841"}
+          for k,v in expected.items():
+              assert m[k]==v,(k,m[k],v)
+          e=Path("elf-review.txt").read_text()
+          assert "AArch64" in e and "/system/bin/linker64" in e and re.search(r"Type:\s+DYN\b",e)
+          assert not re.search(r"\b(?:RPATH|RUNPATH|TEXTREL)\b",e)
+          assert set(re.findall(r"Shared library: \[([^\]]+)\]",e))=={"libc.so","libdl.so","libm.so","libz.so"}
+          for line in e.splitlines():
+              if line.strip().startswith(("LOAD","GNU_STACK")):
+                  assert not re.search(r"\bRWE\b|\bRW E\b",line),line
+                  if line.strip().startswith("GNU_STACK"):
+                      assert not re.search(r"\bR E\b",line),line
+          conf=Path("config-host.h").read_text()
+          for key in ("CONFIG_KVM","CONFIG_TCG_INTERPRETER","CONFIG_COROUTINE_POOL"):
+              assert not re.search(r"^#define "+key+r"(?: 1)?$",conf,re.M)
+          print("PLAYFORGE_183_TRACE_ELF_REVIEW_OK")
+          PY
+      - name: Compare complete source and verify trace argument types
+        run: |
+          set -euo pipefail
+          cd candidate
+          tar -xJOf corresponding-source.tar.xz qemu-11.1.4/util/coroutine-sigaltstack.c > reviewed-coroutine.c
+          tar -xJOf corresponding-source.tar.xz qemu-11.1.4/block/file-posix.c > reviewed-file-posix.c
+          cmp reviewed-coroutine.c ../baseline/reviewed-coroutine.c
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          base=Path("../baseline/reviewed-file-posix.c").read_text()
+          candidate=Path("reviewed-file-posix.c").read_text()
+          extra="            /* All call sites supply initialized RawPosixAIOData.\n             * Observational only: retain existing request and guard. */\n            int pf_saved_errno = errno;\n            const RawPosixAIOData *req = arg;\n            struct stat pf_st, pf_expected;\n            const char *pf_large = getenv(\"PLAYFORGE_LARGE_DISK_PATH\");\n            int pf_stat_ok = fstat(req->aio_fildes, &pf_st) == 0;\n            int pf_regular = pf_stat_ok && S_ISREG(pf_st.st_mode);\n            int pf_expected_ok = pf_large && pf_large[0] == '/' &&\n                lstat(pf_large, &pf_expected) == 0;\n            int pf_same_inode = pf_regular && pf_expected_ok &&\n                S_ISREG(pf_expected.st_mode) &&\n                pf_st.st_dev == pf_expected.st_dev &&\n                pf_st.st_ino == pf_expected.st_ino &&\n                pf_st.st_size == pf_expected.st_size;\n            const int pf_type = req->aio_type;\n            const char *pf_op =\n                (pf_type & QEMU_AIO_WRITE_ZEROES) ? \"write_zeroes\" :\n                (pf_type & QEMU_AIO_DISCARD) ? \"discard\" :\n                (pf_type & QEMU_AIO_READ) ? \"read\" :\n                (pf_type & QEMU_AIO_WRITE) ? \"write\" :\n                (pf_type & QEMU_AIO_FLUSH) ? \"flush\" :\n                (pf_type & QEMU_AIO_TRUNCATE) ? \"truncate\" :\n                (pf_type & QEMU_AIO_COPY_RANGE) ? \"copy_range\" :\n                (pf_type & QEMU_AIO_IOCTL) ? \"ioctl\" : \"other\";\n            fprintf(stderr, \"PLAYFORGE_183_RAW_REQUEST seq=%d tid=%ld op=%s type=0x%x bytes=%\" PRIu64 \" offset=%\" PRId64 \" stat_ok=%d regular=%d file_bytes=%\" PRId64 \" same_inode=%d over_1mib=%d\\n\",\n                    seq, (long)gettid(), pf_op, (unsigned)pf_type,\n                    req->aio_nbytes, (int64_t)req->aio_offset,\n                    pf_stat_ok, pf_regular,\n                    pf_stat_ok ? (int64_t)pf_st.st_size : (int64_t)-1,\n                    pf_same_inode, req->aio_nbytes > (1U << 20));\n            errno = pf_saved_errno;\n"
+          anchor="            fflush(stderr);\n        }\n    }\n#endif\n    return thread_pool_submit_co(func, arg);"
+          assert base.count(anchor)==1
+          assert candidate==base.replace(anchor,extra+anchor), "Unexpected I/O source change"
+          calls=re.findall(r'raw_thread_pool_submit\(([^;\n]*)\)',base)
+          assert calls==["ThreadPoolFunc func, void *arg","handle_aiocb_rw, &acb","handle_aiocb_flush, &acb","handle_aiocb_truncate, &acb","handle_aiocb_zone_report, &acb","handle_aiocb_zone_mgmt, &acb","handle_aiocb_discard, &acb","handler, &acb","handle_aiocb_copy_range, &acb","handle_aiocb_ioctl, &probe_acb","handle_aiocb_ioctl, &acb"],calls
+          assert "return thread_pool_submit_co(func, arg);" in candidate
+          assert "bytes > (1U << 20)" in candidate
+          assert "seq < 32" in candidate
+          def canon(p):
+              return Path(p).read_text().splitlines()[2:]
+          assert canon("owner-trace-177.patch")==canon("../baseline/owner-trace-177.patch")
+          print("PLAYFORGE_183_TRACE_ONLY_SOURCE_DELTA_OK")
+          PY
+          mkdir -p ../review
+          cp manifest.json elf-review.txt symbols-review.txt reviewed-coroutine.c reviewed-file-posix.c owner-trace-177.patch io-trace-177.patch ../review/
+          printf '%s\n' 'Static review only; retains guard, existing limits and original execution scope. No Android execution or APK.' > ../review/SCOPE.txt
+      - name: Retain independent review evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-io-trace-183-independent-review
+          path: review/
+          retention-days: 14
+          if-no-files-found: error

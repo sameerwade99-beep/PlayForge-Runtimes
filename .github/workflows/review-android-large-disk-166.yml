@@ -1,0 +1,108 @@
+name: Independently review Android large disk candidate 166
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/review-android-large-disk-166.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Retrieve exact built 166 candidate and compact archive
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-11-1-4-android-large-disk-166-candidate
+          run-id: 47817752631
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Retrieve compact candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-large-disk-166-compact-research
+          run-id: 47817752631
+          github-token: ${{ github.token }}
+          path: compact
+      - name: Retrieve previous independent ownership review for comparison
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-fixed-sync-io-independent-review
+          run-id: 47639318480
+          github-token: ${{ github.token }}
+          path: previous-review
+      - name: Verify pinned build, binary identity and restricted scope
+        run: |
+          set -euo pipefail
+          cd candidate
+          sha256sum -c SHA256SUMS
+          echo '5398e7246f7c5207e88b3c34f9135da3def8f8dda61dede8682af0814d419bb7  qemu-fixed-sync-io-research' | sha256sum -c -
+          test "$(stat -c %s qemu-fixed-sync-io-research)" = 67451840
+          cmp coroutine-provenance.patch ../previous-review/coroutine-provenance.patch
+          for f in qemu-fixed-sync-io-research manifest.json fixed-sync-io.patch coroutine-provenance.patch; do
+            cmp "$f" "../compact/$f"
+          done
+          readelf -W -h -l -d qemu-fixed-sync-io-research > elf-review.txt
+          readelf -Ws qemu-fixed-sync-io-research > symbols-review.txt
+          strings qemu-fixed-sync-io-research > strings-review.txt
+          for marker in PLAYFORGE_CONTEXT_OWNERSHIP_REJECTED PLAYFORGE_CONTEXT_PROVENANCE PLAYFORGE_FIXED_SYNC_IO_ACTIVE PLAYFORGE_FIXED_SYNC_IO PLAYFORGE_LARGE_BASE_SYNC_IO_ACTIVE PLAYFORGE_LARGE_DISK_PATH; do
+            grep -F "$marker" strings-review.txt
+          done
+          grep -E 'UND.*sigsetjmp' symbols-review.txt
+          grep -E 'UND.*siglongjmp' symbols-review.txt
+          python3 - <<'PY'
+          import json, re
+          from pathlib import Path
+          m = json.loads(Path("manifest.json").read_text())
+          assert m["build_commit"] == "fa9f51c22588cbac7766ba17d3e9b4690086fb89"
+          assert str(m["build_run"]) == "47817752631"
+          assert m["qemu"] == "11.1.4" and m["ndk_api"] == 34
+          assert m["coroutine_backend"] == "sigaltstack" and m["coroutine_pool"] is False
+          assert m["cross_thread_restore_rejected"] is True
+          assert m["fixed_sync_io_opt_in_research_only"] is True
+          assert m["fixed_sync_io_default_enabled"] is False
+          assert m["large_disk_explicit_path_required"] is True
+          assert m["large_disk_same_inode_required"] is True
+          assert m["large_disk_exact_size_bytes"] == 8589934592
+          assert m["max_sync_request_bytes"] == 1048576
+          assert m["large_disk_device_execution_verified"] is False and m["guest_execution"] is False
+          assert m["bytes"] == 67451840 and m["sha256"] == "5398e7246f7c5207e88b3c34f9135da3def8f8dda61dede8682af0814d419bb7"
+          assert m["android_policy_changed"] is False and m["interpreter_only"] is False
+          e = Path("elf-review.txt").read_text()
+          assert "AArch64" in e and "/system/bin/linker64" in e
+          assert re.search(r"Type:\s+DYN\b", e)
+          assert not re.search(r"\b(?:RPATH|RUNPATH|TEXTREL)\b", e)
+          for line in e.splitlines():
+              if line.strip().startswith(("LOAD", "GNU_STACK")):
+                  assert not re.search(r"\bRWE\b|\bRW E\b|\bR E\b" if line.strip().startswith("GNU_STACK") else r"\bRWE\b|\bRW E\b", line), line
+          conf = Path("config-host.h").read_text()
+          for key in ["CONFIG_KVM", "CONFIG_TCG_INTERPRETER", "CONFIG_COROUTINE_POOL"]:
+              assert not re.search(r"^#define " + key + r"(?: 1)?$", conf, re.M)
+          p = Path("fixed-sync-io.patch").read_text()
+          for token in ['getenv("PLAYFORGE_FIXED_SYNC_IO")', 'strcmp(opt, "1")', 'bytes > (1U << 20)', 'S_ISREG(st.st_mode)', 'st.st_size <= (64LL << 20)', 'getenv("PLAYFORGE_LARGE_DISK_PATH")', 'st.st_size != (8LL << 30)', 'lstat(large, &expected)', 'S_ISREG(expected.st_mode)', 'expected.st_dev != st.st_dev', 'expected.st_ino != st.st_ino', 'expected.st_size != st.st_size', 'ret = handle_aiocb_rw(&acb);', 'return handle_aiocb_flush(&acb);', 'raw_thread_pool_submit(handle_aiocb_rw, &acb)']:
+              assert token in p, token
+          c = Path("coroutine-provenance.patch").read_text()
+          assert "pf_check_context(to, action);" in c
+          assert "abort();" in c
+          assert not re.search(r"^[-+]\s*siglongjmp\s*\(", c, re.M)
+          print("PLAYFORGE_LARGE_DISK_166_STATIC_REVIEW_OK")
+          PY
+          tar -xJOf corresponding-source.tar.xz qemu-11.1.4/block/file-posix.c > reviewed-file-posix.c
+          tar -xJOf corresponding-source.tar.xz qemu-11.1.4/util/coroutine-sigaltstack.c > reviewed-coroutine.c
+          cmp reviewed-coroutine.c ../previous-review/reviewed-coroutine.c
+          grep -F 'pf_fixed_sync_io(s->fd, bytes)' reviewed-file-posix.c
+          grep -F 'expected.st_ino != st.st_ino' reviewed-file-posix.c
+          grep -F 'pf_check_context(to, action);' reviewed-coroutine.c
+          grep -F 'siglongjmp(to->env, action);' reviewed-coroutine.c
+          mkdir -p ../review
+          cp manifest.json elf-review.txt reviewed-file-posix.c reviewed-coroutine.c fixed-sync-io.patch coroutine-provenance.patch ../review/
+          printf '%s\n' 'Static checks only for candidate 166. Large disk Android execution remains unverified. Keep explicit opt-in, exact fixture, request bound, owner guard, original Bionic functions and existing application unchanged. No general runtime, Wine or performance approval.' > ../review/SCOPE.txt
+      - name: Retain review evidence only
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-large-disk-166-independent-review
+          path: review/
+          if-no-files-found: error
+          retention-days: 14

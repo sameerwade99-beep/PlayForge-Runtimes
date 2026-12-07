@@ -40,7 +40,24 @@ jobs:
           sha256sum -c SHA256SUMS
           echo '5398e7246f7c5207e88b3c34f9135da3def8f8dda61dede8682af0814d419bb7  qemu-fixed-sync-io-research' | sha256sum -c -
           test "$(stat -c %s qemu-fixed-sync-io-research)" = 67451840
-          cmp coroutine-provenance.patch ../previous-review/coroutine-provenance.patch
+          # diff -u includes build-dependent timestamps in its first two headers.
+          # Require the same header paths and every byte of the actual patch.
+          python3 - <<'PY'
+          from pathlib import Path
+          def canonical_patch(path):
+              lines=Path(path).read_bytes().splitlines(keepends=True)
+              assert len(lines)>2
+              for i,prefix in enumerate((b"--- ",b"+++ ")):
+                  assert lines[i].startswith(prefix) and b"\t" in lines[i]
+                  lines[i]=lines[i].split(b"\t",1)[0]+b"\n"
+              return b"".join(lines)
+          assert canonical_patch("coroutine-provenance.patch")==canonical_patch("../previous-review/coroutine-provenance.patch"), "Coroutine patch differs beyond header timestamps"
+          print("PLAYFORGE_COROUTINE_PATCH_CONTENT_MATCH")
+          PY
+          # Independently compare the complete resulting source, not just diff hunks.
+          tar -xJOf corresponding-source.tar.xz qemu-11.1.4/util/coroutine-sigaltstack.c > reviewed-coroutine.c
+          cmp reviewed-coroutine.c ../previous-review/reviewed-coroutine.c
+          echo PLAYFORGE_COROUTINE_SOURCE_IDENTICAL
           for f in qemu-fixed-sync-io-research manifest.json fixed-sync-io.patch coroutine-provenance.patch; do
             cmp "$f" "../compact/$f"
           done

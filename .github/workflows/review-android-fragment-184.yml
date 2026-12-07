@@ -1,0 +1,188 @@
+name: Review 184 - independently verify fixed-fixture request fragmentation
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/review-android-fragment-184.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Retrieve pinned 184 candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-11-1-4-android-fragment-184-candidate
+          run-id: 47946544127
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Retrieve separate 184 compact copy
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-fragment-184-compact-research
+          run-id: 47946544127
+          github-token: ${{ github.token }}
+          path: compact
+      - name: Retrieve exact independently reviewed 183 baseline
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-io-trace-183-independent-review
+          run-id: 47941332706
+          github-token: ${{ github.token }}
+          path: baseline
+      - name: Verify binary identity and unchanged execution restrictions
+        run: |
+          set -euo pipefail
+          cd candidate
+          sha256sum -c SHA256SUMS
+          echo '4ef21e2d082df86e89b845e53a11104be0147d1130e13f07a2abf60a6aa2f3bb  qemu-fixed-sync-io-research' | sha256sum -c -
+          test "$(stat -c %s qemu-fixed-sync-io-research)" = 67455840
+          for f in qemu-fixed-sync-io-research manifest.json fixed-sync-io.patch coroutine-provenance.patch owner-trace-177.patch io-trace-177.patch trace-177-markers.txt fragment-184.patch fragment-184-markers.txt; do
+            cmp "$f" "../compact/$f"
+          done
+          readelf -W -h -l -d qemu-fixed-sync-io-research > elf-review.txt
+          readelf -Ws qemu-fixed-sync-io-research > symbols-review.txt
+          strings qemu-fixed-sync-io-research > strings-review.txt
+          for marker in PLAYFORGE_CONTEXT_OWNERSHIP_REJECTED PLAYFORGE_CONTEXT_PROVENANCE PLAYFORGE_FIXED_SYNC_IO_ACTIVE PLAYFORGE_LARGE_BASE_SYNC_IO_ACTIVE PLAYFORGE_LARGE_DISK_PATH PLAYFORGE_177_REJECT_STACK PLAYFORGE_177_RAW_POOL_FALLBACK PLAYFORGE_183_RAW_REQUEST PLAYFORGE_184_FIXED_MAX_TRANSFER; do
+            grep -F "$marker" strings-review.txt
+          done
+          ! grep -F 'PLAYFORGE_184_HOST_RAW' strings-review.txt
+          for symbol in sigsetjmp siglongjmp backtrace dladdr; do
+            grep -E "UND.*$symbol" symbols-review.txt
+          done
+          python3 - <<'PY'
+          import json,re
+          from pathlib import Path
+          m=json.loads(Path("manifest.json").read_text())
+          expected={"build_commit":"e154f0bc5216a084c4d583c2f75114da2f976d0e","build_run":"47946544127","qemu":"11.1.4","abi":"arm64-v8a","ndk_api":34,"coroutine_backend":"sigaltstack","coroutine_pool":False,"cross_thread_restore_rejected":True,"bounded_rejection_backtrace":True,"raw_fallback_first_32_trace":True,"raw_request_metadata_first_32_trace":True,"fixed_sync_io_opt_in_research_only":True,"fixed_sync_io_default_enabled":False,"large_disk_explicit_path_required":True,"large_disk_same_inode_required":True,"large_disk_exact_size_bytes":8589934592,"max_sync_request_bytes":1048576,"fixed_fixture_block_max_transfer":1048576,"host_fragment_exact_write_readback":True,"large_disk_device_execution_verified":False,"guest_execution":False,"android_policy_changed":False,"interpreter_only":False,"bytes":67455840,"sha256":"4ef21e2d082df86e89b845e53a11104be0147d1130e13f07a2abf60a6aa2f3bb"}
+          for k,v in expected.items():
+              assert m[k]==v,(k,m[k],v)
+          e=Path("elf-review.txt").read_text()
+          assert "AArch64" in e and "/system/bin/linker64" in e and re.search(r"Type:\s+DYN\b",e)
+          assert not re.search(r"\b(?:RPATH|RUNPATH|TEXTREL)\b",e)
+          assert set(re.findall(r"Shared library: \[([^\]]+)\]",e))=={"libc.so","libdl.so","libm.so","libz.so"}
+          for line in e.splitlines():
+              if line.strip().startswith(("LOAD","GNU_STACK")):
+                  assert not re.search(r"\bRWE\b|\bRW E\b",line),line
+                  if line.strip().startswith("GNU_STACK"):
+                      assert not re.search(r"\bR E\b",line),line
+          conf=Path("config-host.h").read_text()
+          for key in ("CONFIG_KVM","CONFIG_TCG_INTERPRETER","CONFIG_COROUTINE_POOL"):
+              assert not re.search(r"^#define "+key+r"(?: 1)?$",conf,re.M)
+          print("PLAYFORGE_184_FRAGMENT_ELF_REVIEW_OK")
+          PY
+      - name: Compare full changed source with reviewed 183 and verify exact scope
+        run: |
+          set -euo pipefail
+          cd candidate
+          tar -xJOf corresponding-source.tar.xz qemu-11.1.4/util/coroutine-sigaltstack.c > reviewed-coroutine.c
+          tar -xJOf corresponding-source.tar.xz qemu-11.1.4/block/file-posix.c > reviewed-file-posix.c
+          tar -xJOf corresponding-source.tar.xz qemu-11.1.4/block/io.c > reviewed-block-io.c
+          cmp reviewed-coroutine.c ../baseline/reviewed-coroutine.c
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path("../baseline/reviewed-file-posix.c").read_text()
+          actual=Path("reviewed-file-posix.c").read_text()
+          def edit(a,b):
+              global s
+              assert s.count(a)==1,a
+              s=s.replace(a,b)
+          anchor="static void raw_refresh_limits(BlockDriverState *bs, Error **errp)\n{"
+          helper=r'''#if defined(__ANDROID__) || defined(PLAYFORGE_HOST_FRAGMENT_TEST)
+          /* Fixed private fixture only. No change to the synchronous I/O
+           * predicate or the coroutine owner guard. QEMU's existing block
+           * layer fragments normal reads/writes using bl.max_transfer. */
+          static bool pf_fragment_fixture(int fd)
+          {
+              struct stat st, expected;
+              const char *opt = getenv("PLAYFORGE_FIXED_SYNC_IO");
+              const char *large = getenv("PLAYFORGE_LARGE_DISK_PATH");
+              return opt && !strcmp(opt, "1") && large && large[0] == '/' &&
+                  fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+                  st.st_size == (8LL << 30) &&
+                  lstat(large, &expected) == 0 && S_ISREG(expected.st_mode) &&
+                  st.st_dev == expected.st_dev &&
+                  st.st_ino == expected.st_ino &&
+                  st.st_size == expected.st_size;
+          }
+          #endif
+
+          '''
+          edit(anchor,helper+anchor)
+          anchor="    raw_refresh_zoned_limits(bs, &st, errp);\n}"
+          addition=r'''    raw_refresh_zoned_limits(bs, &st, errp);
+          #if defined(__ANDROID__) || defined(PLAYFORGE_HOST_FRAGMENT_TEST)
+              if (pf_fragment_fixture(s->fd)) {
+                  if (bs->bl.request_alignment > (1U << 20)) {
+                      error_setg(errp, "Fixed fixture alignment exceeds bounded transfer");
+                      return;
+                  }
+                  bs->bl.max_transfer = MIN_NON_ZERO(bs->bl.max_transfer,
+                                                      1U << 20);
+                  fprintf(stderr, "PLAYFORGE_184_FIXED_MAX_TRANSFER bytes=%u\n",
+                          bs->bl.max_transfer);
+                  fflush(stderr);
+              }
+          #endif
+          }'''
+          edit(anchor,addition)
+          anchor="    assert(qiov->size == bytes);\n#ifdef __ANDROID__\n    if ((type == QEMU_AIO_READ"
+          host=r'''    assert(qiov->size == bytes);
+          #ifdef PLAYFORGE_HOST_FRAGMENT_TEST
+              if (pf_fragment_fixture(s->fd)) {
+                  fprintf(stderr, "PLAYFORGE_184_HOST_RAW op=%d bytes=%" PRIu64
+                          " offset=%" PRIu64 "\n", type, bytes, offset);
+              }
+          #endif
+          #ifdef __ANDROID__
+              if ((type == QEMU_AIO_READ'''
+          edit(anchor,host)
+          assert actual==s, "Unexpected source change outside three reviewed insertions"
+          assert actual.count("pf_fragment_fixture(s->fd)")==2
+          assert "bytes > (1U << 20)" in actual
+          assert "return thread_pool_submit_co(func, arg);" in actual
+          assert "st.st_size == (8LL << 30)" in actual
+          assert "st.st_ino == expected.st_ino" in actual
+          assert "lstat(large, &expected) == 0" in actual
+          assert "bs->bl.max_transfer = MIN_NON_ZERO(bs->bl.max_transfer," in actual
+          io=Path("reviewed-block-io.c").read_text()
+          assert io.count("max_transfer = QEMU_ALIGN_DOWN(MIN_NON_ZERO(bs->bl.max_transfer, INT_MAX),")==2
+          assert "dst->max_transfer = MIN_NON_ZERO(dst->max_transfer, src->max_transfer);" in io
+          assert "int num = MIN(bytes_remaining, max_transfer);" in io
+          assert "qiov_offset + bytes - bytes_remaining" in io
+          for n in ("owner-trace-177.patch","io-trace-177.patch"):
+              assert Path(n).read_text().splitlines()[2:]==Path("../baseline",n).read_text().splitlines()[2:],n
+          print("PLAYFORGE_184_FRAGMENT_SOURCE_DELTA_OK")
+          PY
+      - name: Verify host exact failed request and negative control evidence
+        run: |
+          set -euo pipefail
+          cd candidate
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          text=Path("fragment-host-positive.log").read_text()
+          assert "PLAYFORGE_184_FIXED_MAX_TRANSFER bytes=1048576" in text
+          rows=[tuple(map(int,m)) for m in re.findall(r"PLAYFORGE_184_HOST_RAW op=(\d+) bytes=(\d+) offset=(\d+)",text)]
+          expected=[(op,n,off) for op in (1,2) for off,n in [(4527616000,1048576),(4528664576,12288),(1048576,1048576),(2097152,1048576),(3145728,1048576)]]
+          assert rows and all(0<n<=1048576 for _,n,_ in rows)
+          assert sorted(rows)==sorted(expected),(rows,expected)
+          for name in ("disabled","other","symlink"):
+              t=Path(f"fragment-host-{name}.log").read_text()
+              assert t.strip() and "PLAYFORGE_184_FIXED_MAX_TRANSFER" not in t
+              assert "PLAYFORGE_184_HOST_RAW" not in t
+          print("PLAYFORGE_184_HOST_EVIDENCE_REVIEW_OK")
+          PY
+          mkdir -p ../review
+          cp manifest.json elf-review.txt symbols-review.txt reviewed-coroutine.c reviewed-file-posix.c reviewed-block-io.c owner-trace-177.patch io-trace-177.patch fragment-184.patch fragment-184-markers.txt fragment-host-*.log ../review/
+          printf '%s\n' 'Static source and ELF review plus retained host test evidence only. No Android execution or APK. Existing ownership guard, 1 MiB limit and explicit fixture scope remain. Other fallback paths are not fixed.' > ../review/SCOPE.txt
+      - name: Retain independent review evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-fragment-184-independent-review
+          path: review/
+          retention-days: 14
+          if-no-files-found: error

@@ -1,0 +1,165 @@
+name: Box64 ARM64 paired arithmetic and memory workloads (host only)
+on:
+  push:
+    paths:
+      - '.github/workflows/box64-arm64-fixed-workloads-research.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: box64-fixed-workloads-research
+  cancel-in-progress: false
+jobs:
+  host-dynarec:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Prepare ARM64 Linux host and fixed tools
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends git ca-certificates build-essential cmake ninja-build python3 binutils-x86-64-linux-gnu
+          mkdir -p "$RUNNER_TEMP/pf-box64-report" "$RUNNER_TEMP/pf-box64-home"
+      - name: Fetch exact previously used upstream Box64 revision
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/box64-source"
+          git -C "$RUNNER_TEMP/box64-source" remote add origin https://github.com/ptitSeb/box64.git
+          git -C "$RUNNER_TEMP/box64-source" fetch --depth=1 origin 50da984f1445908a92de56e2bee93ef6148464d2
+          git -C "$RUNNER_TEMP/box64-source" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/box64-source" rev-parse HEAD)" = 50da984f1445908a92de56e2bee93ef6148464d2
+          git -C "$RUNNER_TEMP/box64-source" rev-parse HEAD > "$RUNNER_TEMP/pf-box64-report/source-revision.txt"
+      - name: Build Linux ARM64 Box64 with dynarec enabled, no installation
+        run: |
+          set -euo pipefail
+          cmake -S "$RUNNER_TEMP/box64-source" -B "$RUNNER_TEMP/box64-build" -G Ninja -DARM64=ON -DARM_DYNAREC=ON -DBOX32=OFF -DBOX32_BINFMT=OFF -DHAVE_TRACE=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          grep -Fx 'ARM_DYNAREC:BOOL=ON' "$RUNNER_TEMP/box64-build/CMakeCache.txt"
+          cmake --build "$RUNNER_TEMP/box64-build" --parallel 4
+          test -x "$RUNNER_TEMP/box64-build/box64"
+          file "$RUNNER_TEMP/box64-build/box64" | tee "$RUNNER_TEMP/pf-box64-report/engine-file.txt"
+          sha256sum "$RUNNER_TEMP/box64-build/box64" > "$RUNNER_TEMP/pf-box64-report/engine-sha256.txt"
+      - name: Assemble three deterministic fixed x86_64 fixtures
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, subprocess
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])
+          out=root/"pf-box64-report"
+          for name,body in {
+              "sum1m": """
+              xor %rax,%rax
+              mov $1000000,%rcx
+              1: add %rcx,%rax
+              dec %rcx
+              jne 1b
+              movabs $500000500000,%rdx
+              cmp %rdx,%rax
+              jne failure
+              """,
+              "sum5m": """
+              xor %rax,%rax
+              mov $5000000,%rcx
+              1: add %rcx,%rax
+              dec %rcx
+              jne 1b
+              movabs $12500002500000,%rdx
+              cmp %rdx,%rax
+              jne failure
+              """,
+              "memory": """
+              lea buffer(%rip),%r8
+              xor %rcx,%rcx
+              1: mov %rcx,(%r8,%rcx,8)
+              inc %rcx
+              cmp $4096,%rcx
+              jne 1b
+              mov $256,%r9
+              xor %rax,%rax
+              2: xor %rcx,%rcx
+              3: add (%r8,%rcx,8),%rax
+              inc %rcx
+              cmp $4096,%rcx
+              jne 3b
+              dec %r9
+              jne 2b
+              movabs $2146959360,%rdx
+              cmp %rdx,%rax
+              jne failure
+              """
+          }.items():
+              src=out/(name+".S")
+              src.write_text(".section .text\n.global _start\n_start:\n"+body+"""
+              mov $1,%eax
+              mov $1,%edi
+              lea message(%rip),%rsi
+              mov $message_len,%edx
+              syscall
+              cmp $message_len,%rax
+              jne failure
+              xor %edi,%edi
+              jmp done
+              failure: mov $1,%edi
+              done: mov $60,%eax
+              syscall
+              .section .rodata
+              message: .ascii "PLAYFORGE_BOX64_FIXED_WORKLOAD_OK\n"
+              .set message_len, .-message
+              .section .bss
+              .balign 16
+              buffer: .skip 32768
+              .section .note.GNU-stack,"",@progbits
+              """)
+              obj=root/(name+".o")
+              elf=root/(name+".elf")
+              subprocess.run(["x86_64-linux-gnu-as","--64",str(src),"-o",str(obj)],check=True)
+              subprocess.run(["x86_64-linux-gnu-ld","-m","elf_x86_64","-static","-nostdlib","-z","noexecstack",str(obj),"-o",str(elf)],check=True)
+              headers=subprocess.check_output(["readelf","-h","-l",str(elf)],text=True)
+              assert "INTERP" not in headers
+              (out/(name+"-elf.txt")).write_text(headers)
+          PY
+      - name: Compare paired fixed workloads with warm-up and nine measurements per mode
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,statistics,subprocess,time
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])
+          engine=root/"box64-build/box64"
+          out=root/"pf-box64-report"
+          report={}
+          for name in ("sum1m","sum5m","memory"):
+              fixture=root/(name+".elf")
+              original=hashlib.sha256(fixture.read_bytes()).hexdigest()
+              runs={0:[],1:[]}
+              for i in range(10):
+                  for mode in ((0,1) if i%2==0 else (1,0)):
+                      env={"PATH":"/usr/bin:/bin","HOME":str(root/"pf-box64-home"),
+                           "LC_ALL":"C","BOX64_LOG":"1","BOX64_DYNAREC":str(mode)}
+                      start=time.monotonic_ns()
+                      p=subprocess.run([str(engine),str(fixture)],env=env,cwd=root,capture_output=True,timeout=20)
+                      ms=(time.monotonic_ns()-start)/1e6
+                      (out/f"{name}-{mode}-{i}.txt").write_bytes(p.stdout+b"\n--- stderr ---\n"+p.stderr)
+                      assert p.returncode==0,(name,mode,i,p.returncode)
+                      assert b"PLAYFORGE_BOX64_FIXED_WORKLOAD_OK" in p.stdout.splitlines()
+                      assert hashlib.sha256(fixture.read_bytes()).hexdigest()==original
+                      if i: runs[mode].append(ms)
+              med={m:statistics.median(v) for m,v in runs.items()}
+              report[name]={"fixture_sha256":original,"runs_ms":runs,"median_ms":med,
+                            "median_ratio_disabled_over_enabled":med[0]/med[1],
+                            "min_ms":{m:min(v) for m,v in runs.items()},
+                            "max_ms":{m:max(v) for m,v in runs.items()}}
+          summary={"scope":"Linux ARM64 host only; three static fixed workloads; one warm-up per mode excluded; alternating paired runs; process startup included",
+                   "results":report,"limitations":"Requested dynarec modes only; timing alone does not prove activation. No Android, Wine, GPU, external game or installable engine."}
+          (out/"summary.json").write_text(json.dumps(summary,indent=2)+"\n")
+          print(json.dumps(summary,indent=2))
+          print("PLAYFORGE_HOST_BOX64_PAIRED_WORKLOADS_OK")
+          PY
+      - name: Retain research reports and fixture source only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: box64-arm64-fixed-workloads-host-report
+          path: |
+            ${{ runner.temp }}/pf-box64-report/
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,212 @@
+name: QEMU Wine 11 fixed offline guest research
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/qemu-wine11-offline-research.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  wine-guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Retrieve exact successful Wine 11 candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: wine11-bookworm-candidate
+          run-id: 47436828733
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/wine11-candidate
+      - name: Prepare authenticated Debian x86_64 guest with reviewed Wine 11 candidate
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends debootstrap debian-archive-keyring cpio gcc libc6-dev gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 qemu-system-x86 python3
+          root="$RUNNER_TEMP/wine-root"
+          mkdir -p "$RUNNER_TEMP/wine-fixture"
+          sudo debootstrap --arch=amd64 --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.gpg bookworm "$root" https://deb.debian.org/debian
+          printf '#!/bin/sh\nexit 101\n' | sudo tee "$root/usr/sbin/policy-rc.d" >/dev/null
+          sudo chmod 755 "$root/usr/sbin/policy-rc.d"
+          sudo chroot "$root" apt-get update
+          sudo chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends wine64 wine util-linux xvfb xauth libx11-6 libxext6 libfreetype6 libfontconfig1 libvulkan1 libgl1 libxrender1 libxi6 libxcursor1 libxrandr2 libxfixes3 libdbus-1-3 libgnutls30 libasound2 libcups2 libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 libpulse0
+          sudo chroot "$root" dpkg-query -W > "$RUNNER_TEMP/wine-fixture/packages.tsv"
+          sudo chroot "$root" dpkg-query -W wine64 libwine wine
+          sudo chroot "$root" useradd -m -u 1000 -s /bin/sh pfprobe
+          candidate="$RUNNER_TEMP/wine11-candidate"
+          (cd "$candidate"; sha256sum -c SHA256SUMS; grep -Fx wine-11.0 wine-version.log)
+          cp "$candidate/SHA256SUMS" "$RUNNER_TEMP/wine-fixture/wine11-input.sha256"
+          cp "$candidate/WINE_SOURCE_COMMIT" "$RUNNER_TEMP/wine-fixture/WINE_SOURCE_COMMIT"
+          mkdir -p "$RUNNER_TEMP/wine11-stage"
+          python3 - "$candidate/wine-bookworm.tar.gz" "$RUNNER_TEMP/wine11-stage" <<'PY'
+          import pathlib, sys, tarfile
+          with tarfile.open(sys.argv[1], "r:gz") as t:
+              members=t.getmembers()
+              assert 0 < len(members) <= 100000
+              assert sum(m.size for m in members) <= 4 * 1024**3
+              for m in members:
+                  p=pathlib.PurePosixPath(m.name)
+                  assert p.parts and p.parts[0]=="wine-wow64" and not p.is_absolute() and ".." not in p.parts
+                  assert m.isfile() or m.isdir() or m.issym() or m.islnk()
+              t.extractall(sys.argv[2],members=members,filter="data")
+          PY
+          sudo mkdir -p "$root/github/home"
+          sudo cp -a "$RUNNER_TEMP/wine11-stage/wine-wow64" "$root/github/home/"
+          sudo chown -hR 0:0 "$root/github/home/wine-wow64"
+          sudo chmod -R go-w "$root/github/home/wine-wow64"
+          for f in wine wineserver wineboot; do test -x "$root/github/home/wine-wow64/bin/$f"; done
+          for arch in i386 x86_64; do
+            for dll in ntdll kernel32 kernelbase; do
+              test -s "$root/github/home/wine-wow64/lib/wine/$arch-windows/$dll.dll"
+            done
+          done
+          sudo chroot "$root" apt-get clean
+          sudo rm -rf "$root/var/lib/apt/lists/"*
+          sudo mkdir -p "$root/proc" "$root/sys" "$root/dev" "$root/run" "$root/tmp"
+          sudo chmod 1777 "$root/tmp"
+          sudo rm -f "$root/dev/console"
+          sudo mknod -m 600 "$root/dev/console" c 5 1
+          cat > "$RUNNER_TEMP/pf-win.c" <<'C'
+          #include <stdio.h>
+          int main(void) {
+            volatile int a=6,b=7;
+            if (a*b != 42) return 1;
+            puts(sizeof(void*) == 8 ? "PLAYFORGE_VM_PE64_ARITHMETIC_OK" : "PLAYFORGE_VM_PE32_ARITHMETIC_OK");
+            return 42;
+          }
+          C
+          x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/pf-win.c" -o "$RUNNER_TEMP/pf-win.exe"
+          file "$RUNNER_TEMP/pf-win.exe"
+          sudo install -m 644 "$RUNNER_TEMP/pf-win.exe" "$root/pf-win.exe"
+          i686-w64-mingw32-gcc -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/pf-win.c" -o "$RUNNER_TEMP/pf-win32.exe"
+          sudo install -m 644 "$RUNNER_TEMP/pf-win32.exe" "$root/pf-win32.exe"
+          cat > "$RUNNER_TEMP/poweroff.c" <<'C'
+          #include <sys/reboot.h>
+          #include <unistd.h>
+          #include <stdio.h>
+          int main(void) {
+            sync();
+            reboot(RB_POWER_OFF);
+            perror("poweroff");
+            for (;;) pause();
+          }
+          C
+          gcc -static -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/poweroff.c" -o "$RUNNER_TEMP/pf-poweroff"
+          sudo install -m 755 "$RUNNER_TEMP/pf-poweroff" "$root/pf-poweroff"
+          cat > "$RUNNER_TEMP/init" <<'SH'
+          #!/bin/sh
+          set -eu
+          trap 'echo PLAYFORGE_VM_WINE_FAILED; exec /pf-poweroff' EXIT
+          mount -t proc proc /proc
+          mount -t sysfs sysfs /sys
+          mount -t devtmpfs devtmpfs /dev
+          mount -t tmpfs -o mode=755 tmpfs /run
+          test "$(uname -m)" = x86_64
+          echo "Guest kernel: $(uname -srmo)"
+          echo PLAYFORGE_VM_LINUX_USERSPACE_OK
+          mount -t tmpfs -o size=3G,mode=700,uid=1000,gid=1000 tmpfs /home/pfprobe
+          mount -t tmpfs -o size=256M,mode=1777 tmpfs /tmp
+          setpriv --reuid=1000 --regid=1000 --clear-groups Xvfb :99 -screen 0 640x480x24 -nolisten tcp > /tmp/pf-xvfb.log 2>&1 &
+          tries=0
+          while ! test -S /tmp/.X11-unix/X99; do
+            tries=$((tries+1)); test "$tries" -lt 60; sleep 1
+          done
+          run_wine() {
+            timeout -k 10 420 setpriv --reuid=1000 --regid=1000 --clear-groups env -i \
+              HOME=/home/pfprobe USER=pfprobe LOGNAME=pfprobe PATH=/github/home/wine-wow64/bin:/usr/bin:/bin \
+              LC_ALL=C WINEPREFIX=/home/pfprobe/prefix \
+              WINEDEBUG=-all,err+all WINEDLLOVERRIDES=mscoree,mshtml= DISPLAY=:99 "$@"
+          }
+          version=$(run_wine /github/home/wine-wow64/bin/wine --version)
+          printf "%s\n" "$version"
+          test "$version" = wine-11.0
+          echo PLAYFORGE_VM_WINE_VERSION_OK
+          run_wine /github/home/wine-wow64/bin/wine wineboot.exe --init
+          run_wine /github/home/wine-wow64/bin/wineserver -w
+          test -s /home/pfprobe/prefix/system.reg
+          for dir in system32 syswow64; do
+            for dll in ntdll kernel32 kernelbase; do
+              test -s "/home/pfprobe/prefix/drive_c/windows/$dir/$dll.dll"
+            done
+          done
+          echo PLAYFORGE_VM_WINE_PREFIX_OK
+          run_wine /github/home/wine-wow64/bin/wine cmd.exe /c echo PLAYFORGE_VM_WINDOWS_CMD_OK
+          rc=0
+          run_wine /github/home/wine-wow64/bin/wine /pf-win.exe || rc=$?
+          test "$rc" = 42
+          rc=0
+          run_wine /github/home/wine-wow64/bin/wine /pf-win32.exe || rc=$?
+          test "$rc" = 42
+          run_wine /github/home/wine-wow64/bin/wineserver -w
+          echo PLAYFORGE_VM_WINE_FIXED_TESTS_OK
+          trap - EXIT
+          exec /pf-poweroff
+          SH
+          sudo install -m 755 "$RUNNER_TEMP/init" "$root/init"
+          cp "$RUNNER_TEMP/init" "$RUNNER_TEMP/pf-win.c" "$RUNNER_TEMP/poweroff.c" "$RUNNER_TEMP/wine-fixture/"
+          # Preserve package ownership, including the unprivileged guest home.
+          (cd "$root"; sudo find . -xdev -print0 | sort -z | sudo cpio --null -o -H newc --quiet) | gzip -1 -n > "$RUNNER_TEMP/wine-fixture/wine-initramfs.cpio.gz"
+          cd "$RUNNER_TEMP/wine-fixture"
+          sha256sum wine-initramfs.cpio.gz packages.tsv init pf-win.c poweroff.c wine11-input.sha256 WINE_SOURCE_COMMIT > SHA256SUMS
+          du -h wine-initramfs.cpio.gz
+      - name: Retrieve the exact reviewed guest and minimal firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: android-linux-guest-review
+          run-id: 47555134013
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/review
+      - name: Verify independent fixed hashes
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/report"
+          cd "$RUNNER_TEMP/review"
+          printf '%s\n' \
+            '83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd  guest/bzImage' \
+            'bc6ff688c2c39364b3cdf2b19fc9f29559ae20cb0fcf2dd4126fa76664dbc537  guest/initramfs.cpio.gz' \
+            'ae6f6aa973aaccc143f57aa960fb035fd9de4daee4ad0cd713322f8c259e7650  firmware/bios-256k.bin' \
+            '1ecfb26c19da9dc00cdec0d0d738db69aeea4f1231c0c0ffc483ff69b3cda6ce  firmware/linuxboot.bin' \
+            '9c49e255340c78fc12e54ed043462bca02fb7fca29b7cfab62ff88a5344b6950  firmware/linuxboot_dma.bin' > "$RUNNER_TEMP/report/guest-pins.txt"
+          sha256sum -c "$RUNNER_TEMP/report/guest-pins.txt"
+          test "$(find firmware -maxdepth 1 -type f | wc -l)" = 3
+          cp guest/package.txt "$RUNNER_TEMP/report/guest-package.txt"
+          cp REVIEW.txt "$RUNNER_TEMP/report/review-limitations.txt"
+          echo PLAYFORGE_MINIMAL_FIRMWARE_PIN_OK
+      - name: Verify fixture and boot offline Wine 11 console tests
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wine-fixture"
+          sha256sum -c SHA256SUMS
+          cp SHA256SUMS packages.tsv init pf-win.c poweroff.c wine11-input.sha256 WINE_SOURCE_COMMIT "$RUNNER_TEMP/report/"
+          root="$RUNNER_TEMP/review"
+          log="$RUNNER_TEMP/report"
+          set +e
+          /usr/bin/time -v -o "$log/wine-resources.txt" timeout 900 qemu-system-x86_64 \
+            -no-user-config -L "$root/firmware" -bios "$root/firmware/bios-256k.bin" \
+            -machine pc,accel=tcg -cpu max -smp 2 -m 6144 \
+            -nodefaults -display none -monitor none -serial stdio -nic none -no-reboot \
+            -global apic.vapic=off \
+            -kernel "$root/guest/bzImage" -initrd "$RUNNER_TEMP/wine-fixture/wine-initramfs.cpio.gz" \
+            -append "console=ttyS0 rdinit=/init panic=1" > "$log/wine-guest.log" 2>&1
+          rc=$?
+          set -e
+          echo "QEMU exit: $rc" | tee "$log/exit.txt"
+          tail -n 120 "$log/wine-guest.log"
+          cat "$log/wine-resources.txt"
+          test "$rc" = 0
+          tr -d '\r' < "$log/wine-guest.log" > "$log/normalized.log"
+          for marker in PLAYFORGE_VM_LINUX_USERSPACE_OK PLAYFORGE_VM_WINE_VERSION_OK PLAYFORGE_VM_WINE_PREFIX_OK PLAYFORGE_VM_WINDOWS_CMD_OK PLAYFORGE_VM_PE64_ARITHMETIC_OK PLAYFORGE_VM_PE32_ARITHMETIC_OK PLAYFORGE_VM_WINE_FIXED_TESTS_OK; do
+            grep -Fx "$marker" "$log/normalized.log"
+          done
+          ! grep -E 'Kernel panic|PLAYFORGE_VM_WINE_FAILED' "$log/normalized.log"
+          echo PLAYFORGE_WINE11_QEMU_HOST_OK
+          echo 'Wine 11 fixed console probes in offline QEMU on x86_64 Linux host only. No Android execution, GPU, arbitrary EXE, distribution or Android policy changes.'
+      - name: Retain research logs only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-wine11-offline-research-report
+          path: ${{ runner.temp }}/report/
+          retention-days: 14

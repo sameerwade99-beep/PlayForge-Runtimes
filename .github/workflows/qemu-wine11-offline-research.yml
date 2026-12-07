@@ -10,8 +10,28 @@ permissions:
 jobs:
   wine-guest:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
+      - name: Build pinned upstream QEMU 10.2.0 for host-only compatibility research
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/report"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config ninja-build python3-venv libglib2.0-dev libpixman-1-dev libfdt-dev curl xz-utils
+          cd "$RUNNER_TEMP"
+          curl --fail --show-error --silent --location --retry 3 https://download.qemu.org/qemu-10.2.0.tar.xz -o qemu-10.2.0.tar.xz
+          printf '%s\n' '9e30ad1b8b9f7b4463001582d1ab297f39cfccea5d08540c0ca6d6672785883a  qemu-10.2.0.tar.xz' | tee "$RUNNER_TEMP/report/qemu-source.sha256" | sha256sum -c -
+          tar -xf qemu-10.2.0.tar.xz
+          mkdir -p "$RUNNER_TEMP/qemu-host-build"
+          cd "$RUNNER_TEMP/qemu-host-build"
+          # Upstream IRET/SMAP fix: 0bd385e7e3c33e987d7a8879918be6df7b111ac4.
+          # Keep guest CPU and protection flags unchanged.
+          "$RUNNER_TEMP/qemu-10.2.0/configure" --target-list=x86_64-softmmu --disable-download --disable-docs --disable-werror --disable-guest-agent --disable-tools 2>&1 | tee "$RUNNER_TEMP/report/qemu-configure.log"
+          ninja -j 4 qemu-system-x86_64 2>&1 | tee "$RUNNER_TEMP/report/qemu-build.log"
+          ./qemu-system-x86_64 --version | tee "$RUNNER_TEMP/report/qemu-host-version.txt"
+          grep -E '^QEMU emulator version 10\.2\.0([[:space:]]|$)' "$RUNNER_TEMP/report/qemu-host-version.txt"
+          sha256sum qemu-system-x86_64 > "$RUNNER_TEMP/report/qemu-host-binary.sha256"
+          echo PLAYFORGE_QEMU_10_2_HOST_BUILD_OK
       - name: Retrieve exact successful Wine 11 candidate
         uses: actions/download-artifact@v4
         with:
@@ -194,7 +214,7 @@ jobs:
           root="$RUNNER_TEMP/review"
           log="$RUNNER_TEMP/report"
           set +e
-          /usr/bin/time -v -o "$log/wine-resources.txt" timeout 900 qemu-system-x86_64 \
+          /usr/bin/time -v -o "$log/wine-resources.txt" timeout 900 "$RUNNER_TEMP/qemu-host-build/qemu-system-x86_64" \
             -no-user-config -L "$root/firmware" -bios "$root/firmware/bios-256k.bin" \
             -machine pc,accel=tcg -cpu max -smp 2 -m 6144 \
             -nodefaults -display none -monitor none -serial stdio -nic none -no-reboot \
@@ -208,7 +228,7 @@ jobs:
           cat "$log/wine-resources.txt"
           test "$rc" = 0
           tr -d '\r' < "$log/wine-guest.log" > "$log/normalized.log"
-          if grep -E 'Initramfs unpacking failed|Kernel panic|PLAYFORGE_VM_WINE_FAILED' "$log/normalized.log"; then
+          if grep -E 'Initramfs unpacking failed|Kernel panic|Oops:|BUG: unable to handle page fault|PLAYFORGE_VM_WINE_FAILED' "$log/normalized.log"; then
             echo "Guest boot or Wine failure detected despite QEMU exit status"
             exit 1
           fi

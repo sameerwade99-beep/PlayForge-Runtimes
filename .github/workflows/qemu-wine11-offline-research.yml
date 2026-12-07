@@ -227,13 +227,26 @@ jobs:
           tail -n 120 "$log/wine-guest.log"
           cat "$log/wine-resources.txt"
           test "$rc" = 0
-          tr -d '\r' < "$log/wine-guest.log" > "$log/normalized.log"
+          # Remove only the observed Wine cursor visibility sequences and CR.
+          # Preserve all other bytes, line boundaries and raw guest logs.
+          python3 - "$log/wine-guest.log" "$log/normalized.log" <<'PY'
+          import pathlib, re, sys
+          def normalize(data):
+              return re.sub(rb'\x1b\[\?25[lh]', b'', data).replace(b'\r', b'')
+          assert normalize(b'\x1b[?25lP\x1b[?25hASS\r\n') == b'PASS\n'
+          assert normalize(b'prefix PASS suffix\n') == b'prefix PASS suffix\n'
+          assert normalize(b'\x1b[?25lPLAYFORGE_VM_WINE_FAILED\x1b[?25h\r\n') == b'PLAYFORGE_VM_WINE_FAILED\n'
+          assert normalize(b'Kernel panic\nOops:\n') == b'Kernel panic\nOops:\n'
+          assert normalize(b'\x1b[2Jother\n') == b'\x1b[2Jother\n'
+          pathlib.Path(sys.argv[2]).write_bytes(normalize(pathlib.Path(sys.argv[1]).read_bytes()))
+          PY
+          echo PLAYFORGE_LOG_NORMALIZATION_OK
           if grep -E 'Initramfs unpacking failed|Kernel panic|Oops:|BUG: unable to handle page fault|PLAYFORGE_VM_WINE_FAILED' "$log/normalized.log"; then
             echo "Guest boot or Wine failure detected despite QEMU exit status"
             exit 1
           fi
           for marker in PLAYFORGE_VM_LINUX_USERSPACE_OK PLAYFORGE_VM_WINE_VERSION_OK PLAYFORGE_VM_WINE_PREFIX_OK PLAYFORGE_VM_WINDOWS_CMD_OK PLAYFORGE_VM_PE64_ARITHMETIC_OK PLAYFORGE_VM_PE32_ARITHMETIC_OK PLAYFORGE_VM_WINE_FIXED_TESTS_OK; do
-            grep -Fx "$marker" "$log/normalized.log"
+            grep -Fx "$marker" "$log/normalized.log" || { echo "Missing required marker: $marker"; exit 1; }
           done
           echo PLAYFORGE_WINE11_QEMU_HOST_OK
           echo 'Wine 11 fixed console probes in offline QEMU on x86_64 Linux host only. No Android execution, GPU, arbitrary EXE, distribution or Android policy changes.'

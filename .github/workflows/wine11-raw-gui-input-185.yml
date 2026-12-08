@@ -189,21 +189,58 @@ jobs:
           #include <stdio.h>
           #include <string.h>
           typedef struct _XDisplay Display;
+          typedef unsigned long Window;
+          static int xerror;
+          static int on_error(Display *d, void *event) {
+              (void)d; (void)event; xerror=1;
+              return 0;
+          }
+          static int fail(int rc,const char *stage) {
+              const char *detail=dlerror();
+              fprintf(stderr,"PF_INPUT_185_HELPER_FAILED rc=%d stage=%s detail=%s\n",rc,stage,detail?detail:"none");
+              return rc;
+          }
           int main(int argc, char **argv) {
-              if (argc!=2 || strcmp(argv[1],"fixed-click")) return 2;
+              if (argc!=2 || (strcmp(argv[1],"fixed-click") && strcmp(argv[1],"preflight"))) return fail(2,"arguments");
+              int preflight=!strcmp(argv[1],"preflight");
               void *x=dlopen("libX11.so.6",RTLD_NOW|RTLD_GLOBAL);
-              void *t=dlopen("libXtst.so.6",RTLD_NOW);
-              if (!x || !t) return 3;
+              if (!x) return fail(3,"load-x11");
+              void *t=dlopen("/pf-input-libs/libXtst.so.6",RTLD_NOW|RTLD_LOCAL);
+              if (!t) return fail(3,"load-pinned-xtst");
               Display *(*open_display)(const char*)=dlsym(x,"XOpenDisplay");
               int (*sync_display)(Display*,int)=dlsym(x,"XSync");
               int (*close_display)(Display*)=dlsym(x,"XCloseDisplay");
+              int (*(*set_handler)(int (*)(Display*,void*)))(Display*,void*)=dlsym(x,"XSetErrorHandler");
+              Window (*root_window)(Display*)=dlsym(x,"XDefaultRootWindow");
+              int (*query_pointer)(Display*,Window,Window*,Window*,int*,int*,int*,int*,unsigned int*)=dlsym(x,"XQueryPointer");
+              int (*query_extension)(Display*,int*,int*,int*,int*)=dlsym(t,"XTestQueryExtension");
               int (*motion)(Display*,int,int,int,unsigned long)=dlsym(t,"XTestFakeMotionEvent");
               int (*button)(Display*,unsigned int,int,unsigned long)=dlsym(t,"XTestFakeButtonEvent");
-              if (!open_display || !sync_display || !close_display || !motion || !button) return 4;
+              if (!open_display || !sync_display || !close_display || !set_handler || !root_window || !query_pointer || !query_extension || !motion || !button) return fail(4,"symbols");
               Display *d=open_display(":99");
-              if (!d) return 5;
-              if (!motion(d,0,70,65,0) || !button(d,1,1,0) || !button(d,1,0,0)) return 6;
+              if (!d) return fail(5,"open-display");
+              set_handler(on_error);
+              int ev=0,err=0,major=0,minor=0;
+              if (!query_extension(d,&ev,&err,&major,&minor) || major<2) return fail(7,"xtest-extension");
               sync_display(d,0);
+              if (xerror) return fail(8,"xtest-query-xerror");
+              if (preflight) {
+                  printf("PF_INPUT_185_XTEST_PREFLIGHT_OK version=%d.%d\n",major,minor);
+                  close_display(d);
+                  return 0;
+              }
+              if (!motion(d,0,70,65,0)) return fail(6,"motion");
+              sync_display(d,0);
+              Window root=0,child=0;
+              int rx=0,ry=0,wx=0,wy=0;
+              unsigned int mask=0;
+              if (xerror || !query_pointer(d,root_window(d),&root,&child,&rx,&ry,&wx,&wy,&mask) || rx!=70 || ry!=65 || (mask&256u))
+                  return fail(9,"pointer-position");
+              if (!button(d,1,1,0)) return fail(6,"button-down");
+              sync_display(d,0);
+              if (!button(d,1,0,0)) return fail(6,"button-up");
+              sync_display(d,0);
+              if (xerror) return fail(8,"button-xerror");
               close_display(d);
               puts("PF_INPUT_185_XTEST_SENT");
               return 0;
@@ -216,6 +253,46 @@ jobs:
           x86_64-linux-gnu-readelf -h "$RUNNER_TEMP/pf-xwd" | grep -F 'Advanced Micro Devices X86-64'
           cp "$RUNNER_TEMP/pf-gui.c" "$RUNNER_TEMP/pf-xwd.c" "$RUNNER_TEMP/report/"
           echo PLAYFORGE_GUI_173_PROBES_COMPILED_OK
+      - name: Pin missing Debian 12 XTEST library and audit guest ABI before QEMU build
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/wine-fixture"
+          (cd "$fixture"; sha256sum -c BUNDLE_SHA256SUMS)
+          grep -E '^libc6:amd64[[:space:]]+2\.36-' "$fixture/packages.tsv"
+          for p in libx11-6 libxext6 libxi6; do
+            grep -E "^$p:amd64[[:space:]]" "$fixture/packages.tsv"
+          done
+          ! grep -E '^libxtst6(:amd64)?[[:space:]]' "$fixture/packages.tsv"
+          mkdir -p "$RUNNER_TEMP/xtst-deb" "$RUNNER_TEMP/report"
+          pkg="$RUNNER_TEMP/xtst-deb/libxtst6_1.2.3-1.1_amd64.deb"
+          curl --fail --location --retry 3 --max-time 60 'https://deb.debian.org/debian/pool/main/libx/libxtst/libxtst6_1.2.3-1.1_amd64.deb' -o "$pkg"
+          echo "be67f1efe7cd3dbe9dc0d717e0a8c0959cc663950aa15a42636ab90b134f9cb5  $pkg" | sha256sum -c -
+          test "$(dpkg-deb -f "$pkg" Architecture)" = amd64
+          test "$(dpkg-deb -f "$pkg" Version)" = '2:1.2.3-1.1'
+          dpkg-deb -x "$pkg" "$RUNNER_TEMP/xtst-deb/root"
+          lib=$(readlink -f "$RUNNER_TEMP/xtst-deb/root/usr/lib/x86_64-linux-gnu/libXtst.so.6")
+          test -f "$lib"
+          install -m 0644 "$lib" "$RUNNER_TEMP/xtst-deb/libXtst.so.6"
+          x86_64-linux-gnu-readelf -W -h -d -V "$lib" > "$RUNNER_TEMP/report/xtst-elf.txt"
+          x86_64-linux-gnu-readelf -W -h -l -d -V "$RUNNER_TEMP/pf-input" > "$RUNNER_TEMP/report/input-elf.txt"
+          python3 - "$RUNNER_TEMP/report" <<'PY'
+          from pathlib import Path
+          import re,sys
+          p=Path(sys.argv[1])
+          for n in ("xtst-elf.txt","input-elf.txt"):
+              s=(p/n).read_text()
+              assert "Advanced Micro Devices X86-64" in s
+              assert not re.search(r"\b(?:RPATH|RUNPATH|TEXTREL)\b",s)
+              versions=[tuple(map(int,v.split("."))) for v in re.findall(r"GLIBC_(\d+(?:\.\d+)+)",s)]
+              assert versions and all(v[:2]<=(2,36) for v in versions),versions
+              deps=set(re.findall(r"Shared library: \[([^\]]+)\]",s))
+              assert deps <= {"libc.so.6","libdl.so.2","libX11.so.6","libXext.so.6","libXi.so.6"},deps
+          print("PLAYFORGE_185_INPUT_DEPENDENCY_ABI_OK")
+          PY
+          cp "$pkg" "$RUNNER_TEMP/report/"
+          cp "$RUNNER_TEMP/xtst-deb/root/usr/share/doc/libxtst6/copyright" "$RUNNER_TEMP/report/libxtst6-copyright.txt"
+          sha256sum "$RUNNER_TEMP/xtst-deb/libXtst.so.6" | tee "$RUNNER_TEMP/report/xtst-library.sha256"
+          echo PLAYFORGE_185_INPUT_DEPENDENCY_PIN_OK
       - name: Acquire pinned upstream QEMU source
         run: |
           set -euo pipefail
@@ -290,6 +367,13 @@ jobs:
           final="run_wine /github/home/wine-wow64/bin/wineserver -w\necho PLAYFORGE_VM_WINE_FIXED_TESTS_OK"
           assert s.count(final)==1
           extra="""echo PLAYFORGE_VM_XVFB_OK
+          input_helper() {
+            timeout -k 2 10 setpriv --reuid=1000 --regid=1000 --clear-groups env -i HOME=/home/pfprobe USER=pfprobe LOGNAME=pfprobe PATH=/usr/bin:/bin LC_ALL=C DISPLAY=:99 /pf-input "$@"
+          }
+          input_rc=0
+          input_helper preflight || input_rc=$?
+          echo "PF_INPUT_185_PREFLIGHT_STATUS rc=$input_rc"
+          test "$input_rc" = 0
           for i in $(seq 0 59); do
             test ! -e "/home/pfprobe/gui-ack-$i"
             test ! -e "/home/pfprobe/pf-gui-capture-$i.ppm"
@@ -318,7 +402,10 @@ jobs:
               test "$command" = PF_CLICK_185
               echo PF_INPUT_185_TOKEN_ACCEPTED
               exec 3>&-
-              setpriv --reuid=1000 --regid=1000 --clear-groups /pf-input fixed-click
+              input_rc=0
+              input_helper fixed-click || input_rc=$?
+              echo "PF_INPUT_185_CLICK_STATUS rc=$input_rc"
+              test "$input_rc" = 0
             fi
           done
           wait "$gui"
@@ -336,6 +423,8 @@ jobs:
           install -m 644 "$RUNNER_TEMP/pf-gui.exe" "$overlay/pf-overlay/pf-gui.exe"
           install -m 755 "$RUNNER_TEMP/pf-xwd" "$overlay/pf-overlay/pf-xwd"
           install -m 755 "$RUNNER_TEMP/pf-input" "$overlay/pf-overlay/pf-input"
+          mkdir -m 755 "$overlay/pf-overlay/pf-input-libs"
+          install -m 644 "$RUNNER_TEMP/xtst-deb/libXtst.so.6" "$overlay/pf-overlay/pf-input-libs/libXtst.so.6"
           python3 - "$fixture/root-bootstrap-init" "$overlay/init" <<'PY'
           import pathlib,sys
           s=pathlib.Path(sys.argv[1]).read_text()
@@ -346,6 +435,7 @@ jobs:
           test ! -e /newroot/pf-gui.exe
           test ! -e /newroot/pf-xwd
           test ! -e /newroot/pf-input
+          test ! -e /newroot/pf-input-libs
           /bin/busybox cp /pf-overlay/init-gui /newroot/init
           /bin/busybox chmod 0755 /newroot/init
           /bin/busybox cp /pf-overlay/pf-gui.exe /newroot/pf-gui.exe
@@ -353,6 +443,10 @@ jobs:
           /bin/busybox cp /pf-overlay/pf-xwd /newroot/pf-xwd
           /bin/busybox cp /pf-overlay/pf-input /newroot/pf-input
           /bin/busybox chmod 0755 /newroot/pf-input
+          /bin/busybox mkdir -m 0755 /newroot/pf-input-libs
+          /bin/busybox cp /pf-overlay/pf-input-libs/libXtst.so.6 /newroot/pf-input-libs/libXtst.so.6
+          /bin/busybox chmod 0644 /newroot/pf-input-libs/libXtst.so.6
+          /bin/busybox cmp /pf-overlay/pf-input-libs/libXtst.so.6 /newroot/pf-input-libs/libXtst.so.6
           /bin/busybox chmod 0755 /newroot/pf-xwd
           /bin/busybox cmp /pf-overlay/init-gui /newroot/init
           /bin/busybox cmp /pf-overlay/pf-gui.exe /newroot/pf-gui.exe
@@ -439,6 +533,7 @@ jobs:
           PY
           wait "$vm" || { tail -n 80 "$log"; exit 1; }
           trap - EXIT
+          grep -E "^PF_INPUT_185_|^PLAYFORGE_VM_" "$log" || true
           tail -n 25 "$log"
           python3 - "$RUNNER_TEMP/report/gui173-guest.log" <<'PY'
           import pathlib,re,sys
@@ -457,6 +552,10 @@ jobs:
           assert all(s.splitlines().count(v)==1 for v in events),events
           assert [s.splitlines().index(v) for v in events]==sorted(s.splitlines().index(v) for v in events)
           assert s.splitlines().count("PF_INPUT_185_XTEST_SENT")==1
+          assert s.splitlines().count("PF_INPUT_185_PREFLIGHT_STATUS rc=0")==1
+          assert s.splitlines().count("PF_INPUT_185_CLICK_STATUS rc=0")==1
+          assert len(re.findall(r"^PF_INPUT_185_XTEST_PREFLIGHT_OK version=\d+\.\d+$",s,re.M))==1
+          assert not re.search(r"PF_INPUT_185_HELPER_FAILED",s)
           assert s.splitlines().count("PF_INPUT_185_READ_STATUS rc=0 length=12")==1
           assert "reboot: Power down" in s
           assert not re.search(r"Kernel panic|Oops:|BUG: unable to handle page fault|PLAYFORGE_VM_WINE_FAILED|boot event wait timed out|No space left on device|PLAYFORGE_CONTEXT_OWNERSHIP_REJECTED",s,re.I)

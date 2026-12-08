@@ -943,7 +943,7 @@ jobs:
           sleep 2
           kill -0 "$recorder"
           cp /tmp/pf-fb/Xvfb_screen0 /home/pfprobe/pf191/left.xwd
-          echo PF195_LEFT_LEFTTURE_OK
+          echo PF195_LEFT_CAPTURE_OK
           game_evidence_frame left
           exec 3<>/dev/ttyS1
           stty raw -echo clocal -hupcl 115200 min 1 time 0 <&3
@@ -961,7 +961,7 @@ jobs:
           sleep 2
           kill -0 "$recorder"
           cp /tmp/pf-fb/Xvfb_screen0 /home/pfprobe/pf191/right.xwd
-          echo PF195_RIGHT_RIGHTTURE_OK
+          echo PF195_RIGHT_CAPTURE_OK
           game_evidence_frame right
           input_helper game-record-quit
           recorder_rc=0

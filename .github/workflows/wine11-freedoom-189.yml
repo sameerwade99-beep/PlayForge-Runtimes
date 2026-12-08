@@ -317,7 +317,7 @@ jobs:
           echo '3f9b264f3e3ce503b4fb7f6bdcb1f419d93c7b546f4df3e874dd878db9688f59  freedoom.zip' > freedoom.sha256
           sha256sum -c freedoom.sha256
           python3 - <<'PY'
-          import zipfile,pathlib,struct,re,stat
+          import zipfile,pathlib,struct,re,stat,hashlib,json,os
           p=pathlib.Path("payload")
           with zipfile.ZipFile("engine.zip") as z:
               members=[x for x in z.infolist() if pathlib.PurePosixPath(x.filename).name.lower()=="chocolate-doom.exe"]
@@ -346,11 +346,30 @@ jobs:
               if name.rstrip(b"\0") in (b"DEMO1",b"DEMO2",b"DEMO3"):
                   assert pos+n<=len(w)
                   d=w[pos:pos+n]
-                  if len(d)>=1400 and d[0] in (109,111) and d[-1]==128:
-                      demos.append(d)
-          assert demos,"No sufficiently long compatible built-in demo"
+                  # Vanilla v109 or longtics v111: 13-byte header, single player.
+                  if len(d)<14 or d[0] not in (109,111) or d[-1]!=0x80:
+                      continue
+                  if d[4]!=0 or d[8]!=0 or d[9:13]!=bytes((1,0,0,0)):
+                      continue
+                  stride=5 if d[0]==111 else 4
+                  body=d[13:-1]
+                  if len(body)%stride or any(body[j]==0x80 for j in range(0,len(body),stride)):
+                      continue
+                  if len(body)//stride>=300:
+                      demos.append((d,stride))
+          assert demos,"No compatible single-player demo with >=300 complete tics"
+          d,stride=max(demos,key=lambda x:len(x[0])//x[1])
+          original_tics=(len(d)-14)//stride
+          tics=min(420,original_tics)
+          # Preserve original header and complete recorded commands, then legal end marker.
+          bounded=d[:13+tics*stride]+b"\x80"
+          assert bounded[:13]==d[:13] and bounded[13:-1]==d[13:13+tics*stride]
+          assert len(bounded)==14+tics*stride and 300<=tics<=420
           (p/"freedoom1.wad").write_bytes(w)
-          (p/"demo.lmp").write_bytes(max(demos,key=len))
+          (p/"demo.lmp").write_bytes(bounded)
+          proof={"version":d[0],"stride":stride,"original_tics":original_tics,"bounded_tics":tics,"original_demo_sha256":hashlib.sha256(d).hexdigest(),"bounded_demo_sha256":hashlib.sha256(bounded).hexdigest()}
+          (pathlib.Path(os.environ["RUNNER_TEMP"])/"report"/"189-demo-scope.json").write_text(json.dumps(proof,indent=2)+"\n")
+          print("PLAYFORGE_189_BOUNDED_DEMO_OK",json.dumps(proof,sort_keys=True))
           print("PLAYFORGE_189_PINNED_GAME_DATA_OK")
           PY
           x86_64-w64-mingw32-objdump -f payload/chocolate-doom.exe | grep -F 'pei-x86-64'
@@ -410,13 +429,17 @@ jobs:
               if(found) {
                   if(proof("Z:\\home\\pfprobe\\pf189\\window-ready.tmp",
                            "Z:\\home\\pfprobe\\pf189\\window-ready",pid)) {
-                      if(WaitForSingleObject(pi.hProcess,120000)==WAIT_OBJECT_0) {
+                      DWORD wait_status=WaitForSingleObject(pi.hProcess,120000);
+                      if(wait_status==WAIT_OBJECT_0) {
                           DWORD code=1;
                           if(GetExitCodeProcess(pi.hProcess,&code)) {
                               fprintf(stderr,"PF189_GAME_PROCESS_EXIT code=%lu\n",(unsigned long)code);
                               fflush(stderr);
                               if(code==0) result=0;
                           }
+                      } else {
+                          fprintf(stderr,"PF189_GAME_WAIT_FAILED status=%lu\n",(unsigned long)wait_status);
+                          fflush(stderr);
                       }
                   }
               }
@@ -569,7 +592,10 @@ jobs:
             test "$(stat -c %s "/home/pfprobe/pf189/game-$i.xwd")" -le 2097152
             echo "PF189_GAME_CAPTURE index=$i"
           done
-          wait "$observer"
+          observer_rc=0
+          wait "$observer" || observer_rc=$?
+          echo "PF189_OBSERVER_EXIT rc=$observer_rc"
+          test "$observer_rc" -eq 0
           cmp /home/pfprobe/pf189/window-ready /home/pfprobe/pf189/window-closed
           grep -Eq '^force_software_renderer[[:space:]]+1[[:space:]]*$' /home/pfprobe/pf189/software.cfg
           echo PF189_SOFTWARE_CONFIG_RETAINED
@@ -709,7 +735,11 @@ jobs:
           PY
           wait "$vm" || { tail -n 80 "$log"; exit 1; }
           trap - EXIT
-          grep -E "^PF_INPUT_185_|^PLAYFORGE_VM_" "$log" || true
+          # Preserve partial captures even when later strict assertions fail.
+          for f in window-ready window-closed software.cfg game-0.xwd game-1.xwd game-2.xwd game-3.xwd game-4.xwd; do
+            debugfs -R "dump /home/pfprobe/pf189/$f $RUNNER_TEMP/report/partial-189-$f" "$disk" || true
+          done
+          grep -E "^PF_INPUT_185_|^PLAYFORGE_VM_|^PF189_" "$log" || true
           tail -n 25 "$log"
           python3 - "$RUNNER_TEMP/report/gui173-guest.log" <<'PY'
           import pathlib,re,sys
@@ -737,6 +767,8 @@ jobs:
           assert len(re.findall(r"^PF189_GAME_WINDOW_OK pid=[1-9][0-9]*$",s,re.M))==1
           assert [x for x in s.splitlines() if x.startswith("PF189_GAME_CAPTURE ")]==[f"PF189_GAME_CAPTURE index={i}" for i in range(5)]
           assert s.splitlines().count("PF189_GAME_DEMO_EXIT_OK")==1
+          assert s.splitlines().count("PF189_OBSERVER_EXIT rc=0")==1
+          assert not re.search(r"PF189_GAME_WAIT_FAILED",s)
           assert s.splitlines().count("PF189_SOFTWARE_CONFIG_READY")==1
           assert s.splitlines().count("PF189_SOFTWARE_CONFIG_RETAINED")==1
           assert s.index("PF189_SOFTWARE_CONFIG_READY") < s.index("PF189_GAME_WINDOW_OK")

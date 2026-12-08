@@ -1,4 +1,4 @@
-name: Research 191 host control - verify externally requested game movement
+name: Research 191 host control Fix 1 - verify externally requested game movement
 on:
   push:
     branches: [main]
@@ -71,10 +71,74 @@ jobs:
           (p/"191-movement-proof.json").write_text(json.dumps(proof,indent=2)+"\n")
           print("PLAYFORGE_191_PRIOR_EVIDENCE_MOVEMENT_OK",json.dumps(proof,sort_keys=True))
           PY
+      - name: Checkout exact workflow for host protocol preflight
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows/wine11-freedoom-191-host-control.yml
+          sparse-checkout-cone-mode: false
+      - name: Exercise exact host driver with fragmented readiness and invalid tokens before QEMU build
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import ast,base64,gzip,json,pathlib,socket,sys,tempfile
+          from unittest.mock import patch
+          source=pathlib.Path(".github/workflows/wine11-freedoom-191-host-control.yml").read_text()
+          anchor="          import pathlib,socket,sys,time,json,base64,re,zlib\n"
+          assert source.count(anchor)==1
+          start=source.index(anchor)
+          end=source.index("\n          PY",start)
+          script="\n".join(line[10:] for line in source[start:end].splitlines())
+          tree=ast.parse(script)
+          assert sum(isinstance(n,ast.Name) and isinstance(n.ctx,ast.Store) and n.id=="serial_conn" for n in ast.walk(tree))==1
+          code=compile(tree,"host-driver","exec")
+          encoded=base64.b64encode(gzip.compress(bytes(range(256))*4)).decode()
+          payload="\n".join(encoded[i:i+76] for i in range(0,len(encoded),76))
+          for valid in (True,False):
+              with tempfile.TemporaryDirectory() as tmp:
+                  root=pathlib.Path(tmp)
+                  log=root/"guest.log"
+                  out=root/"frames.json"
+                  result=root/"control.json"
+                  log.write_text("")
+                  class SimSocket:
+                      def __init__(self):
+                          self.sent=[]
+                          self.incoming=[b"PF_ARM",b"ED_185\n"]
+                      def __enter__(self): return self
+                      def __exit__(self,*args): pass
+                      def connect(self,path): assert path=="fake-private"
+                      def settimeout(self,seconds): assert seconds==1
+                      def recv(self,n):
+                          assert self.incoming,"unexpected read"
+                          return self.incoming.pop(0)
+                      def sendall(self,token):
+                          self.sent.append(token)
+                          if token==b"PF_CLICK_185\n":
+                              frames="".join(f"PF190_GAME_FRAME_BEGIN {i}\n{payload}\nPF190_GAME_FRAME_END {i}\nPF190_GAME_FRAME_ALIVE index={i}\n" for i in range(5))
+                              log.write_text("PF_INPUT_185_TOKEN_ACCEPTED\n"+frames+"PF191_HOST_INPUT_READY\n")
+                              self.incoming.extend([b"PF_ARMED_",b"GAME_191\n" if valid else b"WRONG\n"])
+                          elif token==b"PF_FORWARD_191\n":
+                              assert valid
+                              with log.open("a") as f: f.write("PF191_HOST_FORWARD_TOKEN_ACCEPTED\nPF191_FORWARD_KEY_SENT\n")
+                          else: raise AssertionError("unexpected token")
+                  sim=SimSocket()
+                  with patch.object(socket,"socket",return_value=sim),patch.object(sys,"argv",["host-driver","fake-private",str(log),str(out),str(result)]):
+                      if valid:
+                          exec(code,{})
+                          assert sim.sent==[b"PF_CLICK_185\n",b"PF_FORWARD_191\n"]
+                          assert len(json.loads(out.read_text()))==5 and json.loads(result.read_text())["token"]=="PF_FORWARD_191"
+                      else:
+                          try: exec(code,{})
+                          except AssertionError as error: assert "WRONG" in str(error)
+                          else: raise AssertionError("invalid readiness accepted")
+                          assert sim.sent==[b"PF_CLICK_185\n"] and not result.exists()
+          print("PLAYFORGE_191_HOST_DRIVER_PREFLIGHT_OK positive=1 negative=1")
+          PY
       - name: Retain independent review proof only
         uses: actions/upload-artifact@v4
         with:
-          name: wine11-191-host-control-baseline-review
+          name: wine11-191-host-control-fix1-baseline-review
           path: ${{ runner.temp }}/prior-evidence/191-movement-proof.json
           if-no-files-found: error
           retention-days: 14
@@ -919,20 +983,20 @@ jobs:
           import pathlib,socket,sys,time,json,base64,re,zlib
           sock,log,out,control=sys.argv[1],*map(pathlib.Path,sys.argv[2:])
           deadline=time.monotonic()+220
-          with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as c:
+          with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as serial_conn:
               while time.monotonic()<deadline:
                   try:
-                      c.connect(sock)
+                      serial_conn.connect(sock)
                       break
                   except (FileNotFoundError,ConnectionRefusedError):
                       time.sleep(.1)
               else:
                   raise SystemExit("Private serial socket unavailable")
-              c.settimeout(1)
+              serial_conn.settimeout(1)
               armed=b""
               while time.monotonic()<deadline:
                   try:
-                      block=c.recv(64)
+                      block=serial_conn.recv(64)
                   except socket.timeout:
                       continue
                   if not block:
@@ -947,7 +1011,7 @@ jobs:
               else:
                   raise SystemExit("Guest serial readiness not observed")
               print("PLAYFORGE_185_HOST_SERIAL_ARMED_OK",flush=True)
-              c.sendall(b"PF_CLICK_185\n")
+              serial_conn.sendall(b"PF_CLICK_185\n")
               deadline=time.monotonic()+35
               while time.monotonic()<deadline:
                   lines=log.read_text(errors="replace").splitlines()
@@ -972,8 +1036,8 @@ jobs:
                   if i<5 and f"PF190_GAME_FRAME_ALIVE index={i}" in lines:
                       a=lines.index(f"PF190_GAME_FRAME_BEGIN {i}")
                       b=lines.index(f"PF190_GAME_FRAME_END {i}")
-                      c=lines.index(f"PF190_GAME_FRAME_ALIVE index={i}")
-                      assert a<b<c
+                      alive_line_index=lines.index(f"PF190_GAME_FRAME_ALIVE index={i}")
+                      assert a<b<alive_line_index
                       body=lines[a+1:b]
                       assert body and all(re.fullmatch(r"[A-Za-z0-9+/=]{1,76}",x) for x in body)
                       encoded="".join(body)
@@ -995,7 +1059,7 @@ jobs:
               expected=b"PF_ARMED_GAME_191\n"
               while time.monotonic()<deadline:
                   try:
-                      block=c.recv(64)
+                      block=serial_conn.recv(64)
                   except socket.timeout:
                       continue
                   assert block, "Private serial closed before game readiness"
@@ -1003,10 +1067,18 @@ jobs:
                   assert len(armed)<=len(expected) and expected.startswith(armed), repr(armed)
                   if armed==expected: break
               assert armed==expected, "Missing game input readiness"
-              lines=log.read_text(errors="replace").splitlines()
-              assert lines.count("PF191_HOST_INPUT_READY")==1 and "PF191_FORWARD_KEY_SENT" not in lines
+              # Serial data and stdout can reach the host in either order.
+              ready_deadline=time.monotonic()+3
+              while time.monotonic()<ready_deadline:
+                  lines=log.read_text(errors="replace").splitlines()
+                  assert "PF191_FORWARD_KEY_SENT" not in lines and "PF191_HOST_FORWARD_TOKEN_ACCEPTED" not in lines
+                  if lines.count("PF191_HOST_INPUT_READY")==1: break
+                  assert lines.count("PF191_HOST_INPUT_READY")==0
+                  time.sleep(.02)
+              else:
+                  raise SystemExit("Missing matching guest readiness marker")
               sent=time.monotonic()
-              c.sendall(b"PF_FORWARD_191\n")
+              serial_conn.sendall(b"PF_FORWARD_191\n")
               print("PLAYFORGE_191_HOST_FORWARD_SENT",flush=True)
               deadline=sent+20
               while time.monotonic()<deadline:
@@ -1251,7 +1323,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: wine11-freedoom-191-host-control-report
+          name: wine11-freedoom-191-host-control-fix1-report
           path: ${{ runner.temp }}/report/
           retention-days: 14
           if-no-files-found: error

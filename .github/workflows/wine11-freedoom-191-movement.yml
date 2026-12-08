@@ -1,4 +1,4 @@
-name: Research 191 Fix 3 - verify game movement evidence before rebuilding
+name: Research 191 Fix 4 - verify exact recorded command header and movement
 on:
   push:
     branches: [main]
@@ -46,7 +46,8 @@ jobs:
           b=(p/"191-movement.lmp").read_bytes()
           print("PLAYFORGE_191_RECORD_HEADER",b[:13].hex(),"bytes",len(b))
           assert 14<len(b)<=65536 and b[0]==109 and b[-1]==0x80
-          assert b[1:4]==bytes((0,1,1)) and b[4:9]==bytes((0,0,0,1,0)) and b[9:13]==bytes((1,0,0,0)), b[:13].hex()
+          # Pinned argv: M_CheckParm("-nomonsters") returns argument index 8, not boolean 1.
+          assert b[1:4]==bytes((0,1,1)) and b[4:9]==bytes((0,0,0,8,0)) and b[9:13]==bytes((1,0,0,0)), b[:13].hex()
           body=b[13:-1]
           assert len(body)%4==0 and 30<=len(body)//4<=3000
           tics=[struct.unpack_from("bbbB",body,i) for i in range(0,len(body),4)]
@@ -73,7 +74,7 @@ jobs:
       - name: Retain independent review proof only
         uses: actions/upload-artifact@v4
         with:
-          name: wine11-191-fix2-independent-movement-review
+          name: wine11-191-fix4-independent-movement-review
           path: ${{ runner.temp }}/prior-evidence/191-movement-proof.json
           if-no-files-found: error
           retention-days: 14
@@ -1167,7 +1168,8 @@ jobs:
           b=(p/"191-movement.lmp").read_bytes()
           print("PLAYFORGE_191_RECORD_HEADER",b[:13].hex(),"bytes",len(b))
           assert 14<len(b)<=65536 and b[0]==109 and b[-1]==0x80
-          assert b[1:4]==bytes((0,1,1)) and b[4:9]==bytes((0,0,0,1,0)) and b[9:13]==bytes((1,0,0,0)), b[:13].hex()
+          # Pinned argv: M_CheckParm("-nomonsters") returns argument index 8, not boolean 1.
+          assert b[1:4]==bytes((0,1,1)) and b[4:9]==bytes((0,0,0,8,0)) and b[9:13]==bytes((1,0,0,0)), b[:13].hex()
           body=b[13:-1]
           assert len(body)%4==0 and 30<=len(body)//4<=3000
           tics=[struct.unpack_from("bbbB",body,i) for i in range(0,len(body),4)]
@@ -1207,7 +1209,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: wine11-freedoom-191-movement-fix3-report
+          name: wine11-freedoom-191-movement-fix4-report
           path: ${{ runner.temp }}/report/
           retention-days: 14
           if-no-files-found: error

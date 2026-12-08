@@ -389,9 +389,15 @@ jobs:
           int main(void) {
               STARTUPINFOA si={0}; PROCESS_INFORMATION pi={0};
               si.cb=sizeof(si);
-              char cmd[]="\"Z:\\pf-game\\chocolate-doom.exe\" -iwad Z:\\pf-game\\freedoom1.wad -playdemo Z:\\pf-game\\demo.lmp -nosound -window -geometry 640x480 -nogui";
+              // Child-specific SDL software path; no change to Wine/QEMU or other tests.
+              if(!SetEnvironmentVariableA("SDL_RENDER_DRIVER","software") ||
+                 !SetEnvironmentVariableA("SDL_FRAMEBUFFER_ACCELERATION","0")) {
+                  fprintf(stderr,"PF189_SOFTWARE_ENV_FAILED error=%lu\n",(unsigned long)GetLastError());
+                  return 5;
+              }
+              char cmd[]="\"Z:\\pf-game\\chocolate-doom.exe\" -iwad Z:\\pf-game\\freedoom1.wad -playdemo Z:\\pf-game\\demo.lmp -config Z:\\home\\pfprobe\\pf189\\main.cfg -extraconfig Z:\\home\\pfprobe\\pf189\\software.cfg -nosound -window -geometry 640x480 -nogui";
               if(!CreateProcessA(NULL,cmd,NULL,NULL,FALSE,0,NULL,"Z:\\pf-game",&si,&pi)) {
-                  fprintf(stderr,"PF187_CREATE_FAILED error=%lu\n",(unsigned long)GetLastError());
+                  fprintf(stderr,"PF189_CREATE_FAILED error=%lu\n",(unsigned long)GetLastError());
                   return 2;
               }
               pid=pi.dwProcessId;
@@ -406,7 +412,11 @@ jobs:
                            "Z:\\home\\pfprobe\\pf189\\window-ready",pid)) {
                       if(WaitForSingleObject(pi.hProcess,120000)==WAIT_OBJECT_0) {
                           DWORD code=1;
-                          if(GetExitCodeProcess(pi.hProcess,&code) && code==0) result=0;
+                          if(GetExitCodeProcess(pi.hProcess,&code)) {
+                              fprintf(stderr,"PF189_GAME_PROCESS_EXIT code=%lu\n",(unsigned long)code);
+                              fflush(stderr);
+                              if(code==0) result=0;
+                          }
                       }
                   }
               }
@@ -542,6 +552,9 @@ jobs:
           test ! -e /home/pfprobe/pf189
           mkdir -m 700 /home/pfprobe/pf189
           chown 1000:1000 /home/pfprobe/pf189
+          setpriv --reuid=1000 --regid=1000 --clear-groups /bin/sh -c 'umask 077; : > /home/pfprobe/pf189/main.cfg; printf "force_software_renderer 1\\nsmooth_pixel_scaling 0\\n" > /home/pfprobe/pf189/software.cfg'
+          grep -Eq '^force_software_renderer[[:space:]]+1$' /home/pfprobe/pf189/software.cfg
+          echo PF189_SOFTWARE_CONFIG_READY
           run_wine /github/home/wine-wow64/bin/wine /pf-game/observe189.exe &
           observer=$!
           timeout -k 2 30 /bin/sh -c 'while [ ! -f /home/pfprobe/pf189/window-ready ]; do sleep 1; done'
@@ -558,6 +571,8 @@ jobs:
           done
           wait "$observer"
           cmp /home/pfprobe/pf189/window-ready /home/pfprobe/pf189/window-closed
+          grep -Eq '^force_software_renderer[[:space:]]+1[[:space:]]*$' /home/pfprobe/pf189/software.cfg
+          echo PF189_SOFTWARE_CONFIG_RETAINED
           echo PF189_GAME_DEMO_EXIT_OK
           """
           s=s.replace(final,extra+final)
@@ -722,6 +737,11 @@ jobs:
           assert len(re.findall(r"^PF189_GAME_WINDOW_OK pid=[1-9][0-9]*$",s,re.M))==1
           assert [x for x in s.splitlines() if x.startswith("PF189_GAME_CAPTURE ")]==[f"PF189_GAME_CAPTURE index={i}" for i in range(5)]
           assert s.splitlines().count("PF189_GAME_DEMO_EXIT_OK")==1
+          assert s.splitlines().count("PF189_SOFTWARE_CONFIG_READY")==1
+          assert s.splitlines().count("PF189_SOFTWARE_CONFIG_RETAINED")==1
+          assert s.index("PF189_SOFTWARE_CONFIG_READY") < s.index("PF189_GAME_WINDOW_OK")
+          assert s.index("PF189_SOFTWARE_CONFIG_RETAINED") < s.index("PF189_GAME_DEMO_EXIT_OK")
+          assert not re.search(r"LLVM ERROR:|PF189_SOFTWARE_ENV_FAILED|PF189_CREATE_FAILED|unable to dispatch exception",s,re.I)
           assert not re.search(r"Kernel panic|Oops:|BUG: unable to handle page fault|PLAYFORGE_VM_WINE_FAILED|boot event wait timed out|No space left on device|PLAYFORGE_CONTEXT_OWNERSHIP_REJECTED",s,re.I)
           PY
           # QEMU has exited. Recover any pending journal only on the test copy.
@@ -771,7 +791,7 @@ jobs:
           (p/"frame-manifest.json").write_text(json.dumps(manifest,indent=2)+"\n")
           print("PLAYFORGE_WINE11_GUI_185_INPUT_HOST_OK")
           PY
-          for f in window-ready window-closed game-0.xwd game-1.xwd game-2.xwd game-3.xwd game-4.xwd; do
+          for f in window-ready window-closed software.cfg game-0.xwd game-1.xwd game-2.xwd game-3.xwd game-4.xwd; do
             debugfs -R "dump /home/pfprobe/pf189/$f $RUNNER_TEMP/report/189-$f" "$disk"
             test -s "$RUNNER_TEMP/report/189-$f"
           done
@@ -779,6 +799,7 @@ jobs:
           python3 - "$RUNNER_TEMP/report" <<'PY'
           import pathlib,re,struct,zlib,sys,hashlib,json
           p=pathlib.Path(sys.argv[1])
+          assert re.search(r"(?m)^force_software_renderer[ \t]+1[ \t]*$", (p/"189-software.cfg").read_text())
           proof=(p/"189-window-ready").read_bytes()
           assert re.fullmatch(rb"[1-9][0-9]{0,9}\r?\n",proof),proof
           pid=proof.strip().decode("ascii")

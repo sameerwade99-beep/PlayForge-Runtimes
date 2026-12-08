@@ -575,8 +575,10 @@ jobs:
           test ! -e /home/pfprobe/pf189
           mkdir -m 700 /home/pfprobe/pf189
           chown 1000:1000 /home/pfprobe/pf189
-          setpriv --reuid=1000 --regid=1000 --clear-groups /bin/sh -c 'umask 077; : > /home/pfprobe/pf189/main.cfg; printf "force_software_renderer 1\\nsmooth_pixel_scaling 0\\n" > /home/pfprobe/pf189/software.cfg'
+          setpriv --reuid=1000 --regid=1000 --clear-groups /bin/sh -c 'umask 077; : > /home/pfprobe/pf189/main.cfg; printf "force_software_renderer 1\\nsmooth_pixel_scaling 0\\nshow_endoom 0\\n" > /home/pfprobe/pf189/software.cfg'
           grep -Eq '^force_software_renderer[[:space:]]+1$' /home/pfprobe/pf189/software.cfg
+          grep -Eq '^show_endoom[[:space:]]+0$' /home/pfprobe/pf189/software.cfg
+          echo PF189_ENDOOM_DISABLED_OK
           echo PF189_SOFTWARE_CONFIG_READY
           run_wine /github/home/wine-wow64/bin/wine /pf-game/observe189.exe &
           observer=$!
@@ -598,6 +600,8 @@ jobs:
           test "$observer_rc" -eq 0
           cmp /home/pfprobe/pf189/window-ready /home/pfprobe/pf189/window-closed
           grep -Eq '^force_software_renderer[[:space:]]+1[[:space:]]*$' /home/pfprobe/pf189/software.cfg
+          grep -Eq '^show_endoom[[:space:]]+0[[:space:]]*$' /home/pfprobe/pf189/software.cfg
+          echo PF189_ENDOOM_CONFIG_RETAINED
           echo PF189_SOFTWARE_CONFIG_RETAINED
           echo PF189_GAME_DEMO_EXIT_OK
           """
@@ -769,6 +773,10 @@ jobs:
           assert s.splitlines().count("PF189_GAME_DEMO_EXIT_OK")==1
           assert s.splitlines().count("PF189_OBSERVER_EXIT rc=0")==1
           assert not re.search(r"PF189_GAME_WAIT_FAILED",s)
+          assert s.splitlines().count("PF189_ENDOOM_DISABLED_OK")==1
+          assert s.splitlines().count("PF189_ENDOOM_CONFIG_RETAINED")==1
+          assert s.index("PF189_ENDOOM_DISABLED_OK") < s.index("PF189_GAME_WINDOW_OK")
+          assert s.index("PF189_ENDOOM_CONFIG_RETAINED") < s.index("PF189_GAME_DEMO_EXIT_OK")
           assert s.splitlines().count("PF189_SOFTWARE_CONFIG_READY")==1
           assert s.splitlines().count("PF189_SOFTWARE_CONFIG_RETAINED")==1
           assert s.index("PF189_SOFTWARE_CONFIG_READY") < s.index("PF189_GAME_WINDOW_OK")
@@ -832,6 +840,7 @@ jobs:
           import pathlib,re,struct,zlib,sys,hashlib,json
           p=pathlib.Path(sys.argv[1])
           assert re.search(r"(?m)^force_software_renderer[ \t]+1[ \t]*$", (p/"189-software.cfg").read_text())
+          assert re.search(r"(?m)^show_endoom[ \t]+0[ \t]*$", (p/"189-software.cfg").read_text())
           proof=(p/"189-window-ready").read_bytes()
           assert re.fullmatch(rb"[1-9][0-9]{0,9}\r?\n",proof),proof
           pid=proof.strip().decode("ascii")

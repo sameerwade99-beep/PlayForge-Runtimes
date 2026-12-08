@@ -1,4 +1,4 @@
-name: Research 199 - verify twenty live game frames with bounded transport
+name: Research 199 Fix 1 - extend bounded demo for twenty live frames
 on:
   push:
     branches: [main]
@@ -564,11 +564,13 @@ jobs:
           assert demos,"No compatible single-player demo with >=300 complete tics"
           d,stride=max(demos,key=lambda x:len(x[0])//x[1])
           original_tics=(len(d)-14)//stride
-          tics=min(840,original_tics)
+          # The first 199 run delivered 13 frames before the 840-tic demo ended.
+          # Double the fixed playback budget; retain the original demo and natural exit.
+          tics=min(1680,original_tics)
           # Preserve original header and complete recorded commands, then legal end marker.
           bounded=d[:13+tics*stride]+b"\x80"
           assert bounded[:13]==d[:13] and bounded[13:-1]==d[13:13+tics*stride]
-          assert len(bounded)==14+tics*stride and 300<=tics<=840
+          assert len(bounded)==14+tics*stride and tics==1680 and original_tics>=tics
           (p/"freedoom1.wad").write_bytes(w)
           (p/"demo.lmp").write_bytes(bounded)
           proof={"version":d[0],"stride":stride,"original_tics":original_tics,"bounded_tics":tics,"original_demo_sha256":hashlib.sha256(d).hexdigest(),"bounded_demo_sha256":hashlib.sha256(bounded).hexdigest()}
@@ -1101,15 +1103,15 @@ jobs:
               else:
                   raise SystemExit("Guest did not accept fixed token")
               print("PLAYFORGE_185_HOST_FIXED_INPUT_SENT",flush=True)
-              # Keep the same private connection alive while observing the original five game frames.
+              # Keep the same private connection alive while observing all twenty game frames.
               start=time.monotonic()
               seen=[]
               while time.monotonic()-start<150:
                   raw=log.read_bytes()
                   assert len(raw)<=4194304, "bounded research serial log limit"
                   lines=raw.decode("utf-8",errors="replace").splitlines()
-                  if "PF189_GAME_DEMO_EXIT_OK" in lines:
-                      raise AssertionError("Demo exited before all twenty frames were observed live")
+                  if "PF189_GAME_DEMO_EXIT_OK" in lines or "PLAYFORGE_VM_WINE_FAILED" in lines:
+                      raise AssertionError(f"Guest ended before twenty live frames: {len(seen)}/20")
                   i=len(seen)
                   if i<20 and f"PF190_GAME_FRAME_ALIVE index={i}" in lines:
                       a=lines.index(f"PF190_GAME_FRAME_BEGIN {i}")

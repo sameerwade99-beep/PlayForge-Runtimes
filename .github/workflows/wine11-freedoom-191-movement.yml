@@ -532,7 +532,7 @@ jobs:
                           if(GetExitCodeProcess(pi.hProcess,&code)) {
                               fprintf(stderr,"PF191_GAME_PROCESS_EXIT code=%lu\n",(unsigned long)code);
                               fflush(stderr);
-                              if(code==1) result=0; /* expected recording exit, exact message and file verified separately */
+                              if(code==(DWORD)-1 || code==255) result=0; /* pinned I_Error calls exit(-1); Wine may expose low byte */
                           }
                       } else {
                           fprintf(stderr,"PF191_GAME_WAIT_FAILED status=%lu\n",(unsigned long)wait_status);
@@ -1080,7 +1080,7 @@ jobs:
           events=["PF189_GAME_TRANSPORT_OK","PF191_IDLE_CAPTURE_OK","PF191_FORWARD_KEY_SENT","PF191_MOVEMENT_CAPTURE_OK","PF191_RECORD_QUIT_KEY_SENT","PF191_RECORDER_EXIT rc=0","PF191_RECORD_FILE_READY","PLAYFORGE_VM_WINE_FIXED_TESTS_OK"]
           assert all(lines.count(e)==1 for e in events),events
           assert [lines.index(e) for e in events]==sorted(lines.index(e) for e in events)
-          assert re.search(r"PF191_GAME_PROCESS_EXIT[^\n]*code=1",log)
+          assert re.search(r"PF191_GAME_PROCESS_EXIT[^\n]*code=(?:4294967295|255)(?:\s|$)",log)
           assert re.search(r"Demo [^\n]*movement\.lmp recorded",log,re.I), "Missing expected recording termination"
           assert not re.search(r"PF191_GAME_FOCUS_FAILED|PF191_GAME_WAIT_FAILED|PF191_CREATE_FAILED|PF191_SOFTWARE_ENV_FAILED",log)
           b=(p/"191-movement.lmp").read_bytes()

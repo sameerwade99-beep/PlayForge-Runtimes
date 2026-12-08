@@ -307,11 +307,17 @@ jobs:
             setpriv --reuid=1000 --regid=1000 --clear-groups /bin/sh -c ': > "$1"' sh "/home/pfprobe/gui-ack-$i"
             if [ "$i" = 0 ]; then
               test -c /dev/ttyS1
-              stty -F /dev/ttyS1 raw -echo 115200
+              exec 3<>/dev/ttyS1
+              stty raw -echo clocal -hupcl 115200 min 1 time 0 <&3
               echo PF_INPUT_185_READY
-              command=$(timeout -k 2 20 /bin/sh -c 'IFS= read -r line < /dev/ttyS1 && printf "%s" "$line"')
+              printf 'PF_ARMED_185\\n' >&3
+              rc=0
+              command=$(timeout -k 2 30 /bin/sh -c 'IFS= read -r line <&3 && printf "%s" "$line"') || rc=$?
+              echo "PF_INPUT_185_READ_STATUS rc=$rc length=$(printf "%s" "$command" | wc -c)"
+              test "$rc" = 0
               test "$command" = PF_CLICK_185
               echo PF_INPUT_185_TOKEN_ACCEPTED
+              exec 3>&-
               setpriv --reuid=1000 --regid=1000 --clear-groups /pf-input fixed-click
             fi
           done
@@ -386,25 +392,46 @@ jobs:
             > "$log" 2>&1 &
           vm=$!
           trap 'kill "$vm" 2>/dev/null || true' EXIT
-          python3 - "$sock" "$log" <<'PY'
+          python3 - "$sock" "$log" <<'PY' || { tail -n 45 "$log"; exit 1; }
           import pathlib,socket,sys,time
           sock,log=sys.argv[1],pathlib.Path(sys.argv[2])
           deadline=time.monotonic()+220
-          while time.monotonic()<deadline:
-              if log.exists() and "PF_INPUT_185_READY" in log.read_text(errors="replace").splitlines():
-                  break
-              time.sleep(.1)
-          else:
-              raise SystemExit("Guest input readiness not observed")
           with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as c:
-              c.settimeout(5)
-              c.connect(sock)
-              c.sendall(b"PF_CLICK_185\n")
-              # Keep connection until the guest proves it consumed the token.
-              deadline=time.monotonic()+15
               while time.monotonic()<deadline:
-                  if "PF_INPUT_185_TOKEN_ACCEPTED" in log.read_text(errors="replace").splitlines():
+                  try:
+                      c.connect(sock)
                       break
+                  except (FileNotFoundError,ConnectionRefusedError):
+                      time.sleep(.1)
+              else:
+                  raise SystemExit("Private serial socket unavailable")
+              c.settimeout(1)
+              armed=b""
+              while time.monotonic()<deadline:
+                  try:
+                      block=c.recv(64)
+                  except socket.timeout:
+                      continue
+                  if not block:
+                      raise SystemExit("Private serial socket closed before readiness")
+                  armed+=block
+                  if len(armed)>64:
+                      raise SystemExit("Unexpected readiness payload")
+                  if armed==b"PF_ARMED_185\n":
+                      break
+                  if not b"PF_ARMED_185\n".startswith(armed):
+                      raise SystemExit("Unexpected readiness token")
+              else:
+                  raise SystemExit("Guest serial readiness not observed")
+              print("PLAYFORGE_185_HOST_SERIAL_ARMED_OK",flush=True)
+              c.sendall(b"PF_CLICK_185\n")
+              deadline=time.monotonic()+35
+              while time.monotonic()<deadline:
+                  lines=log.read_text(errors="replace").splitlines()
+                  if "PF_INPUT_185_TOKEN_ACCEPTED" in lines:
+                      break
+                  if "PLAYFORGE_VM_WINE_FAILED" in lines:
+                      raise SystemExit("Guest rejected or failed to read fixed token")
                   time.sleep(.1)
               else:
                   raise SystemExit("Guest did not accept fixed token")
@@ -430,6 +457,7 @@ jobs:
           assert all(s.splitlines().count(v)==1 for v in events),events
           assert [s.splitlines().index(v) for v in events]==sorted(s.splitlines().index(v) for v in events)
           assert s.splitlines().count("PF_INPUT_185_XTEST_SENT")==1
+          assert s.splitlines().count("PF_INPUT_185_READ_STATUS rc=0 length=12")==1
           assert "reboot: Power down" in s
           assert not re.search(r"Kernel panic|Oops:|BUG: unable to handle page fault|PLAYFORGE_VM_WINE_FAILED|boot event wait timed out|No space left on device|PLAYFORGE_CONTEXT_OWNERSHIP_REJECTED",s,re.I)
           PY

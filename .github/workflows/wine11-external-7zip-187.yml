@@ -346,6 +346,13 @@ jobs:
               }
               return TRUE;
           }
+          static int proof(const char *tmp, const char *dest, DWORD owner) {
+              FILE *f=fopen(tmp,"wb");
+              if(!f) return 0;
+              int ok=fprintf(f,"%lu\n",(unsigned long)owner)>0;
+              if(fclose(f)!=0) ok=0;
+              return ok && MoveFileA(tmp,dest);
+          }
           int main(void) {
               STARTUPINFOA si={0}; PROCESS_INFORMATION pi={0};
               si.cb=sizeof(si);
@@ -362,9 +369,8 @@ jobs:
                   Sleep(100);
               }
               if(found) {
-                  printf("PF187_EXTERNAL_WINDOW_OK pid=%lu\n",(unsigned long)pid); fflush(stdout);
-                  FILE *f=fopen("Z:\\home\\pfprobe\\pf187\\window-ready","wb");
-                  if(f && fclose(f)==0) {
+                  if(proof("Z:\\home\\pfprobe\\pf187\\window-ready.tmp",
+                           "Z:\\home\\pfprobe\\pf187\\window-ready",pid)) {
                       for(int i=0;i<150;i++) {
                           if(WaitForSingleObject(pi.hProcess,0)!=WAIT_TIMEOUT) break;
                           if(GetFileAttributesA("Z:\\home\\pfprobe\\pf187\\capture-done")!=INVALID_FILE_ATTRIBUTES) {
@@ -384,7 +390,8 @@ jobs:
                   WaitForSingleObject(pi.hProcess,5000);
               }
               CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-              if(result==0) puts("PF187_EXTERNAL_WINDOW_CLOSED_OK");
+              if(result==0 && !proof("Z:\\home\\pfprobe\\pf187\\window-closed.tmp",
+                                      "Z:\\home\\pfprobe\\pf187\\window-closed",pid)) result=4;
               return result;
           }
           C
@@ -521,6 +528,9 @@ jobs:
           run_wine /github/home/wine-wow64/bin/wine /pf-7zip/observe187.exe &
           observer=$!
           timeout -k 2 30 /bin/sh -c 'while [ ! -f /home/pfprobe/pf187/window-ready ]; do sleep 1; done'
+          observed_pid=$(tr -d '\\r\\n' < /home/pfprobe/pf187/window-ready)
+          printf '%s\\n' "$observed_pid" | grep -Eq '^[1-9][0-9]{0,9}$'
+          echo "PF187_EXTERNAL_WINDOW_OK pid=$observed_pid"
           sleep 2
           kill -0 "$observer"
           test -s /tmp/pf-fb/Xvfb_screen0
@@ -528,6 +538,8 @@ jobs:
           test "$(stat -c %s /home/pfprobe/pf187/external.xwd)" -le 2097152
           touch /home/pfprobe/pf187/capture-done
           wait "$observer"
+          cmp /home/pfprobe/pf187/window-ready /home/pfprobe/pf187/window-closed
+          echo PF187_EXTERNAL_WINDOW_CLOSED_OK
           echo PF187_EXTERNAL_CAPTURE_OK
           """
           s=s.replace(final,extra+final)
@@ -741,9 +753,25 @@ jobs:
           (p/"frame-manifest.json").write_text(json.dumps(manifest,indent=2)+"\n")
           print("PLAYFORGE_WINE11_GUI_185_INPUT_HOST_OK")
           PY
-          for f in external.xwd original.txt test.7z out/original.txt; do
-            debugfs -R "dump /home/pfprobe/pf187/$f $RUNNER_TEMP/report/187-$(basename "$f" | sed 's/^original.txt$/original.txt/')$(case "$f" in out/*) echo .extracted;; esac)" "$disk"
+          for f in external.xwd original.txt test.7z window-ready window-closed; do
+            debugfs -R "dump /home/pfprobe/pf187/$f $RUNNER_TEMP/report/187-$f" "$disk"
+            test -s "$RUNNER_TEMP/report/187-$f"
           done
+          debugfs -R "dump /home/pfprobe/pf187/out/original.txt $RUNNER_TEMP/report/187-original.txt.extracted" "$disk"
+          test -s "$RUNNER_TEMP/report/187-original.txt.extracted"
+          cmp "$RUNNER_TEMP/report/187-window-ready" "$RUNNER_TEMP/report/187-window-closed"
+          python3 - "$RUNNER_TEMP/report" <<'PY'
+          import pathlib,re,sys
+          p=pathlib.Path(sys.argv[1])
+          proof=(p/"187-window-ready").read_bytes()
+          assert re.fullmatch(rb"[1-9][0-9]{0,9}\r?\n",proof),proof
+          pid=proof.strip().decode("ascii")
+          lines=(p/"gui173-guest.log").read_text(errors="replace").splitlines()
+          events=["PF187_EXTERNAL_ARCHIVE_ROUNDTRIP_OK",f"PF187_EXTERNAL_WINDOW_OK pid={pid}","PF187_EXTERNAL_WINDOW_CLOSED_OK","PF187_EXTERNAL_CAPTURE_OK"]
+          assert all(lines.count(e)==1 for e in events),events
+          assert [lines.index(e) for e in events]==sorted(lines.index(e) for e in events)
+          print("PLAYFORGE_187_WINDOW_PROCESS_EVIDENCE_OK")
+          PY
           cmp "$RUNNER_TEMP/report/187-original.txt" "$RUNNER_TEMP/report/187-original.txt.extracted"
           7z t "$RUNNER_TEMP/report/187-test.7z"
           python3 - "$RUNNER_TEMP/report" <<'PY'

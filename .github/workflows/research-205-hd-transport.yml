@@ -1,0 +1,93 @@
+name: Research 205 - lossless HD frame transport cost benchmark
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/research-205-hd-transport.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - name: Retrieve exact validated 202 evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: wine11-freedoom-202-hd720-guest-report
+          run-id: 48273191989
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/evidence
+      - name: Benchmark bounded lossless compression on twenty real HD frames
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/benchmark"
+          python3 - <<'PY'
+          import pathlib, os, json, struct, hashlib, zlib, time, statistics, platform
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"evidence"
+          out=pathlib.Path(os.environ["RUNNER_TEMP"])/"benchmark"
+          assert platform.machine()=="aarch64"
+          manifest=json.loads((p/"189-game-frame-manifest.json").read_text())
+          proof=json.loads((p/"202-hd720-stream-proof.json").read_text())
+          assert (proof["width"],proof["height"],proof["frames"],proof["unique_rgb"])==(1280,720,20,20)
+          assert [x["index"] for x in manifest]==list(range(20))
+          def inflate(gz,limit):
+              dec=zlib.decompressobj(31)
+              raw=dec.decompress(gz,limit+1)
+              assert len(raw)<=limit and dec.eof and not dec.unconsumed_tail and not dec.unused_data
+              return raw
+          frames=[]
+          for i in range(20):
+              raw=(p/f"189-game-{i}.xwd").read_bytes()
+              gz=(p/f"189-game-{i}.serial.gz").read_bytes()
+              assert 0<len(gz)<=262144 and inflate(gz,4194304)==raw
+              h=struct.unpack(">25I",raw[:100])
+              assert 100<=h[0]<=4096 and h[1:7]==(7,2,24,1280,720,0)
+              assert h[7] in (0,1) and h[11]==32 and h[12]==5120 and h[14:17]==(0xff0000,0xff00,0xff) and 0<=h[19]<=256
+              px=raw[h[0]+12*h[19]:]
+              assert len(px)==1280*720*4
+              rgb=bytearray(1280*720*3)
+              if h[7]==0:
+                  rgb[0::3],rgb[1::3],rgb[2::3]=px[2::4],px[1::4],px[0::4]
+              else:
+                  rgb[0::3],rgb[1::3],rgb[2::3]=px[1::4],px[2::4],px[3::4]
+              assert hashlib.sha256(rgb).hexdigest()==manifest[i]["sha256"]
+              frames.append((raw,bytes(rgb),gz))
+          assert len({hashlib.sha256(f[1]).digest() for f in frames})==20
+          assert sum(len(f[2]) for f in frames)==proof["transport_bytes"]==1546826
+          def wire(n):
+              b64=4*((n+2)//3)
+              return b64+(b64+75)//76
+          def compress(raw,level):
+              enc=zlib.compressobj(level,zlib.DEFLATED,31)
+              return enc.compress(raw)+enc.flush()
+          rows=[]
+          for mode,idx,level in [("original-xwd",0,None)]+[(f"{name}-gzip-{l}",j,l) for name,j in (("xwd",0),("rgb24",1)) for l in (1,3,6)]:
+              sizes=[]; enc_ms=[]; dec_ms=[]
+              for repeat in range(3):
+                  for frame in frames:
+                      raw=frame[idx]
+                      t=time.perf_counter_ns()
+                      gz=frame[2] if level is None else compress(raw,level)
+                      elapsed=(time.perf_counter_ns()-t)/1e6
+                      if level is not None: enc_ms.append(elapsed)
+                      t=time.perf_counter_ns()
+                      recovered=inflate(gz,len(raw))
+                      dec_ms.append((time.perf_counter_ns()-t)/1e6)
+                      assert recovered==raw
+                      if repeat==0: sizes.append(len(gz))
+              row={"mode":mode,"frames":20,"compressed_bytes":sum(sizes),"max_frame_bytes":max(sizes),"base64_wrapped_bytes":sum(map(wire,sizes)),"binary_payload_bytes":sum(sizes),"median_encode_ms":statistics.median(enc_ms) if enc_ms else None,"median_decode_ms":statistics.median(dec_ms),"fits_existing_gzip_cap":max(sizes)<=262144,"lossless":True}
+              rows.append(row)
+              print(json.dumps(row,sort_keys=True),flush=True)
+          assert len(rows)==7 and all(r["lossless"] for r in rows)
+          result={"scope":"offline ARM64 runner codec microbenchmark only; not Android, QEMU, end-to-end latency, gameplay or FPS. RGB24 and binary are research alternatives, not compatible runtime changes. Base64 counts exclude marker lines.","source_run":48273191989,"baseline":rows[0],"candidates":rows[1:]}
+          (out/"transport-benchmark.json").write_text(json.dumps(result,indent=2)+"\n")
+          print("PLAYFORGE_205_HD_TRANSPORT_BENCHMARK_OK")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: research-205-hd-transport-benchmark
+          path: ${{ runner.temp }}/benchmark/
+          if-no-files-found: error
+          retention-days: 14

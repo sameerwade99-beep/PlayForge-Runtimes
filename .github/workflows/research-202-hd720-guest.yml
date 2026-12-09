@@ -1,4 +1,4 @@
-name: Research 202 - actual HD 720p guest framebuffer and control
+name: Research 202 Fix 1 - HD 720p desktop fullscreen and window diagnostics
 on:
   push:
     branches: [main]
@@ -598,10 +598,18 @@ jobs:
               char title[256]={0};
               GetWindowThreadProcessId(w,&owner);
               if(owner==pid && IsWindowVisible(w) && GetClientRect(w,&r) &&
-                 r.right-r.left==1280 && r.bottom-r.top==720 &&
                  GetWindowTextA(w,title,sizeof(title))>0) {
-                  found=w;
-                  return FALSE;
+                  static LONG last_w=-1,last_h=-1;
+                  LONG width=r.right-r.left,height=r.bottom-r.top;
+                  if(width!=last_w || height!=last_h) {
+                      fprintf(stderr,"PF202_WINDOW_CANDIDATE width=%ld height=%ld\n",(long)width,(long)height);
+                      fflush(stderr);
+                      last_w=width; last_h=height;
+                  }
+                  if(width==1280 && height==720) {
+                      found=w;
+                      return FALSE;
+                  }
               }
               return TRUE;
           }
@@ -621,17 +629,24 @@ jobs:
                   fprintf(stderr,"PF189_SOFTWARE_ENV_FAILED error=%lu\n",(unsigned long)GetLastError());
                   return 5;
               }
-              char cmd[]="\"Z:\\pf-game\\chocolate-doom.exe\" -iwad Z:\\pf-game\\freedoom1.wad -playdemo Z:\\pf-game\\demo.lmp -config Z:\\home\\pfprobe\\pf189\\main.cfg -extraconfig Z:\\home\\pfprobe\\pf189\\software.cfg -nosound -window -geometry 1280x720 -nogui";
+              char cmd[]="\"Z:\\pf-game\\chocolate-doom.exe\" -iwad Z:\\pf-game\\freedoom1.wad -playdemo Z:\\pf-game\\demo.lmp -config Z:\\home\\pfprobe\\pf189\\main.cfg -extraconfig Z:\\home\\pfprobe\\pf189\\software.cfg -nosound -fullscreen -nogui";
               if(!CreateProcessA(NULL,cmd,NULL,NULL,FALSE,0,NULL,"Z:\\pf-game",&si,&pi)) {
                   fprintf(stderr,"PF189_CREATE_FAILED error=%lu\n",(unsigned long)GetLastError());
                   return 2;
               }
               pid=pi.dwProcessId;
               int result=3;
-              for(int i=0;i<200 && WaitForSingleObject(pi.hProcess,0)==WAIT_TIMEOUT;i++) {
+              for(int i=0;i<600 && WaitForSingleObject(pi.hProcess,0)==WAIT_TIMEOUT;i++) {
                   EnumWindows(visit,0);
                   if(found) break;
                   Sleep(100);
+              }
+              if(!found) {
+                  DWORD code=0;
+                  if(GetExitCodeProcess(pi.hProcess,&code)) {
+                      fprintf(stderr,"PF202_WINDOW_NOT_READY process_code=%lu\n",(unsigned long)code);
+                      fflush(stderr);
+                  }
               }
               if(found) {
                   if(proof("Z:\\home\\pfprobe\\pf189\\window-ready.tmp",
@@ -674,10 +689,18 @@ jobs:
               char title[256]={0};
               GetWindowThreadProcessId(w,&owner);
               if(owner==pid && IsWindowVisible(w) && GetClientRect(w,&r) &&
-                 r.right-r.left==1280 && r.bottom-r.top==720 &&
                  GetWindowTextA(w,title,sizeof(title))>0) {
-                  found=w;
-                  return FALSE;
+                  static LONG last_w=-1,last_h=-1;
+                  LONG width=r.right-r.left,height=r.bottom-r.top;
+                  if(width!=last_w || height!=last_h) {
+                      fprintf(stderr,"PF202_WINDOW_CANDIDATE width=%ld height=%ld\n",(long)width,(long)height);
+                      fflush(stderr);
+                      last_w=width; last_h=height;
+                  }
+                  if(width==1280 && height==720) {
+                      found=w;
+                      return FALSE;
+                  }
               }
               return TRUE;
           }
@@ -697,17 +720,24 @@ jobs:
                   fprintf(stderr,"PF191_SOFTWARE_ENV_FAILED error=%lu\n",(unsigned long)GetLastError());
                   return 5;
               }
-              char cmd[]="\"Z:\\pf-game\\chocolate-doom.exe\" -iwad Z:\\pf-game\\freedoom1.wad -warp 1 1 -skill 1 -nomonsters -nomouse -record Z:\\home\\pfprobe\\pf191\\movement -maxdemo 64 -config Z:\\home\\pfprobe\\pf191\\main.cfg -extraconfig Z:\\home\\pfprobe\\pf191\\software.cfg -nosound -window -geometry 1280x720 -nogui";
+              char cmd[]="\"Z:\\pf-game\\chocolate-doom.exe\" -iwad Z:\\pf-game\\freedoom1.wad -warp 1 1 -skill 1 -nomonsters -nomouse -record Z:\\home\\pfprobe\\pf191\\movement -maxdemo 64 -config Z:\\home\\pfprobe\\pf191\\main.cfg -extraconfig Z:\\home\\pfprobe\\pf191\\software.cfg -nosound -fullscreen -nogui";
               if(!CreateProcessA(NULL,cmd,NULL,NULL,FALSE,0,NULL,"Z:\\pf-game",&si,&pi)) {
                   fprintf(stderr,"PF191_CREATE_FAILED error=%lu\n",(unsigned long)GetLastError());
                   return 2;
               }
               pid=pi.dwProcessId;
               int result=3;
-              for(int i=0;i<200 && WaitForSingleObject(pi.hProcess,0)==WAIT_TIMEOUT;i++) {
+              for(int i=0;i<600 && WaitForSingleObject(pi.hProcess,0)==WAIT_TIMEOUT;i++) {
                   EnumWindows(visit,0);
                   if(found) break;
                   Sleep(100);
+              }
+              if(!found) {
+                  DWORD code=0;
+                  if(GetExitCodeProcess(pi.hProcess,&code)) {
+                      fprintf(stderr,"PF202_WINDOW_NOT_READY process_code=%lu\n",(unsigned long)code);
+                      fflush(stderr);
+                  }
               }
               if(found) {
                   SetForegroundWindow(found);
@@ -862,14 +892,18 @@ jobs:
           test ! -e /home/pfprobe/pf189
           mkdir -m 700 /home/pfprobe/pf189
           chown 1000:1000 /home/pfprobe/pf189
-          setpriv --reuid=1000 --regid=1000 --clear-groups /bin/sh -c 'umask 077; : > /home/pfprobe/pf189/main.cfg; printf "force_software_renderer 1\\nsmooth_pixel_scaling 0\\nshow_endoom 0\\n" > /home/pfprobe/pf189/software.cfg'
+          setpriv --reuid=1000 --regid=1000 --clear-groups /bin/sh -c 'umask 077; : > /home/pfprobe/pf189/main.cfg; printf "force_software_renderer 1\\nsmooth_pixel_scaling 0\\nshow_endoom 0\\nfullscreen 1\\nfullscreen_width 0\\nfullscreen_height 0\\n" > /home/pfprobe/pf189/software.cfg'
           grep -Eq '^force_software_renderer[[:space:]]+1$' /home/pfprobe/pf189/software.cfg
           grep -Eq '^show_endoom[[:space:]]+0$' /home/pfprobe/pf189/software.cfg
           echo PF189_ENDOOM_DISABLED_OK
           echo PF189_SOFTWARE_CONFIG_READY
-          run_wine /github/home/wine-wow64/bin/wine /pf-game/observe189.exe &
+          run_wine /github/home/wine-wow64/bin/wine /pf-game/observe189.exe > /home/pfprobe/pf189/observer.log 2>&1 &
           observer=$!
-          timeout -k 2 30 /bin/sh -c 'while [ ! -f /home/pfprobe/pf189/window-ready ]; do sleep 1; done'
+          if ! timeout -k 2 75 /bin/sh -c 'while [ ! -f /home/pfprobe/pf189/window-ready ]; do sleep 1; done'; then
+            echo PF202_DEMO_WINDOW_TIMEOUT
+            tail -n 40 /home/pfprobe/pf189/observer.log || true
+            exit 1
+          fi
           observed_pid=$(tr -d '\\r\\n' < /home/pfprobe/pf189/window-ready)
           printf '%s\\n' "$observed_pid" | grep -Eq '^[1-9][0-9]{0,9}$'
           echo "PF189_GAME_WINDOW_OK pid=$observed_pid"
@@ -895,6 +929,7 @@ jobs:
           rm -f /tmp/pf189-game-frame.gz
           observer_rc=0
           wait "$observer" || observer_rc=$?
+          tail -n 40 /home/pfprobe/pf189/observer.log
           echo "PF189_OBSERVER_EXIT rc=$observer_rc"
           test "$observer_rc" -eq 0
           cmp /home/pfprobe/pf189/window-ready /home/pfprobe/pf189/window-closed
@@ -908,11 +943,15 @@ jobs:
           test ! -e /home/pfprobe/pf191
           mkdir -m 700 /home/pfprobe/pf191
           chown 1000:1000 /home/pfprobe/pf191
-          setpriv --reuid=1000 --regid=1000 --clear-groups /bin/sh -c 'umask 077; : > /home/pfprobe/pf191/main.cfg; printf "force_software_renderer 1\\nsmooth_pixel_scaling 0\\nshow_endoom 0\\n" > /home/pfprobe/pf191/software.cfg'
+          setpriv --reuid=1000 --regid=1000 --clear-groups /bin/sh -c 'umask 077; : > /home/pfprobe/pf191/main.cfg; printf "force_software_renderer 1\\nsmooth_pixel_scaling 0\\nshow_endoom 0\\nfullscreen 1\\nfullscreen_width 0\\nfullscreen_height 0\\n" > /home/pfprobe/pf191/software.cfg'
           # Keep recorder stdout/stderr separate from the serial protocol.
           run_wine /github/home/wine-wow64/bin/wine /pf-game/observe191.exe > /home/pfprobe/pf191/recorder.log 2>&1 &
           recorder=$!
-          timeout -k 2 30 /bin/sh -c 'while [ ! -f /home/pfprobe/pf191/window-ready ]; do sleep 1; done'
+          if ! timeout -k 2 75 /bin/sh -c 'while [ ! -f /home/pfprobe/pf191/window-ready ]; do sleep 1; done'; then
+            echo PF202_RECORDER_WINDOW_TIMEOUT
+            tail -n 40 /home/pfprobe/pf191/recorder.log || true
+            exit 1
+          fi
           kill -0 "$recorder"
           sleep 2
           cp /tmp/pf-fb/Xvfb_screen0 /home/pfprobe/pf191/before.xwd
@@ -1051,7 +1090,7 @@ jobs:
           sock="$RUNNER_TEMP/pf189-input.sock"
           log="$RUNNER_TEMP/report/gui173-guest.log"
           test ! -e "$sock"
-          timeout -k 10 600 "$RUNNER_TEMP/qemu-build/qemu-system-x86_64" \
+          timeout -k 10 720 "$RUNNER_TEMP/qemu-build/qemu-system-x86_64" \
             -no-user-config -L "$fixture/firmware" -bios "$fixture/firmware/bios-256k.bin" \
             -machine pc -accel tcg,thread=single -cpu max -smp 1 -m 3072 \
             -nodefaults -display none -monitor none -serial stdio -serial "unix:$sock,server=on,wait=off" -nic none -no-reboot \
@@ -1060,10 +1099,10 @@ jobs:
             > "$log" 2>&1 &
           vm=$!
           trap 'kill "$vm" 2>/dev/null || true' EXIT
-          python3 - "$sock" "$log" "$RUNNER_TEMP/report/190-live-observation.json" "$RUNNER_TEMP/report/191-host-control.json" <<'PY' || { tail -n 45 "$log"; exit 1; }
+          python3 - "$sock" "$log" "$RUNNER_TEMP/report/190-live-observation.json" "$RUNNER_TEMP/report/191-host-control.json" <<'PY' || { grep -E "PF202_|PF189_|PF191_|PLAYFORGE_VM_WINE_FAILED" "$log" | tail -n 60 || true; tail -n 12 "$log"; exit 1; }
           import pathlib,socket,sys,time,json,base64,re,zlib
           sock,log,out,control=sys.argv[1],*map(pathlib.Path,sys.argv[2:])
-          deadline=time.monotonic()+220
+          deadline=time.monotonic()+320
           with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as serial_conn:
               while time.monotonic()<deadline:
                   try:

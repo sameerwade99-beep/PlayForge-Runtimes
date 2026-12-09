@@ -1,4 +1,4 @@
-name: Research 202 Fix 2 - HD 720p bounded demo-to-control transition
+name: Research 202 Fix 3 - HD 720p windowed rendering and live pixel validation
 on:
   push:
     branches: [main]
@@ -277,7 +277,37 @@ jobs:
               if (order==1) return be(p);
               return ((uint32_t)p[3]<<24)|((uint32_t)p[2]<<16)|((uint32_t)p[1]<<8)|p[0];
           }
+          /* Validate the actual saved XWD before serial transport; never generate pixels. */
+          static int game_color(const char *path) {
+              FILE *f=fopen(path,"rb");
+              if (!f) return 2;
+              unsigned char h[100], px[4];
+              if (fread(h,1,sizeof(h),f)!=sizeof(h)) { fclose(f); return 2; }
+              uint32_t hdr=be(h), order=be(h+28), ncolors=be(h+76);
+              if (hdr<100 || hdr>4096 || be(h+4)!=7 || be(h+8)!=2 ||
+                  be(h+12)!=24 || be(h+16)!=1280 || be(h+20)!=720 ||
+                  be(h+24)!=0 || order>1 || be(h+44)!=32 || be(h+48)!=5120 ||
+                  ncolors>256 || be(h+56)!=0xff0000 || be(h+60)!=0x00ff00 ||
+                  be(h+64)!=0x0000ff || fseek(f,(long)hdr+(long)ncolors*12L,SEEK_SET)) {
+                  fclose(f); return 2;
+              }
+              uint32_t colors[32]; unsigned count=0;
+              for (unsigned i=0;i<1280u*720u;i++) {
+                  if (fread(px,1,4,f)!=4) { fclose(f); return 2; }
+                  uint32_t v=pixel(px,order)&0xffffff;
+                  unsigned j=0;
+                  while (j<count && colors[j]!=v) j++;
+                  if (j==count) {
+                      colors[count++]=v;
+                      if (count==32) { fclose(f); return 0; }
+                  }
+              }
+              fclose(f);
+              fprintf(stderr,"PF202_CAPTURE_NOT_COLORFUL colors=%u\n",count);
+              return 3;
+          }
           int main(int argc, char **argv) {
+              if (argc==3 && !strcmp(argv[1],"--game-color")) return game_color(argv[2]);
               if (argc!=2) return 6;
               size_t len=strlen(argv[1]);
               if (len<1 || len>2 || (len==2 && argv[1][0]=='0')) return 6;
@@ -629,7 +659,7 @@ jobs:
                   fprintf(stderr,"PF189_SOFTWARE_ENV_FAILED error=%lu\n",(unsigned long)GetLastError());
                   return 5;
               }
-              char cmd[]="\"Z:\\pf-game\\chocolate-doom.exe\" -iwad Z:\\pf-game\\freedoom1.wad -playdemo Z:\\pf-game\\demo.lmp -config Z:\\home\\pfprobe\\pf189\\main.cfg -extraconfig Z:\\home\\pfprobe\\pf189\\software.cfg -nosound -fullscreen -nogui";
+              char cmd[]="\"Z:\\pf-game\\chocolate-doom.exe\" -iwad Z:\\pf-game\\freedoom1.wad -playdemo Z:\\pf-game\\demo.lmp -config Z:\\home\\pfprobe\\pf189\\main.cfg -extraconfig Z:\\home\\pfprobe\\pf189\\software.cfg -nosound -window -width 1280 -height 720 -nogui";
               if(!CreateProcessA(NULL,cmd,NULL,NULL,FALSE,0,NULL,"Z:\\pf-game",&si,&pi)) {
                   fprintf(stderr,"PF189_CREATE_FAILED error=%lu\n",(unsigned long)GetLastError());
                   return 2;
@@ -720,7 +750,7 @@ jobs:
                   fprintf(stderr,"PF191_SOFTWARE_ENV_FAILED error=%lu\n",(unsigned long)GetLastError());
                   return 5;
               }
-              char cmd[]="\"Z:\\pf-game\\chocolate-doom.exe\" -iwad Z:\\pf-game\\freedoom1.wad -warp 1 1 -skill 1 -nomonsters -nomouse -record Z:\\home\\pfprobe\\pf191\\movement -maxdemo 64 -config Z:\\home\\pfprobe\\pf191\\main.cfg -extraconfig Z:\\home\\pfprobe\\pf191\\software.cfg -nosound -fullscreen -nogui";
+              char cmd[]="\"Z:\\pf-game\\chocolate-doom.exe\" -iwad Z:\\pf-game\\freedoom1.wad -warp 1 1 -skill 1 -nomonsters -nomouse -record Z:\\home\\pfprobe\\pf191\\movement -maxdemo 64 -config Z:\\home\\pfprobe\\pf191\\main.cfg -extraconfig Z:\\home\\pfprobe\\pf191\\software.cfg -nosound -window -width 1280 -height 720 -nogui";
               if(!CreateProcessA(NULL,cmd,NULL,NULL,FALSE,0,NULL,"Z:\\pf-game",&si,&pi)) {
                   fprintf(stderr,"PF191_CREATE_FAILED error=%lu\n",(unsigned long)GetLastError());
                   return 2;
@@ -892,7 +922,7 @@ jobs:
           test ! -e /home/pfprobe/pf189
           mkdir -m 700 /home/pfprobe/pf189
           chown 1000:1000 /home/pfprobe/pf189
-          setpriv --reuid=1000 --regid=1000 --clear-groups /bin/sh -c 'umask 077; : > /home/pfprobe/pf189/main.cfg; printf "force_software_renderer 1\\nsmooth_pixel_scaling 0\\nshow_endoom 0\\nfullscreen 1\\nfullscreen_width 0\\nfullscreen_height 0\\n" > /home/pfprobe/pf189/software.cfg'
+          setpriv --reuid=1000 --regid=1000 --clear-groups /bin/sh -c 'umask 077; : > /home/pfprobe/pf189/main.cfg; printf "force_software_renderer 1\\nsmooth_pixel_scaling 0\\nshow_endoom 0\\nfullscreen 0\\nwindow_width 1280\\nwindow_height 720\\naspect_ratio_correct 0\\ninteger_scaling 0\\n" > /home/pfprobe/pf189/software.cfg'
           grep -Eq '^force_software_renderer[[:space:]]+1$' /home/pfprobe/pf189/software.cfg
           grep -Eq '^show_endoom[[:space:]]+0$' /home/pfprobe/pf189/software.cfg
           echo PF189_ENDOOM_DISABLED_OK
@@ -907,11 +937,26 @@ jobs:
           observed_pid=$(tr -d '\\r\\n' < /home/pfprobe/pf189/window-ready)
           printf '%s\\n' "$observed_pid" | grep -Eq '^[1-9][0-9]{0,9}$'
           echo "PF189_GAME_WINDOW_OK pid=$observed_pid"
+          capture_game_frame() {
+            # Snapshot the real guest framebuffer; reject blank startup frames before transport.
+            dest="$1"
+            owner_pid="$2"
+            attempts=0
+            while [ "$attempts" -lt 20 ]; do
+              kill -0 "$owner_pid" || return 1
+              cp /tmp/pf-fb/Xvfb_screen0 "$dest"
+              if /pf-xwd --game-color "$dest"; then return 0; fi
+              attempts=$((attempts+1))
+              sleep 0.25
+            done
+            echo PF202_COLOR_CAPTURE_TIMEOUT
+            return 1
+          }
           for i in $(seq 0 19); do
             sleep 0.25
             kill -0 "$observer"
             test ! -e /home/pfprobe/pf189/window-closed
-            cp /tmp/pf-fb/Xvfb_screen0 "/home/pfprobe/pf189/game-$i.xwd"
+            capture_game_frame "/home/pfprobe/pf189/game-$i.xwd" "$observer"
             test "$(stat -c %s "/home/pfprobe/pf189/game-$i.xwd")" -le 4194304
             echo "PF189_GAME_CAPTURE index=$i"
             # Export immediately, before observer exit; do not queue all frames.
@@ -944,7 +989,7 @@ jobs:
           test ! -e /home/pfprobe/pf191
           mkdir -m 700 /home/pfprobe/pf191
           chown 1000:1000 /home/pfprobe/pf191
-          setpriv --reuid=1000 --regid=1000 --clear-groups /bin/sh -c 'umask 077; : > /home/pfprobe/pf191/main.cfg; printf "force_software_renderer 1\\nsmooth_pixel_scaling 0\\nshow_endoom 0\\nfullscreen 1\\nfullscreen_width 0\\nfullscreen_height 0\\n" > /home/pfprobe/pf191/software.cfg'
+          setpriv --reuid=1000 --regid=1000 --clear-groups /bin/sh -c 'umask 077; : > /home/pfprobe/pf191/main.cfg; printf "force_software_renderer 1\\nsmooth_pixel_scaling 0\\nshow_endoom 0\\nfullscreen 0\\nwindow_width 1280\\nwindow_height 720\\naspect_ratio_correct 0\\ninteger_scaling 0\\n" > /home/pfprobe/pf191/software.cfg'
           # Keep recorder stdout/stderr separate from the serial protocol.
           run_wine /github/home/wine-wow64/bin/wine /pf-game/observe191.exe > /home/pfprobe/pf191/recorder.log 2>&1 &
           recorder=$!
@@ -956,7 +1001,7 @@ jobs:
           fi
           kill -0 "$recorder"
           sleep 2
-          cp /tmp/pf-fb/Xvfb_screen0 /home/pfprobe/pf191/before.xwd
+          capture_game_frame /home/pfprobe/pf191/before.xwd "$recorder"
           echo PF191_IDLE_CAPTURE_OK
           # Fixed bounded actual XWD records, no arbitrary paths or network.
           game_evidence_frame() {
@@ -996,7 +1041,7 @@ jobs:
             echo "PF198_KEY_SENT $step $direction"
             sleep 2
             kill -0 "$recorder"
-            cp /tmp/pf-fb/Xvfb_screen0 "/home/pfprobe/pf191/frame$step.xwd"
+            capture_game_frame "/home/pfprobe/pf191/frame$step.xwd" "$recorder"
             game_evidence_frame "frame$step"
           done
           input_helper game-record-quit

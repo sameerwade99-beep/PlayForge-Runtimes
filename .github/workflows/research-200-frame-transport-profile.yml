@@ -1,0 +1,98 @@
+name: Research 200 - profile exact game frame transport
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/research-200-frame-transport-profile.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  profile:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    steps:
+      - name: Retrieve exact successful 199 frame corpus
+        uses: actions/download-artifact@v4
+        with:
+          name: wine11-freedoom-199-bounded-frame-stream-report
+          run-id: 48168138346
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/evidence
+      - name: Measure lossless compression and wire cost on ARM64
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          mkdir -p "$RUNNER_TEMP/profile"
+          python3 - "$RUNNER_TEMP/evidence" "$RUNNER_TEMP/profile" <<'PY'
+          import base64, gzip, hashlib, json, pathlib, statistics, struct, subprocess, sys, time
+          evidence, dest = map(pathlib.Path, sys.argv[1:])
+          manifest = json.loads((evidence/"189-game-frame-manifest.json").read_text())
+          proof = json.loads((evidence/"199-stream-proof.json").read_text())
+          assert [m["index"] for m in manifest] == list(range(20))
+          assert proof["frames"] == proof["unique_rgb"] == 20
+          assert proof["transport_bytes"] == 1006087 and proof["host_observation_span_ms"] == 34202
+          frames = [(evidence/f"189-game-{i}.xwd").read_bytes() for i in range(20)]
+          old = [(evidence/f"189-game-{i}.serial.gz").read_bytes() for i in range(20)]
+          assert sum(map(len,old)) == proof["transport_bytes"]
+          hashes=[]
+          for i,(raw,compressed) in enumerate(zip(frames,old)):
+              assert 100<=len(raw)<=2097152 and gzip.decompress(compressed)==raw
+              h=struct.unpack(">25I",raw[:100])
+              assert 100<=h[0]<=4096 and h[1:7]==(7,2,24,640,480,0)
+              assert h[7] in (0,1) and h[11]==32 and h[12]==2560 and h[14:17]==(0xff0000,0xff00,0xff) and h[19]<=256
+              pix=raw[h[0]+12*h[19]:]
+              assert len(pix)==640*480*4
+              order="little" if h[7]==0 else "big"
+              rgb=b"".join((int.from_bytes(pix[j:j+4],order)&0xffffff).to_bytes(3,"big") for j in range(0,len(pix),4))
+              digest=hashlib.sha256(rgb).hexdigest()
+              assert digest==manifest[i]["sha256"]
+              hashes.append(digest)
+          assert len(set(hashes))==20
+          def wire(g):
+              # base64 -w 76 plus newline per output row, excluding protocol markers.
+              n=len(base64.b64encode(g))
+              return n+(n+75)//76
+          results=[]
+          for level in (6,1,3,9):
+              runs=[]
+              output=None
+              for repeat in range(5):
+                  elapsed=0
+                  compressed=[]
+                  for raw in frames:
+                      start=time.perf_counter_ns()
+                      gz=subprocess.run(["gzip","-n",f"-{level}","-c"],input=raw,stdout=subprocess.PIPE,check=True).stdout
+                      elapsed+=time.perf_counter_ns()-start
+                      assert gzip.decompress(gz)==raw
+                      compressed.append(gz)
+                  if output is not None:
+                      assert compressed==output
+                  output=compressed
+                  runs.append(elapsed/1e6)
+              lengths=[len(g) for g in output]
+              row=dict(level=level,frames=20,median_compress_ms=round(statistics.median(runs),3),
+                  runs_ms=[round(t,3) for t in runs],max_gzip_bytes=max(lengths),
+                  total_gzip_bytes=sum(lengths),base64_wire_bytes=sum(map(wire,output)),
+                  within_existing_transport_cap=all(0<n<=98304 for n in lengths))
+              results.append(row)
+              print("PLAYFORGE_200_COMPRESSION_PROFILE",json.dumps(row,sort_keys=True))
+          baseline=next(r for r in results if r["level"]==6)
+          assert baseline["within_existing_transport_cap"]
+          candidates=[r for r in results if r["within_existing_transport_cap"]]
+          best=min(candidates,key=lambda r:r["median_compress_ms"])
+          report=dict(scope="ARM64 Linux host compression profile on exact 199 corpus; not Android QEMU guest speed or game FPS",
+             original_transport_bytes=proof["transport_bytes"],original_host_observation_span_ms=proof["host_observation_span_ms"],
+             original_base64_wire_bytes=sum(map(wire,old)),frames=20,unique_rgb=20,
+             gzip_version=subprocess.check_output(["gzip","--version"],text=True).splitlines()[0],results=results,
+             fastest_eligible_level=best["level"])
+          (dest/"200-transport-profile.json").write_text(json.dumps(report,indent=2)+"\n")
+          print("PLAYFORGE_200_TRANSPORT_PROFILE_OK",json.dumps(report,sort_keys=True))
+          PY
+      - name: Retain performance profile only
+        uses: actions/upload-artifact@v4
+        with:
+          name: playforge-200-transport-profile
+          path: ${{ runner.temp }}/profile/
+          if-no-files-found: error
+          retention-days: 14

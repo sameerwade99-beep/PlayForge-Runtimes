@@ -1,4 +1,4 @@
-name: Research 214 Fix 1 - concurrent HD stream with bounded longer hold
+name: Research 214 Fix 2 - concurrent HD stream with calibrated movement holds
 on:
   push:
     branches: [main]
@@ -517,9 +517,9 @@ jobs:
                           while (used<(size_t)n) {
                               if (clock_gettime(CLOCK_MONOTONIC,&now)!=0) break;
                               long elapsed=(now.tv_sec-start.tv_sec)*1000L+(now.tv_nsec-start.tv_nsec)/1000000L;
-                              if (elapsed>=3200) break;
+                              if (elapsed>=3800) break;
                               struct pollfd fd={.fd=STDIN_FILENO,.events=POLLIN};
-                              int rc=poll(&fd,1,(int)(3200-elapsed));
+                              int rc=poll(&fd,1,(int)(3800-elapsed));
                               if (rc<0 && errno==EINTR) continue;
                               if (rc<=0 || !(fd.revents&POLLIN)) break;
                               ssize_t got=read(STDIN_FILENO,&received[used],1);
@@ -1439,7 +1439,7 @@ jobs:
                   release=f"PF198_{step}_{direction}_UP"
                   # Under concurrent framebuffer capture, guest simulation advances
                   # more slowly than wall time. Keep recorded tic gates unchanged.
-                  hold_ms=(350,2200,500,850,650)[step-1]
+                  hold_ms=(700,2700,900,1100,900)[step-1]
                   # Exercise the expanded first-step grace against the real guest.
                   # Mock preflight uses the same path with no wall-clock delay.
                   grace_start=time.monotonic()
@@ -1706,7 +1706,7 @@ jobs:
           events=["PF189_GAME_TRANSPORT_OK","PF191_IDLE_CAPTURE_OK"]
           for i,d in enumerate(choices,1):
               assert host[i-1]["step"]==i and host[i-1]["token"]==f"PF198_{i}_{d}_DOWN" and host[i-1]["release"]==f"PF198_{i}_{d}_UP" and 0<=host[i-1]["ack_ms"]<=20000
-              assert host[i-1]["hold_ms"]==(350,2200,500,850,650)[i-1] and host[i-1]["hold_ms"]<=host[i-1]["observed_hold_ms"]<=host[i-1]["hold_ms"]+300
+              assert host[i-1]["hold_ms"]==(700,2700,900,1100,900)[i-1] and host[i-1]["hold_ms"]<=host[i-1]["observed_hold_ms"]<=host[i-1]["hold_ms"]+300
               events.extend([f"PF198_READY {i}",f"PF198_ACCEPTED {i} {d}",f"PF198_DOWN {i} {d}",f"PF198_UP {i} {d}",f"PF198_KEY_SENT {i} {d}"])
           events.extend(["PF191_RECORD_QUIT_KEY_SENT","PF191_RECORDER_EXIT rc=0","PF191_RECORD_FILE_READY","PLAYFORGE_VM_WINE_FIXED_TESTS_OK"])
           assert all(lines.count(e)==1 for e in events), {e:lines.count(e) for e in events}
@@ -1746,8 +1746,9 @@ jobs:
                   groups[-1]["last"]=i
               else: groups.append({"direction":d,"first":i,"last":i})
           assert [g["direction"] for g in groups]==choices
-          assert all(g["last"]-g["first"]+1>=3 for g in groups)
           counts=[g["last"]-g["first"]+1 for g in groups]
+          print("PLAYFORGE_214_CONTROL_TIC_COUNTS",json.dumps(counts),flush=True)
+          assert all(n>=3 for n in counts), counts
           assert counts[1]>=counts[0]+15 and counts[1]>=2*counts[0], counts
           assert all(n<=90 for n in counts),counts
           assert groups[0]["first"]>=3 and all(b["first"]-a["last"]>=4 for a,b in zip(groups,groups[1:])) and len(tics)-1-groups[-1]["last"]>=3

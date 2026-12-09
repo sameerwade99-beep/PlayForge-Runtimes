@@ -1,4 +1,4 @@
-name: Research 202 Fix 1 - HD 720p desktop fullscreen and window diagnostics
+name: Research 202 Fix 2 - HD 720p bounded demo-to-control transition
 on:
   push:
     branches: [main]
@@ -927,6 +927,7 @@ jobs:
             echo "PF190_GAME_FRAME_ALIVE index=$i"
           done
           rm -f /tmp/pf189-game-frame.gz
+          echo PF202_WAIT_DEMO_NATURAL_EXIT
           observer_rc=0
           wait "$observer" || observer_rc=$?
           tail -n 40 /home/pfprobe/pf189/observer.log
@@ -947,6 +948,7 @@ jobs:
           # Keep recorder stdout/stderr separate from the serial protocol.
           run_wine /github/home/wine-wow64/bin/wine /pf-game/observe191.exe > /home/pfprobe/pf191/recorder.log 2>&1 &
           recorder=$!
+          echo PF202_WAIT_RECORDER_WINDOW
           if ! timeout -k 2 75 /bin/sh -c 'while [ ! -f /home/pfprobe/pf191/window-ready ]; do sleep 1; done'; then
             echo PF202_RECORDER_WINDOW_TIMEOUT
             tail -n 40 /home/pfprobe/pf191/recorder.log || true
@@ -969,6 +971,7 @@ jobs:
           }
           mv /home/pfprobe/pf191/before.xwd /home/pfprobe/pf191/frame0.xwd
           game_evidence_frame frame0
+          echo PF202_INITIAL_CONTROL_FRAME_SENT
           test -c /dev/ttyS1
           for step in 1 2 3 4 5; do
             exec 3<>/dev/ttyS1
@@ -1090,7 +1093,7 @@ jobs:
           sock="$RUNNER_TEMP/pf189-input.sock"
           log="$RUNNER_TEMP/report/gui173-guest.log"
           test ! -e "$sock"
-          timeout -k 10 720 "$RUNNER_TEMP/qemu-build/qemu-system-x86_64" \
+          timeout -k 10 1000 "$RUNNER_TEMP/qemu-build/qemu-system-x86_64" \
             -no-user-config -L "$fixture/firmware" -bios "$fixture/firmware/bios-256k.bin" \
             -machine pc -accel tcg,thread=single -cpu max -smp 1 -m 3072 \
             -nodefaults -display none -monitor none -serial stdio -serial "unix:$sock,server=on,wait=off" -nic none -no-reboot \
@@ -1183,15 +1186,29 @@ jobs:
               for step,direction in enumerate(choices,1):
                   expected=f"PF_ARMED_198_{step}\n".encode("ascii")
                   armed=b""
-                  deadline=time.monotonic()+45
+                  # The first token follows natural demo exit, a separate game launch,
+                  # and transfer of its initial HD frame. Keep later token bounds unchanged.
+                  deadline=time.monotonic()+(320 if step==1 else 45)
+                  phase_seen=set()
                   while time.monotonic()<deadline:
                       try: block=serial_conn.recv(64)
-                      except socket.timeout: continue
+                      except socket.timeout:
+                          raw=log.read_bytes()
+                          assert len(raw)<=16777216, "bounded HD research serial log limit"
+                          lines=raw.decode("utf-8",errors="replace").splitlines()
+                          if "PLAYFORGE_VM_WINE_FAILED" in lines:
+                              raise AssertionError(f"Guest failed before control readiness step={step}")
+                          for phase in ("PF202_WAIT_DEMO_NATURAL_EXIT","PF189_GAME_TRANSPORT_OK","PF202_WAIT_RECORDER_WINDOW","PF191_IDLE_CAPTURE_OK","PF202_INITIAL_CONTROL_FRAME_SENT"):
+                              if phase in lines and phase not in phase_seen:
+                                  phase_seen.add(phase)
+                                  if step==1: print("PLAYFORGE_202_HOST_PHASE "+phase,flush=True)
+                          continue
                       assert block, "Private serial closed before readiness"
                       armed+=block
                       assert len(armed)<=len(expected) and expected.startswith(armed), repr(armed)
                       if armed==expected: break
-                  assert armed==expected, "Missing readiness"
+                  assert armed==expected, f"Missing readiness step={step}; phases={sorted(phase_seen)}"
+                  print(f"PLAYFORGE_202_CONTROL_ARMED step={step}",flush=True)
                   ready=f"PF198_READY {step}"
                   ack=f"PF198_ACCEPTED {step} {direction}"
                   down=f"PF198_DOWN {step} {direction}"

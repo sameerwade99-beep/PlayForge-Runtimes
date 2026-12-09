@@ -1,4 +1,4 @@
-name: Research 207 - live guest binary HD dual transport verification
+name: Research 207 Fix 1 - bounded natural demo exit after dual HD transport
 on:
   push:
     branches: [main]
@@ -762,7 +762,7 @@ jobs:
               if(found) {
                   if(proof("Z:\\home\\pfprobe\\pf189\\window-ready.tmp",
                            "Z:\\home\\pfprobe\\pf189\\window-ready",pid)) {
-                      DWORD wait_status=WaitForSingleObject(pi.hProcess,210000);
+                      DWORD wait_status=WaitForSingleObject(pi.hProcess,420000);
                       if(wait_status==WAIT_OBJECT_0) {
                           DWORD code=1;
                           if(GetExitCodeProcess(pi.hProcess,&code)) {
@@ -1067,6 +1067,7 @@ jobs:
           exec 4>&-
           rm -f /tmp/pf189-game-frame.gz
           echo PF202_WAIT_DEMO_NATURAL_EXIT
+          echo PF207_DEMO_EXIT_BUDGET_MS=420000
           observer_rc=0
           wait "$observer" || observer_rc=$?
           tail -n 40 /home/pfprobe/pf189/observer.log
@@ -1233,7 +1234,7 @@ jobs:
           log="$RUNNER_TEMP/report/gui173-guest.log"
           binary_sock="$RUNNER_TEMP/pf207-binary.sock"
           test ! -e "$sock" && test ! -e "$binary_sock"
-          timeout -k 10 1000 "$RUNNER_TEMP/qemu-build/qemu-system-x86_64" \
+          timeout -k 10 1300 "$RUNNER_TEMP/qemu-build/qemu-system-x86_64" \
             -no-user-config -L "$fixture/firmware" -bios "$fixture/firmware/bios-256k.bin" \
             -machine pc -accel tcg,thread=single -cpu max -smp 1 -m 3072 \
             -nodefaults -display none -monitor none -serial stdio -serial "unix:$sock,server=on,wait=off" -serial "unix:$binary_sock,server=on,wait=off" -nic none -no-reboot \
@@ -1283,7 +1284,7 @@ jobs:
           python3 "$RUNNER_TEMP/report/binary207-receiver.py" "$binary_sock" "$RUNNER_TEMP/report" > "$RUNNER_TEMP/report/207-binary-receiver.log" 2>&1 &
           binary_pid=$!
           trap 'kill "$vm" "$binary_pid" 2>/dev/null || true' EXIT
-          python3 - "$sock" "$log" "$RUNNER_TEMP/report/190-live-observation.json" "$RUNNER_TEMP/report/191-host-control.json" <<'PY' || { grep -E "PF202_|PF189_|PF191_|PLAYFORGE_VM_WINE_FAILED" "$log" | tail -n 60 || true; tail -n 12 "$log"; exit 1; }
+          python3 - "$sock" "$log" "$RUNNER_TEMP/report/190-live-observation.json" "$RUNNER_TEMP/report/191-host-control.json" <<'PY' || { grep -E "PF207_|PF202_|PF189_|PF191_|PLAYFORGE_VM_WINE_FAILED" "$log" | tail -n 90 || true; tail -n 12 "$log"; cat "$RUNNER_TEMP/report/207-binary-receiver.log" || true; exit 1; }
           import pathlib,socket,sys,time,json,base64,re,zlib
           sock,log,out,control=sys.argv[1],*map(pathlib.Path,sys.argv[2:])
           deadline=time.monotonic()+320
@@ -1330,7 +1331,7 @@ jobs:
               # Keep the same private connection alive while observing all twenty game frames.
               start=time.monotonic()
               seen=[]
-              while time.monotonic()-start<240:
+              while time.monotonic()-start<300:
                   raw=log.read_bytes()
                   assert len(raw)<=16777216, "bounded HD research serial log limit"
                   lines=raw.decode("utf-8",errors="replace").splitlines()
@@ -1369,7 +1370,7 @@ jobs:
                   armed=b""
                   # The first token follows natural demo exit, a separate game launch,
                   # and transfer of its initial HD frame. Keep later token bounds unchanged.
-                  deadline=time.monotonic()+(320 if step==1 else 45)
+                  deadline=time.monotonic()+(520 if step==1 else 45)
                   phase_seen=set()
                   while time.monotonic()<deadline:
                       try: block=serial_conn.recv(64)

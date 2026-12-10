@@ -1107,7 +1107,7 @@ jobs:
           echo PF191_IDLE_CAPTURE_OK
           # Fixed bounded actual XWD records, no arbitrary paths or network.
           game_evidence_frame() {
-            case "$1" in frame0|frame1|frame2|frame3|frame4|frame5|frame6|frame7|frame8|frame9|frame10|frame11|frame12) ;; *) return 1 ;; esac
+            case "$1" in frame0|frame1|frame2|frame3|frame4|frame5|frame6|frame7|frame8|frame9|frame10|frame11|frame12|frame13|frame14|frame15|frame16|frame17|frame18|frame19|frame20|frame21|frame22|frame23|frame24 ) ;; *) return 1 ;; esac
             test "$(stat -c %s "/home/pfprobe/pf191/$1.xwd")" -le 4194304
             gzip -n -c "/home/pfprobe/pf191/$1.xwd" > /tmp/pf191-frame.gz
             test "$(stat -c %s /tmp/pf191-frame.gz)" -le 262144
@@ -1252,6 +1252,23 @@ jobs:
           Path("init-gui").write_text(s)
           PY
           sh -n init-gui
+          # Test the exact generated evidence allowlist before launching QEMU.
+          python3 - <<'PY'
+          import pathlib, subprocess
+          source=pathlib.Path("init-gui").read_text()
+          start=source.index("game_evidence_frame() {")
+          end=source.index("\n", source.index("esac", start))
+          lines=source[start:end].splitlines()
+          cases=[line.strip() for line in lines if line.strip().startswith('case "$1" in frame0|')]
+          assert len(cases)==1
+          gate='gate() {\n'+cases[0]+'\n}\ngate "$1"\n'
+          valid=[f"frame{i}" for i in range(25)]
+          invalid=["frame25","frame26","frame-1","frame01","frame","../frame13","frame13.xwd","frame999",""]
+          for name in valid+invalid:
+              result=subprocess.run(["sh","-c",gate,"gate-test",name],check=False)
+              assert result.returncode==(0 if name in valid else 1), (name,result.returncode)
+          print("PLAYFORGE_222_EVIDENCE_FRAME_ALLOWLIST_OK positive=25 negative=9")
+          PY
           fixture="$RUNNER_TEMP/wine-fixture"
           overlay="$RUNNER_TEMP/gui189-overlay"
           mkdir -p "$overlay/pf-overlay"

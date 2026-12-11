@@ -1,0 +1,2345 @@
+name: Research 231 - bounded packed RGB conversion comparison
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/research-231-packed-rgb.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review-fix2-evidence:
+    name: Independently review successful Fix 4 movement evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Retrieve exact successful Fix 4 evidence without executing guest binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: wine11-freedoom-191-movement-fix4-report
+          run-id: 48066538802
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/prior-evidence
+      - name: Verify actual movement commands and before-after pixels independently
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/prior-evidence" <<'PY'
+          import pathlib,sys,struct,re,hashlib,json
+          p=pathlib.Path(sys.argv[1])
+          log=(p/"gui173-guest.log").read_text(errors="replace")
+          lines=log.splitlines()
+          events=["PF189_GAME_TRANSPORT_OK","PF191_IDLE_CAPTURE_OK","PF191_FORWARD_KEY_SENT","PF191_MOVEMENT_CAPTURE_OK","PF191_RECORD_QUIT_KEY_SENT","PF191_RECORDER_EXIT rc=0","PF191_RECORD_FILE_READY","PLAYFORGE_VM_WINE_FIXED_TESTS_OK"]
+          assert all(lines.count(e)==1 for e in events), {e:lines.count(e) for e in events}
+          assert [lines.index(e) for e in events]==sorted(lines.index(e) for e in events)
+          recorder_bytes=(p/"191-recorder.log").read_bytes()
+          assert 0<len(recorder_bytes)<=262144
+          recorder_log=re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]","",recorder_bytes.decode("utf-8",errors="replace")).replace("\r","")
+          assert len(re.findall(r"(?m)^PF191_GAME_PROCESS_EXIT\s*code=(?:4294967295|255)\s*$",recorder_log))==1, recorder_log[-2000:]
+          # The Windows GUI executable did not expose its stderr in Fix 2.
+          # Record the optional text separately; never substitute text for the actual demo bytes.
+          message_seen=bool(re.search(r"Demo [^\n]*movement\.lmp recorded",recorder_log,re.I))
+          print("PLAYFORGE_191_GAME_RECORD_MESSAGE_VISIBLE",message_seen)
+          assert not re.search(r"PF191_GAME_FOCUS_FAILED|PF191_GAME_WAIT_FAILED|PF191_CREATE_FAILED|PF191_SOFTWARE_ENV_FAILED|recursive call to I_Error",recorder_log)
+          ready=(p/"191-window-ready").read_bytes()
+          closed=(p/"191-window-closed").read_bytes()
+          assert ready==closed and re.fullmatch(rb"[1-9][0-9]{0,9}\r?\n",ready)
+          b=(p/"191-movement.lmp").read_bytes()
+          print("PLAYFORGE_191_RECORD_HEADER",b[:13].hex(),"bytes",len(b))
+          assert 14<len(b)<=65536 and b[0]==109 and b[-1]==0x80
+          # Pinned argv: M_CheckParm("-nomonsters") returns argument index 8, not boolean 1.
+          assert b[1:4]==bytes((0,1,1)) and b[4:9]==bytes((0,0,0,8,0)) and b[9:13]==bytes((1,0,0,0)), b[:13].hex()
+          body=b[13:-1]
+          assert len(body)%4==0 and 30<=len(body)//4<=3000
+          tics=[struct.unpack_from("bbbB",body,i) for i in range(0,len(body),4)]
+          active=[i for i,t in enumerate(tics) if t[0]>0]
+          print("PLAYFORGE_191_RECORD_COMMAND_SUMMARY",len(tics),len(active),sorted(set(tics))[:20])
+          assert len(active)>=3 and all(t[0]>=0 and t[1]==0 and t[2]==0 and t[3]==0 for t in tics), "Unexpected command"
+          assert active[0]>=3 and len(tics)-1-active[-1]>=3, "Missing idle before or after input"
+          def rgb_hash(path):
+              d=path.read_bytes()
+              h=struct.unpack(">25I",d[:100])
+              assert 100<=h[0]<=4096 and h[1:7]==(7,2,24,640,480,0) and h[7] in (0,1) and h[11]==32 and h[12]==2560 and h[14:17]==(0xff0000,0xff00,0xff) and 0<=h[19]<=256
+              start=h[0]+12*h[19]
+              raw=d[start:]
+              assert len(raw)==640*480*4
+              rgb=b"".join((int.from_bytes(raw[j:j+4],"little" if h[7]==0 else "big")&0xffffff).to_bytes(3,"big") for j in range(0,len(raw),4))
+              assert len(set(rgb[i:i+3] for i in range(0,len(rgb),3)))>=32
+              return hashlib.sha256(rgb).hexdigest()
+          before,after=[rgb_hash(p/f"191-{name}.xwd") for name in ("before","after")]
+          assert before!=after
+          proof={"total_tics":len(tics),"forward_tics":len(active),"first_forward_tic":active[0],"last_forward_tic":active[-1],"before_rgb_sha256":before,"after_rgb_sha256":after,"record_sha256":hashlib.sha256(b).hexdigest(),"game_record_message_visible":message_seen}
+          (p/"191-movement-proof.json").write_text(json.dumps(proof,indent=2)+"\n")
+          print("PLAYFORGE_191_PRIOR_EVIDENCE_MOVEMENT_OK",json.dumps(proof,sort_keys=True))
+          PY
+      - name: Checkout exact workflow for host protocol preflight
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows/research-231-packed-rgb.yml
+          sparse-checkout-cone-mode: false
+      - name: Exercise exact host driver with fragmented readiness and invalid tokens before QEMU build
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import ast,base64,gzip,json,pathlib,socket,sys,tempfile
+          from unittest.mock import patch
+          source=pathlib.Path(".github/workflows/research-231-packed-rgb.yml").read_text()
+          anchor="          import pathlib,socket,sys,time,json,base64,re,zlib\n"
+          assert source.count(anchor)==1
+          start=source.index(anchor)
+          end=source.index("\n          PY",start)
+          script="\n".join(line[10:] for line in source[start:end].splitlines())
+          tree=ast.parse(script)
+          assert sum(isinstance(n,ast.Name) and isinstance(n.ctx,ast.Store) and n.id=="serial_conn" for n in ast.walk(tree))==1
+          code=compile(tree,"host-driver","exec")
+          encoded=base64.b64encode(gzip.compress(bytes(range(256))*4)).decode()
+          payload="\n".join(encoded[i:i+76] for i in range(0,len(encoded),76))
+          choices=("FORWARD","FORWARD","LEFT","RIGHT","BACKWARD","RIGHT","LEFT","RIGHT","LEFT","BACKWARD","RIGHT","FORWARD","RIGHT","LEFT","BACKWARD","LEFT")
+          for bad in range(len(choices)+2):
+              with tempfile.TemporaryDirectory() as tmp:
+                  root=pathlib.Path(tmp)
+                  log=root/"guest.log"
+                  out=root/"frames.json"
+                  result=root/"control.json"
+                  log.write_text("")
+                  class SimSocket:
+                      def __init__(self):
+                          self.sent=[]
+                          self.incoming=[b"PF_ARM",b"ED_185\n"]
+                      def __enter__(self): return self
+                      def __exit__(self,*args): pass
+                      def connect(self,path): assert path=="fake-private"
+                      def settimeout(self,seconds): assert seconds==1
+                      def recv(self,n):
+                          assert self.incoming,"unexpected read"
+                          return self.incoming.pop(0)
+                      def arm(self,step):
+                          self.incoming.extend([b"PF_ARMED_",b"WRONG\n" if bad==step else f"198_{step}\n".encode()])
+                      def sendall(self,token):
+                          self.sent.append(token)
+                          if token==b"PF_CLICK_185\n":
+                              frames="".join(f"PF189_GAME_CAPTURE index={i}\nPF207_BINARY_ACK_ALIVE index={i}\n" for i in range(20))
+                              log.write_text("PF_INPUT_185_TOKEN_ACCEPTED\n"+frames+"PF198_READY 1\n")
+                              self.arm(1)
+                          elif token==f"PF220_STOP_{len(choices)+1}\n".encode():
+                              assert bad!=len(choices)+1
+                              with log.open("a") as f: f.write(f"PF220_CONTROL_STOP step={len(choices)+1}\n")
+                          else:
+                              step=(len(self.sent)-2)//2+1
+                              direction=choices[step-1]
+                              assert bad!=step
+                              is_down=len(self.sent)%2==0
+                              assert token==f"PF198_{step}_{direction}_{'DOWN' if is_down else 'UP'}\n".encode()
+                              with log.open("a") as f:
+                                  if is_down:
+                                      f.write(f"PF198_ACCEPTED {step} {direction}\nPF198_DOWN {step} {direction}\n")
+                                  else:
+                                      f.write(f"PF198_UP {step} {direction}\nPF198_KEY_SENT {step} {direction}\n")
+                                      if step<=len(choices): f.write(f"PF198_READY {step+1}\n")
+                              if not is_down and step<=len(choices): self.arm(step+1)
+                  sim=SimSocket()
+                  with patch.object(socket,"socket",return_value=sim),patch.object(sys,"argv",["host-driver","fake-private",str(log),str(out),str(result)]):
+                      expected=[b"PF_CLICK_185\n"]+[f"PF198_{i}_{d}_{edge}\n".encode() for i,d in enumerate(choices,1) for edge in ("DOWN","UP")]+[f"PF220_STOP_{len(choices)+1}\n".encode()]
+                      if bad==0:
+                          exec(code,{})
+                          assert sim.sent==expected and len(json.loads(out.read_text()))==20
+                          assert [x["direction"] for x in json.loads(result.read_text())]==list(choices)
+                          assert json.loads((root/"220-host-control-stop.json").read_text())["step"]==len(choices)+1
+                      else:
+                          try: exec(code,{})
+                          except AssertionError as error: assert "WRONG" in str(error)
+                          else: raise AssertionError("invalid readiness accepted")
+                          assert sim.sent==expected[:1+2*(bad-1)] and not result.exists()
+          print("PLAYFORGE_222_HOST_DRIVER_PREFLIGHT_OK positive=1 negative=17")
+          PY
+      - name: Retain independent review proof only
+        uses: actions/upload-artifact@v4
+        with:
+          name: wine11-231-packed-rgb-baseline-review
+          path: ${{ runner.temp }}/prior-evidence/191-movement-proof.json
+          if-no-files-found: error
+          retention-days: 14
+  gui-host:
+    needs: review-fix2-evidence
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+    steps:
+      - name: Retrieve exact device-tested Wine 11 source fixture
+        uses: actions/download-artifact@v4
+        with:
+          name: wine11-170-android-raw-fixture
+          run-id: 47829364769
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/wine-fixture
+      - name: Install host build tools
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev zlib1g-dev libfdt-dev libffi-dev nasm binutils curl xz-utils time strace e2fsprogs gcc-x86-64-linux-gnu gcc-mingw-w64-x86-64 cpio libc6-dev-amd64-cross linux-libc-dev-amd64-cross binutils-x86-64-linux-gnu
+          mkdir -p "$RUNNER_TEMP/report"
+          dpkg-query -W libc6-dev-amd64-cross linux-libc-dev-amd64-cross | tee "$RUNNER_TEMP/report/cross-libc-packages.tsv"
+          printf '#include <stdint.h>\n#include <stdio.h>\nint main(void){return 0;}\n' > "$RUNNER_TEMP/cross-preflight.c"
+          x86_64-linux-gnu-gcc -static -Wall -Wextra -Werror "$RUNNER_TEMP/cross-preflight.c" -o "$RUNNER_TEMP/cross-preflight"
+          x86_64-linux-gnu-readelf -h "$RUNNER_TEMP/cross-preflight" | grep -F 'Advanced Micro Devices X86-64'
+          echo PLAYFORGE_GUI_173_CROSS_LIBC_OK
+      - name: Build fixed Win64 input test, XTEST bridge and independent framebuffer reader
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/pf-gui.c" <<'C'
+          #include <windows.h>
+          #include <stdio.h>
+          static unsigned frame_index;
+          static int pressed, clicked;
+          static int click_x(LPARAM p) { return (short)LOWORD(p); }
+          static int click_y(LPARAM p) { return (short)HIWORD(p); }
+          static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+              if (m == WM_LBUTTONDOWN && frame_index == 0 && click_x(lp) == 30 && click_y(lp) == 25) {
+                  pressed=1;
+                  return 0;
+              }
+              if (m == WM_LBUTTONUP && frame_index == 0 && pressed && click_x(lp) == 30 && click_y(lp) == 25) {
+                  clicked=1;
+                  return 0;
+              }
+              if (m == WM_PAINT) {
+                  PAINTSTRUCT ps;
+                  HDC dc = BeginPaint(w, &ps);
+                  LONG x = (LONG)(frame_index * 2u);
+                  RECT bg = {0,0,320,120}, a = {x,0,x+100,100}, b = {x+100,0,x+200,100};
+                  FillRect(dc,&bg,(HBRUSH)GetStockObject(BLACK_BRUSH));
+                  HBRUSH red = CreateSolidBrush(RGB(255,0,0));
+                  HBRUSH green = CreateSolidBrush(RGB(0,255,0));
+                  FillRect(dc,&a,red); FillRect(dc,&b,green);
+                  DeleteObject(red); DeleteObject(green);
+                  if (frame_index>0 && clicked) {
+                      RECT proof={240,102,280,119};
+                      HBRUSH blue=CreateSolidBrush(RGB(0,0,255));
+                      FillRect(dc,&proof,blue);
+                      DeleteObject(blue);
+                  }
+                  EndPaint(w,&ps);
+                  return 0;
+              }
+              return DefWindowProcA(w,m,wp,lp);
+          }
+          int main(void) {
+              WNDCLASSA cls = {0};
+              cls.lpfnWndProc = wndproc;
+              cls.hInstance = GetModuleHandleA(NULL);
+              cls.lpszClassName = "PlayForgeFixedGui";
+              if (!RegisterClassA(&cls)) return 11;
+              HWND w = CreateWindowExA(0,cls.lpszClassName,"PLAYFORGE_FIXED_GUI",
+                  WS_POPUP | WS_VISIBLE,40,40,320,120,NULL,NULL,cls.hInstance,NULL);
+              if (!w) return 12;
+              ShowWindow(w,SW_SHOW);
+              for (frame_index=0;frame_index<60;frame_index++) {
+                  char ack[128];
+                  int n=snprintf(ack,sizeof(ack),"Z:\\home\\pfprobe\\gui-ack-%u",frame_index);
+                  if (n<0 || (size_t)n>=sizeof(ack)) return 14;
+                  if (!InvalidateRect(w,NULL,TRUE)) return 15;
+                  UpdateWindow(w); GdiFlush();
+                  int acknowledged=0;
+                  for (unsigned tries=0;tries<600;tries++) {
+                      MSG msg;
+                      while (PeekMessageA(&msg,NULL,0,0,PM_REMOVE)) {
+                          TranslateMessage(&msg); DispatchMessageA(&msg);
+                      }
+                      if (GetFileAttributesA(ack)!=INVALID_FILE_ATTRIBUTES) { acknowledged=1; break; }
+                      Sleep(100);
+                  }
+                  if (!acknowledged) { DestroyWindow(w); return 13; }
+                  if (frame_index==0) {
+                      for (unsigned tries=0;!clicked && tries<300;tries++) {
+                          MSG msg;
+                          while (PeekMessageA(&msg,NULL,0,0,PM_REMOVE)) {
+                              TranslateMessage(&msg); DispatchMessageA(&msg);
+                          }
+                          Sleep(100);
+                      }
+                      if (!clicked) { DestroyWindow(w); return 16; }
+                      puts("PF_INPUT_185_WIN_CLICK_OK");
+                      fflush(stdout);
+                  }
+              }
+              DestroyWindow(w);
+              puts("PLAYFORGE_VM_WIN64_GUI_EXIT_OK");
+              return 0;
+          }
+          C
+          x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/pf-gui.c" -o "$RUNNER_TEMP/pf-gui.exe" -lgdi32 -luser32
+          cat > "$RUNNER_TEMP/pf-xwd.c" <<'C'
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <unistd.h>
+          #include <string.h>
+          #include <errno.h>
+          static uint32_t be(const unsigned char *p) {
+              return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];
+          }
+          static uint32_t pixel(const unsigned char *p, unsigned order) {
+              if (order==1) return be(p);
+              return ((uint32_t)p[3]<<24)|((uint32_t)p[2]<<16)|((uint32_t)p[1]<<8)|p[0];
+          }
+          /* Validate the actual saved XWD before serial transport; never generate pixels. */
+          static int game_color(const char *path) {
+              FILE *f=fopen(path,"rb");
+              if (!f) return 2;
+              unsigned char h[100], px[4];
+              if (fread(h,1,sizeof(h),f)!=sizeof(h)) { fclose(f); return 2; }
+              uint32_t hdr=be(h), order=be(h+28), ncolors=be(h+76);
+              if (hdr<100 || hdr>4096 || be(h+4)!=7 || be(h+8)!=2 ||
+                  be(h+12)!=24 || be(h+16)!=1280 || be(h+20)!=720 ||
+                  be(h+24)!=0 || order>1 || be(h+44)!=32 || be(h+48)!=5120 ||
+                  ncolors>256 || be(h+56)!=0xff0000 || be(h+60)!=0x00ff00 ||
+                  be(h+64)!=0x0000ff || fseek(f,(long)hdr+(long)ncolors*12L,SEEK_SET)) {
+                  fclose(f); return 2;
+              }
+              uint32_t colors[32]; unsigned count=0;
+              for (unsigned i=0;i<1280u*720u;i++) {
+                  if (fread(px,1,4,f)!=4) { fclose(f); return 2; }
+                  uint32_t v=pixel(px,order)&0xffffff;
+                  unsigned j=0;
+                  while (j<count && colors[j]!=v) j++;
+                  if (j==count) {
+                      colors[count++]=v;
+                      if (count==32) { fclose(f); return 0; }
+                  }
+              }
+              fclose(f);
+              fprintf(stderr,"PF202_CAPTURE_NOT_COLORFUL colors=%u\n",count);
+              return 3;
+          }
+          /* RGB24 conversion of the exact saved XWD; preserve every RGB component. */
+          static int rgb24(const char *src,const char *dst) {
+              unsigned char h[100];
+              FILE *f=fopen(src,"rb");
+              if (!f) return 2;
+              if (fread(h,1,100,f)!=100) { fclose(f); return 2; }
+              uint32_t hdr=be(h),order=be(h+28),colors=be(h+76);
+              if (hdr<100 || hdr>4096 || be(h+4)!=7 || be(h+8)!=2 ||
+                  be(h+12)!=24 || be(h+16)!=1280 || be(h+20)!=720 ||
+                  be(h+24)!=0 || order>1 || be(h+44)!=32 || be(h+48)!=5120 ||
+                  colors>256 || be(h+56)!=0xff0000 || be(h+60)!=0xff00 || be(h+64)!=0xff ||
+                  fseek(f,(long)hdr+12L*colors,SEEK_SET)) { fclose(f); return 2; }
+              unsigned char *px=malloc(1280u*720u*4u),*rgb=malloc(1280u*720u*3u);
+              if (!px || !rgb) { free(px); free(rgb); fclose(f); return 2; }
+              if (fread(px,1,1280u*720u*4u,f)!=1280u*720u*4u || fgetc(f)!=EOF) {
+                  free(px); free(rgb); fclose(f); return 2;
+              }
+              fclose(f);
+              for (size_t i=0;i<1280u*720u;i++) {
+                  uint32_t v=pixel(px+4*i,order);
+                  rgb[3*i]=(unsigned char)(v>>16);
+                  rgb[3*i+1]=(unsigned char)(v>>8);
+                  rgb[3*i+2]=(unsigned char)v;
+              }
+              FILE *out=fopen(dst,"wb");
+              int ok=0;
+              if (out) {
+                  ok=fwrite(rgb,1,1280u*720u*3u,out)==1280u*720u*3u;
+                  if (fclose(out)) ok=0;
+              }
+              free(px); free(rgb);
+              return ok?0:3;
+          }
+          /* Same XWD layout and 32-color gate as the old two-process path.
+             Read the immutable captured file once, validate before output,
+             select byte order outside the RGB loop. */
+          /* Four pixels -> three exact little-endian words. memcpy avoids aliasing
+             and alignment UB. Both input byte orders are supported. */
+          static void pack_four_rgb(const unsigned char *px,unsigned char *rgb,size_t count,unsigned order) {
+              for(size_t i=0;i<count;i+=4) {
+                  uint32_t v[4];
+                  for(unsigned j=0;j<4;j++) {
+                      const unsigned char *p=px+4*(i+j);
+                      if(order==0) v[j]=(uint32_t)p[2]|((uint32_t)p[1]<<8)|((uint32_t)p[0]<<16);
+                      else v[j]=(uint32_t)p[1]|((uint32_t)p[2]<<8)|((uint32_t)p[3]<<16);
+                  }
+                  uint32_t a=v[0]|(v[1]<<24), b=(v[1]>>8)|(v[2]<<16), c=(v[2]>>16)|(v[3]<<8);
+          #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+                  a=__builtin_bswap32(a); b=__builtin_bswap32(b); c=__builtin_bswap32(c);
+          #endif
+                  memcpy(rgb+3*i,&a,4); memcpy(rgb+3*i+4,&b,4); memcpy(rgb+3*i+8,&c,4);
+              }
+          }
+          static int fused_rgb24(const char *src,const char *dst,int packed) {
+              unsigned char h[100];
+              FILE *f=fopen(src,"rb");
+              if (!f) return 2;
+              if (fread(h,1,100,f)!=100) { fclose(f); return 2; }
+              uint32_t hdr=be(h),order=be(h+28),colors=be(h+76);
+              if (hdr<100 || hdr>4096 || be(h+4)!=7 || be(h+8)!=2 ||
+                  be(h+12)!=24 || be(h+16)!=1280 || be(h+20)!=720 ||
+                  be(h+24)!=0 || order>1 || be(h+44)!=32 || be(h+48)!=5120 ||
+                  colors>256 || be(h+56)!=0xff0000 || be(h+60)!=0xff00 || be(h+64)!=0xff ||
+                  fseek(f,(long)hdr+12L*colors,SEEK_SET)) { fclose(f); return 2; }
+              const size_t count=1280u*720u;
+              unsigned char *px=malloc(count*4u),*rgb=malloc(count*3u);
+              if (!px || !rgb) { free(px); free(rgb); fclose(f); return 2; }
+              if (fread(px,1,count*4u,f)!=count*4u || fgetc(f)!=EOF || ferror(f)) {
+                  free(px); free(rgb); fclose(f); return 2;
+              }
+              fclose(f);
+              uint32_t palette[32]; unsigned used=0;
+              for (size_t i=0;i<count && used<32;i++) {
+                  uint32_t v=pixel(px+4*i,order)&0xffffff;
+                  unsigned j=0;
+                  while (j<used && palette[j]!=v) j++;
+                  if (j==used) palette[used++]=v;
+              }
+              if (used<32) { free(px); free(rgb); return 3; }
+              if (packed) { pack_four_rgb(px,rgb,count,order); }
+              else if (order==0) {
+                  for (size_t i=0;i<count;i++) {
+                      rgb[3*i]=px[4*i+2]; rgb[3*i+1]=px[4*i+1]; rgb[3*i+2]=px[4*i];
+                  }
+              } else {
+                  for (size_t i=0;i<count;i++) {
+                      rgb[3*i]=px[4*i+1]; rgb[3*i+1]=px[4*i+2]; rgb[3*i+2]=px[4*i+3];
+                  }
+              }
+              FILE *out=fopen(dst,"wb");
+              int ok=0;
+              if (out) {
+                  ok=fwrite(rgb,1,count*3u,out)==count*3u;
+                  if (fclose(out)) ok=0;
+              }
+              free(px); free(rgb);
+              return ok?0:3;
+          }
+          static void put32(unsigned char *p,uint32_t n) {
+              p[0]=(unsigned char)(n>>24); p[1]=(unsigned char)(n>>16);
+              p[2]=(unsigned char)(n>>8); p[3]=(unsigned char)n;
+          }
+          static int nibble(char c) {
+              if (c>='0' && c<='9') return c-'0';
+              if (c>='a' && c<='f') return c-'a'+10;
+              return -1;
+          }
+          static int transfer_exact(int fd,unsigned char *p,size_t n,int writing) {
+              while (n) {
+                  ssize_t k=writing?write(fd,p,n):read(fd,p,n);
+                  if (k<0 && errno==EINTR) continue;
+                  if (k<=0) return 0;
+                  p+=(size_t)k; n-=(size_t)k;
+              }
+              return 1;
+          }
+          /* The caller supplies the already-open private HD character device as fd 4.
+             Shell timeout bounds a blocked write or missing acknowledgement. */
+          static int binary_send(const char *idx,const char *path,const char *digest) {
+              char *end=NULL;
+              unsigned long i=strtoul(idx,&end,10);
+              if (!idx[0] || *end || i>=160 || strlen(digest)!=64) return 2;
+              FILE *f=fopen(path,"rb");
+              if (!f) return 2;
+              unsigned char *gz=malloc(262145u);
+              if (!gz) { fclose(f); return 2; }
+              size_t n=fread(gz,1,262145u,f);
+              int valid=!ferror(f) && feof(f) && n>0 && n<=262144u;
+              fclose(f);
+              if (!valid) { free(gz); return 2; }
+              unsigned char h[53]={ 'P','F','H','D',1,5,0,2,208 };
+              put32(h+9,(uint32_t)i); put32(h+13,1280u*720u*3u); put32(h+17,(uint32_t)n);
+              for (unsigned j=0;j<32;j++) {
+                  int a=nibble(digest[2*j]),b=nibble(digest[2*j+1]);
+                  if (a<0 || b<0) { free(gz); return 2; }
+                  h[21+j]=(unsigned char)((a<<4)|b);
+              }
+              unsigned char ack[8];
+              int ok=transfer_exact(4,h,sizeof(h),1) && transfer_exact(4,gz,n,1) &&
+                  transfer_exact(4,ack,sizeof(ack),0) && be(ack+4)==i;
+              free(gz);
+              if (!ok) return 4;
+              if (!memcmp(ack,"PACK",4)) return 0;
+              /* PSTP confirms the final frame and explicitly ends the live stream.
+                 It is never valid for a demo frame or the initial preview. */
+              if (i>=31 && !memcmp(ack,"PSTP",4)) return 5;
+              return 4;
+          }
+          int main(int argc, char **argv) {
+              if (argc==4 && !strcmp(argv[1],"--rgb24")) return rgb24(argv[2],argv[3]);
+              if (argc==4 && !strcmp(argv[1],"--fused-rgb24")) return fused_rgb24(argv[2],argv[3],0);
+              if (argc==4 && !strcmp(argv[1],"--packed-rgb24")) return fused_rgb24(argv[2],argv[3],1);
+              if (argc==5 && !strcmp(argv[1],"--binary-send")) return binary_send(argv[2],argv[3],argv[4]);
+              if (argc==3 && !strcmp(argv[1],"--game-color")) return game_color(argv[2]);
+              if (argc!=2) return 6;
+              size_t len=strlen(argv[1]);
+              if (len<1 || len>2 || (len==2 && argv[1][0]=='0')) return 6;
+              unsigned idx=0;
+              for (size_t j=0;j<len;j++) {
+                  if (argv[1][j]<'0' || argv[1][j]>'9') return 6;
+                  idx=idx*10u+(unsigned)(argv[1][j]-'0');
+              }
+              if (idx>=60u) return 6;
+              unsigned x=40u+2u*idx;
+              unsigned char h[100];
+              unsigned char *data=malloc(1280u*720u*4u);
+              if (!data) return 1;
+              const unsigned xy[12][2]={{x+20,60},{x+70,100},{x+120,60},{x+170,100},{300,300},{x-1,60},{x+200,60},{x,60},{x+99,60},{x+100,60},{x+199,60},{300,150}};
+              const uint32_t wanted[12]={0xff0000,0xff0000,0x00ff00,0x00ff00,0,0,0,0xff0000,0xff0000,0x00ff00,0x00ff00,idx ? 0x0000ff : 0};
+              for (int tries=0;tries<300;tries++) {
+                  FILE *f=fopen("/tmp/pf-fb/Xvfb_screen0","rb");
+                  if (!f) { usleep(200000); continue; }
+                  if (fread(h,1,sizeof(h),f)!=sizeof(h)) { fclose(f); usleep(200000); continue; }
+                  uint32_t hdr=be(h), order=be(h+28), stride=be(h+48), ncolors=be(h+76);
+                  if (hdr<100 || hdr>4096 || be(h+4)!=7 || be(h+8)!=2 ||
+                      be(h+12)!=24 || be(h+16)!=1280 || be(h+20)!=720 || be(h+24)!=0 ||
+                      order>1 || be(h+44)!=32 || stride!=5120 || ncolors>65536 ||
+                      be(h+56)!=0xff0000 || be(h+60)!=0x00ff00 || be(h+64)!=0x0000ff) {
+                      fclose(f); fprintf(stderr,"Unexpected XWD framebuffer layout\n"); return 2;
+                  }
+                  if (fseek(f,(long)hdr+(long)ncolors*12L,SEEK_SET) ||
+                      fread(data,1,1280u*720u*4u,f)!=1280u*720u*4u) {
+                      fclose(f); usleep(200000); continue;
+                  }
+                  fclose(f);
+                  int match=1;
+                  for (int i=0;i<12;i++) if ((pixel(data+xy[i][1]*stride+xy[i][0]*4,order)&0xffffff)!=wanted[i]) match=0;
+                  if (!match) { usleep(200000); continue; }
+                  char path[128];
+                  int n=snprintf(path,sizeof(path),"/home/pfprobe/pf-gui-capture-%u.ppm",idx);
+                  if (n<0 || (size_t)n>=sizeof(path)) return 7;
+                  FILE *out=fopen(path,"wb");
+                  if (!out) return 3;
+                  if (fprintf(out,"P6\n640 480\n255\n")<0) return 4;
+                  /* Keep the existing diagnostic PPM protocol as an explicit 640x480 crop. */
+                  for (unsigned y=0;y<480u;y++) for (unsigned x0=0;x0<640u;x0++) {
+                      uint32_t v=pixel(data+y*stride+x0*4,order);
+                      unsigned char rgb[3]={(unsigned char)(v>>16),(unsigned char)(v>>8),(unsigned char)v};
+                      if (fwrite(rgb,1,3,out)!=3) return 4;
+                  }
+                  if (fclose(out)) return 4;
+                  free(data);
+                  if (idx==59) puts("PLAYFORGE_VM_X11_PIXEL_READBACK_OK");
+                  return 0;
+              }
+              free(data); fputs("Expected red/green frame not found\n",stderr); return 5;
+          }
+          C
+          x86_64-linux-gnu-gcc -static -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/pf-xwd.c" -o "$RUNNER_TEMP/pf-xwd"
+          cc -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/pf-xwd.c" -o "$RUNNER_TEMP/pf-xwd-native-test"
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import pathlib,struct,subprocess,sys
+          p=pathlib.Path(sys.argv[1])
+          exe=p/"pf-xwd-native-test"
+          pixels=[((i*13)&255,(i*7)&255,(i*3)&255) for i in range(256)]
+          expected=bytes(c for triplet in pixels for c in triplet)*(1280*720//256)
+          assert len(expected)==2764800
+          def fixture(order,raw,mask=0xff0000):
+              h=[0]*25
+              for i,v in {0:100,1:7,2:2,3:24,4:1280,5:720,7:order,11:32,12:5120,14:mask,15:0xff00,16:0xff}.items(): h[i]=v
+              return struct.pack(">25I",*h)+raw
+          for order in (0,1):
+              raw=bytes(c for r,g,b in pixels for c in ((b,g,r,0xA5) if order==0 else (0xA5,r,g,b)))*(1280*720//256)
+              source=p/"rgb-fixture.xwd"; old=p/"rgb-old.raw"; new=p/"rgb-new.raw"
+              source.write_bytes(fixture(order,raw))
+              subprocess.run([exe,"--game-color",source],check=True)
+              subprocess.run([exe,"--rgb24",source,old],check=True)
+              subprocess.run([exe,"--fused-rgb24",source,new],check=True)
+              assert old.read_bytes()==new.read_bytes()==expected
+              packed=p/"rgb-packed.raw"
+              subprocess.run([exe,"--packed-rgb24",source,packed],check=True)
+              assert packed.read_bytes()==expected
+              bad=[fixture(order,raw[:-1]),fixture(order,raw+b"x"),fixture(order,raw,0xff),fixture(order,b"\0"*len(raw))]
+              for data in bad:
+                  source.write_bytes(data); new.unlink(missing_ok=True)
+                  assert subprocess.run([exe,"--fused-rgb24",source,new]).returncode!=0
+                  assert not new.exists()
+                  packed.unlink(missing_ok=True)
+                  assert subprocess.run([exe,"--packed-rgb24",source,packed]).returncode!=0
+                  assert not packed.exists()
+          print("PLAYFORGE_231_PACKED_RGB_PREFLIGHT_OK endian=2 negative=8")
+          PY
+          cat > "$RUNNER_TEMP/pf-input.c" <<'C'
+          #include <dlfcn.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <unistd.h>
+          #include <poll.h>
+          #include <time.h>
+          #include <errno.h>
+          typedef struct _XDisplay Display;
+          typedef unsigned long Window;
+          static int xerror;
+          static int on_error(Display *d, void *event) {
+              (void)d; (void)event; xerror=1;
+              return 0;
+          }
+          static int fail(int rc,const char *stage) {
+              const char *detail=dlerror();
+              fprintf(stderr,"PF_INPUT_185_HELPER_FAILED rc=%d stage=%s detail=%s\n",rc,stage,detail?detail:"none");
+              return rc;
+          }
+          int main(int argc, char **argv) {
+              if ((argc!=2 && argc!=3) || (strcmp(argv[1],"fixed-click") && strcmp(argv[1],"preflight") && strcmp(argv[1],"game-forward") && strcmp(argv[1],"game-backward") && strcmp(argv[1],"game-left") && strcmp(argv[1],"game-right") && strcmp(argv[1],"game-record-quit"))) return fail(2,"arguments");
+              int preflight=!strcmp(argv[1],"preflight");
+              int forward=!strcmp(argv[1],"game-forward"), backward=!strcmp(argv[1],"game-backward"), left=!strcmp(argv[1],"game-left"), right=!strcmp(argv[1],"game-right"), quit=!strcmp(argv[1],"game-record-quit");
+              int hold=argc==3;
+              if (hold) {
+                  char *end=NULL;
+                  unsigned long step=strtoul(argv[2],&end,10);
+                  if (!(forward || backward || left || right) || !argv[2][0] ||
+                      argv[2][0]=='0' || *end || step<1 || step>24) return fail(2,"hold-arguments");
+                  char canonical[4];
+                  snprintf(canonical,sizeof(canonical),"%lu",step);
+                  if (strcmp(canonical,argv[2])) return fail(2,"hold-arguments");
+              }
+              void *x=dlopen("libX11.so.6",RTLD_NOW|RTLD_GLOBAL);
+              if (!x) return fail(3,"load-x11");
+              void *t=dlopen("/pf-input-libs/libXtst.so.6",RTLD_NOW|RTLD_LOCAL);
+              if (!t) return fail(3,"load-pinned-xtst");
+              Display *(*open_display)(const char*)=dlsym(x,"XOpenDisplay");
+              int (*sync_display)(Display*,int)=dlsym(x,"XSync");
+              int (*close_display)(Display*)=dlsym(x,"XCloseDisplay");
+              int (*(*set_handler)(int (*)(Display*,void*)))(Display*,void*)=dlsym(x,"XSetErrorHandler");
+              Window (*root_window)(Display*)=dlsym(x,"XDefaultRootWindow");
+              int (*query_pointer)(Display*,Window,Window*,Window*,int*,int*,int*,int*,unsigned int*)=dlsym(x,"XQueryPointer");
+              int (*query_extension)(Display*,int*,int*,int*,int*)=dlsym(t,"XTestQueryExtension");
+              int (*motion)(Display*,int,int,int,unsigned long)=dlsym(t,"XTestFakeMotionEvent");
+              int (*button)(Display*,unsigned int,int,unsigned long)=dlsym(t,"XTestFakeButtonEvent");
+              if (!open_display || !sync_display || !close_display || !set_handler || !root_window || !query_pointer || !query_extension || !motion || !button) return fail(4,"symbols");
+              Display *d=open_display(":99");
+              if (!d) return fail(5,"open-display");
+              set_handler(on_error);
+              int ev=0,err=0,major=0,minor=0;
+              if (!query_extension(d,&ev,&err,&major,&minor) || major<2) return fail(7,"xtest-extension");
+              sync_display(d,0);
+              if (xerror) return fail(8,"xtest-query-xerror");
+              if (preflight) {
+                  printf("PF_INPUT_185_XTEST_PREFLIGHT_OK version=%d.%d\n",major,minor);
+                  close_display(d);
+                  return 0;
+              }
+              if (forward || backward || left || right || quit) {
+                  unsigned char (*keycode)(Display*,unsigned long)=dlsym(x,"XKeysymToKeycode");
+                  int (*key)(Display*,unsigned int,int,unsigned long)=dlsym(t,"XTestFakeKeyEvent");
+                  if (!keycode || !key) return fail(4,"key-symbols");
+                  unsigned char code=keycode(d,forward?0xff52UL:(backward?0xff54UL:(left?0xff51UL:(right?0xff53UL:0x71UL))));
+                  if (!code || !key(d,code,1,0)) return fail(6,"key-down");
+                  sync_display(d,0);
+                  int release_ok=1;
+                  if (hold) {
+                      const char *direction=forward?"FORWARD":backward?"BACKWARD":left?"LEFT":"RIGHT";
+                      char expected[64], received[64]={0};
+                      int n=snprintf(expected,sizeof(expected),"PF198_%s_%s_UP\n",argv[2],direction);
+                      struct timespec start,now;
+                      release_ok=0;
+                      if (n>0 && n<(int)sizeof(expected) && clock_gettime(CLOCK_MONOTONIC,&start)==0 && !xerror) {
+                          printf("PF198_DOWN %s %s\n",argv[2],direction);
+                          fflush(stdout);
+                          size_t used=0;
+                          while (used<(size_t)n) {
+                              if (clock_gettime(CLOCK_MONOTONIC,&now)!=0) break;
+                              long elapsed=(now.tv_sec-start.tv_sec)*1000L+(now.tv_nsec-start.tv_nsec)/1000000L;
+                              if (elapsed>=3800) break;
+                              struct pollfd fd={.fd=STDIN_FILENO,.events=POLLIN};
+                              int rc=poll(&fd,1,(int)(3800-elapsed));
+                              if (rc<0 && errno==EINTR) continue;
+                              if (rc<=0 || !(fd.revents&POLLIN)) break;
+                              ssize_t got=read(STDIN_FILENO,&received[used],1);
+                              if (got!=1 || received[used]!=expected[used]) break;
+                              used++;
+                              if (used==(size_t)n) release_ok=1;
+                          }
+                      }
+                      /* Key-up is attempted even on malformed release, EOF or timeout. */
+                      if (!key(d,code,0,0)) return fail(6,"hold-key-up");
+                      sync_display(d,0);
+                      if (xerror) return fail(8,"hold-key-xerror");
+                      printf("PF198_UP %s %s\n",argv[2],direction);
+                      fflush(stdout);
+                      if (!release_ok) { close_display(d); puts("PF198_RELEASE_FAILED_CLOSED"); return 12; }
+                  } else {
+                      usleep((forward || backward || left || right)?1200000:500000);
+                      if (!key(d,code,0,0)) return fail(6,"key-up");
+                      sync_display(d,0);
+                      if (xerror) return fail(8,"key-xerror");
+                  }
+                  close_display(d);
+                  puts(forward?"PF191_FORWARD_KEY_SENT":(backward?"PF194_BACKWARD_KEY_SENT":(left?"PF195_LEFT_KEY_SENT":(right?"PF195_RIGHT_KEY_SENT":"PF191_RECORD_QUIT_KEY_SENT"))));
+                  return 0;
+              }
+              if (!motion(d,0,70,65,0)) return fail(6,"motion");
+              sync_display(d,0);
+              Window root=0,child=0;
+              int rx=0,ry=0,wx=0,wy=0;
+              unsigned int mask=0;
+              if (xerror || !query_pointer(d,root_window(d),&root,&child,&rx,&ry,&wx,&wy,&mask) || rx!=70 || ry!=65 || (mask&256u))
+                  return fail(9,"pointer-position");
+              if (!button(d,1,1,0)) return fail(6,"button-down");
+              sync_display(d,0);
+              if (!button(d,1,0,0)) return fail(6,"button-up");
+              sync_display(d,0);
+              if (xerror) return fail(8,"button-xerror");
+              close_display(d);
+              puts("PF_INPUT_185_XTEST_SENT");
+              return 0;
+          }
+          C
+          x86_64-linux-gnu-gcc -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/pf-input.c" -o "$RUNNER_TEMP/pf-input" -ldl
+          x86_64-linux-gnu-readelf -h "$RUNNER_TEMP/pf-input" | grep -F 'Advanced Micro Devices X86-64'
+          cp "$RUNNER_TEMP/pf-input.c" "$RUNNER_TEMP/report/"
+          file "$RUNNER_TEMP/pf-gui.exe" "$RUNNER_TEMP/pf-xwd" "$RUNNER_TEMP/pf-input"
+          x86_64-linux-gnu-readelf -h "$RUNNER_TEMP/pf-xwd" | grep -F 'Advanced Micro Devices X86-64'
+          cp "$RUNNER_TEMP/pf-gui.c" "$RUNNER_TEMP/pf-xwd.c" "$RUNNER_TEMP/report/"
+          echo PLAYFORGE_GUI_173_PROBES_COMPILED_OK
+      - name: Pin missing Debian 12 XTEST library and audit guest ABI before QEMU build
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/wine-fixture"
+          (cd "$fixture"; sha256sum -c BUNDLE_SHA256SUMS)
+          grep -E '^libc6:amd64[[:space:]]+2\.36-' "$fixture/packages.tsv"
+          for p in libx11-6 libxext6 libxi6; do
+            grep -E "^$p:amd64[[:space:]]" "$fixture/packages.tsv"
+          done
+          ! grep -E '^libxtst6(:amd64)?[[:space:]]' "$fixture/packages.tsv"
+          mkdir -p "$RUNNER_TEMP/xtst-deb" "$RUNNER_TEMP/report"
+          pkg="$RUNNER_TEMP/xtst-deb/libxtst6_1.2.3-1.1_amd64.deb"
+          curl --fail --location --retry 3 --max-time 60 'https://deb.debian.org/debian/pool/main/libx/libxtst/libxtst6_1.2.3-1.1_amd64.deb' -o "$pkg"
+          echo "be67f1efe7cd3dbe9dc0d717e0a8c0959cc663950aa15a42636ab90b134f9cb5  $pkg" | sha256sum -c -
+          test "$(dpkg-deb -f "$pkg" Architecture)" = amd64
+          test "$(dpkg-deb -f "$pkg" Version)" = '2:1.2.3-1.1'
+          dpkg-deb -x "$pkg" "$RUNNER_TEMP/xtst-deb/root"
+          lib=$(readlink -f "$RUNNER_TEMP/xtst-deb/root/usr/lib/x86_64-linux-gnu/libXtst.so.6")
+          test -f "$lib"
+          install -m 0644 "$lib" "$RUNNER_TEMP/xtst-deb/libXtst.so.6"
+          x86_64-linux-gnu-readelf -W -h -d -V "$lib" > "$RUNNER_TEMP/report/xtst-elf.txt"
+          x86_64-linux-gnu-readelf -W -h -l -d -V "$RUNNER_TEMP/pf-input" > "$RUNNER_TEMP/report/input-elf.txt"
+          python3 - "$RUNNER_TEMP/report" <<'PY'
+          from pathlib import Path
+          import re,sys
+          p=Path(sys.argv[1])
+          for n in ("xtst-elf.txt","input-elf.txt"):
+              s=(p/n).read_text()
+              assert "Advanced Micro Devices X86-64" in s
+              assert not re.search(r"\b(?:RPATH|RUNPATH|TEXTREL)\b",s)
+              versions=[tuple(map(int,v.split("."))) for v in re.findall(r"GLIBC_(\d+(?:\.\d+)+)",s)]
+              assert versions and all(v[:2]<=(2,36) for v in versions),versions
+              deps=set(re.findall(r"Shared library: \[([^\]]+)\]",s))
+              assert deps <= {"libc.so.6","libdl.so.2","libX11.so.6","libXext.so.6","libXi.so.6"},deps
+          print("PLAYFORGE_185_INPUT_DEPENDENCY_ABI_OK")
+          PY
+          cp "$pkg" "$RUNNER_TEMP/report/"
+          cp "$RUNNER_TEMP/xtst-deb/root/usr/share/doc/libxtst6/copyright" "$RUNNER_TEMP/report/libxtst6-copyright.txt"
+          sha256sum "$RUNNER_TEMP/xtst-deb/libXtst.so.6" | tee "$RUNNER_TEMP/report/xtst-library.sha256"
+          echo PLAYFORGE_185_INPUT_DEPENDENCY_PIN_OK
+      - name: Verify official pinned Chocolate Doom Windows x64 and Freedoom data before extraction
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/game189/payload" "$RUNNER_TEMP/report"
+          cd "$RUNNER_TEMP/game189"
+          curl -fLsS --retry 3 --max-time 90 'https://api.github.com/repos/chocolate-doom/chocolate-doom/releases/tags/chocolate-doom-3.1.1' -o "$RUNNER_TEMP/report/chocolate-release.json"
+          python3 - "$RUNNER_TEMP/report/chocolate-release.json" <<'PY'
+          import json,pathlib,re,sys
+          d=json.load(open(sys.argv[1]))
+          assert d["tag_name"]=="chocolate-doom-3.1.1" and not d["draft"] and not d["prerelease"]
+          a=[a for a in d["assets"] if a["name"]=="chocolate-doom-3.1.1-win64.zip"]
+          assert len(a)==1
+          a=a[0]
+          assert a["browser_download_url"]=="https://github.com/chocolate-doom/chocolate-doom/releases/download/chocolate-doom-3.1.1/chocolate-doom-3.1.1-win64.zip"
+          assert re.fullmatch(r"sha256:[0-9a-f]{64}",a["digest"] or "")
+          assert 0<a["size"]<25000000
+          pathlib.Path("engine.sha256").write_text(a["digest"][7:]+"  engine.zip\n")
+          PY
+          curl -fLsS --retry 3 --max-time 120 'https://github.com/chocolate-doom/chocolate-doom/releases/download/chocolate-doom-3.1.1/chocolate-doom-3.1.1-win64.zip' -o engine.zip
+          sha256sum -c engine.sha256
+          curl -fLsS --retry 3 --max-time 120 'https://github.com/freedoom/freedoom/releases/download/v0.13.0/freedoom-0.13.0.zip' -o freedoom.zip
+          echo '3f9b264f3e3ce503b4fb7f6bdcb1f419d93c7b546f4df3e874dd878db9688f59  freedoom.zip' > freedoom.sha256
+          sha256sum -c freedoom.sha256
+          python3 - <<'PY'
+          import zipfile,pathlib,struct,re,stat,hashlib,json,os
+          p=pathlib.Path("payload")
+          with zipfile.ZipFile("engine.zip") as z:
+              members=[x for x in z.infolist() if pathlib.PurePosixPath(x.filename).name.lower()=="chocolate-doom.exe"]
+              assert len(members)==1
+              exe=members[0]
+              parent=pathlib.PurePosixPath(exe.filename).parent
+              selected=[x for x in z.infolist() if pathlib.PurePosixPath(x.filename).parent==parent and (x==exe or pathlib.PurePosixPath(x.filename).suffix.lower()==".dll")]
+              assert 1<len(selected)<=40
+              seen=set()
+              for x in selected:
+                  name=pathlib.PurePosixPath(x.filename).name
+                  assert re.fullmatch(r"[A-Za-z0-9_.+-]+",name) and name.lower() not in seen
+                  assert not stat.S_ISLNK(x.external_attr>>16) and 0<x.file_size<=25000000
+                  seen.add(name.lower())
+                  (p/name).write_bytes(z.read(x))
+          with zipfile.ZipFile("freedoom.zip") as z:
+              m=[x for x in z.infolist() if pathlib.PurePosixPath(x.filename).name=="freedoom1.wad"]
+              assert len(m)==1 and 0<m[0].file_size<50000000
+              w=z.read(m[0])
+          assert w[:4]==b"IWAD"
+          count,off=struct.unpack_from("<II",w,4)
+          assert 0<count<100000 and off+16*count<=len(w)
+          demos=[]
+          for i in range(count):
+              pos,n,name=struct.unpack_from("<II8s",w,off+16*i)
+              if name.rstrip(b"\0") in (b"DEMO1",b"DEMO2",b"DEMO3"):
+                  assert pos+n<=len(w)
+                  d=w[pos:pos+n]
+                  # Vanilla v109 or longtics v111: 13-byte header, single player.
+                  if len(d)<14 or d[0] not in (109,111) or d[-1]!=0x80:
+                      continue
+                  if d[4]!=0 or d[8]!=0 or d[9:13]!=bytes((1,0,0,0)):
+                      continue
+                  stride=5 if d[0]==111 else 4
+                  body=d[13:-1]
+                  if len(body)%stride or any(body[j]==0x80 for j in range(0,len(body),stride)):
+                      continue
+                  if len(body)//stride>=300:
+                      demos.append((d,stride))
+          assert demos,"No compatible single-player demo with >=300 complete tics"
+          d,stride=max(demos,key=lambda x:len(x[0])//x[1])
+          original_tics=(len(d)-14)//stride
+          # HD requires a separate bounded playback budget for larger frame transport.
+          # Retain the original demo and natural exit.
+          tics=min(3360,original_tics)
+          # Preserve original header and complete recorded commands, then legal end marker.
+          bounded=d[:13+tics*stride]+b"\x80"
+          assert bounded[:13]==d[:13] and bounded[13:-1]==d[13:13+tics*stride]
+          assert len(bounded)==14+tics*stride and tics==3360 and original_tics>=tics
+          (p/"freedoom1.wad").write_bytes(w)
+          (p/"demo.lmp").write_bytes(bounded)
+          proof={"version":d[0],"stride":stride,"original_tics":original_tics,"bounded_tics":tics,"original_demo_sha256":hashlib.sha256(d).hexdigest(),"bounded_demo_sha256":hashlib.sha256(bounded).hexdigest()}
+          (pathlib.Path(os.environ["RUNNER_TEMP"])/"report"/"189-demo-scope.json").write_text(json.dumps(proof,indent=2)+"\n")
+          print("PLAYFORGE_189_BOUNDED_DEMO_OK",json.dumps(proof,sort_keys=True))
+          print("PLAYFORGE_189_PINNED_GAME_DATA_OK")
+          PY
+          x86_64-w64-mingw32-objdump -f payload/chocolate-doom.exe | grep -F 'pei-x86-64'
+          for f in payload/*.dll; do x86_64-w64-mingw32-objdump -f "$f" | grep -F 'pei-x86-64'; done
+          cp engine.sha256 freedoom.sha256 "$RUNNER_TEMP/report/"
+          (cd payload; sha256sum * > "$RUNNER_TEMP/report/game189-payload.sha256")
+      - name: Build bounded Win64 observer for the actual game process
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/observe189.c" <<'C'
+          #include <windows.h>
+          #include <stdio.h>
+          static DWORD pid;
+          static HWND found;
+          static BOOL CALLBACK visit(HWND w, LPARAM ignored) {
+              (void)ignored;
+              DWORD owner=0;
+              RECT r;
+              char title[256]={0};
+              GetWindowThreadProcessId(w,&owner);
+              if(owner==pid && IsWindowVisible(w) && GetClientRect(w,&r) &&
+                 GetWindowTextA(w,title,sizeof(title))>0) {
+                  static LONG last_w=-1,last_h=-1;
+                  LONG width=r.right-r.left,height=r.bottom-r.top;
+                  if(width!=last_w || height!=last_h) {
+                      fprintf(stderr,"PF202_WINDOW_CANDIDATE width=%ld height=%ld\n",(long)width,(long)height);
+                      fflush(stderr);
+                      last_w=width; last_h=height;
+                  }
+                  if(width==1280 && height==720) {
+                      found=w;
+                      return FALSE;
+                  }
+              }
+              return TRUE;
+          }
+          static int proof(const char *tmp, const char *dest, DWORD owner) {
+              FILE *f=fopen(tmp,"wb");
+              if(!f) return 0;
+              int ok=fprintf(f,"%lu\n",(unsigned long)owner)>0;
+              if(fclose(f)!=0) ok=0;
+              return ok && MoveFileA(tmp,dest);
+          }
+          int main(void) {
+              STARTUPINFOA si={0}; PROCESS_INFORMATION pi={0};
+              si.cb=sizeof(si);
+              // Child-specific SDL software path; no change to Wine/QEMU or other tests.
+              if(!SetEnvironmentVariableA("SDL_RENDER_DRIVER","software") ||
+                 !SetEnvironmentVariableA("SDL_FRAMEBUFFER_ACCELERATION","0")) {
+                  fprintf(stderr,"PF189_SOFTWARE_ENV_FAILED error=%lu\n",(unsigned long)GetLastError());
+                  return 5;
+              }
+              char cmd[]="\"Z:\\pf-game\\chocolate-doom.exe\" -iwad Z:\\pf-game\\freedoom1.wad -playdemo Z:\\pf-game\\demo.lmp -config Z:\\home\\pfprobe\\pf189\\main.cfg -extraconfig Z:\\home\\pfprobe\\pf189\\software.cfg -nosound -window -width 1280 -height 720 -nogui";
+              if(!CreateProcessA(NULL,cmd,NULL,NULL,FALSE,0,NULL,"Z:\\pf-game",&si,&pi)) {
+                  fprintf(stderr,"PF189_CREATE_FAILED error=%lu\n",(unsigned long)GetLastError());
+                  return 2;
+              }
+              pid=pi.dwProcessId;
+              int result=3;
+              for(int i=0;i<600 && WaitForSingleObject(pi.hProcess,0)==WAIT_TIMEOUT;i++) {
+                  EnumWindows(visit,0);
+                  if(found) break;
+                  Sleep(100);
+              }
+              if(!found) {
+                  DWORD code=0;
+                  if(GetExitCodeProcess(pi.hProcess,&code)) {
+                      fprintf(stderr,"PF202_WINDOW_NOT_READY process_code=%lu\n",(unsigned long)code);
+                      fflush(stderr);
+                  }
+              }
+              if(found) {
+                  if(proof("Z:\\home\\pfprobe\\pf189\\window-ready.tmp",
+                           "Z:\\home\\pfprobe\\pf189\\window-ready",pid)) {
+                      DWORD wait_status=WaitForSingleObject(pi.hProcess,420000);
+                      if(wait_status==WAIT_OBJECT_0) {
+                          DWORD code=1;
+                          if(GetExitCodeProcess(pi.hProcess,&code)) {
+                              fprintf(stderr,"PF189_GAME_PROCESS_EXIT code=%lu\n",(unsigned long)code);
+                              fflush(stderr);
+                              if(code==0) result=0;
+                          }
+                      } else {
+                          fprintf(stderr,"PF189_GAME_WAIT_FAILED status=%lu\n",(unsigned long)wait_status);
+                          fflush(stderr);
+                      }
+                  }
+              }
+              if(WaitForSingleObject(pi.hProcess,0)==WAIT_TIMEOUT) {
+                  TerminateProcess(pi.hProcess,1);
+                  WaitForSingleObject(pi.hProcess,5000);
+              }
+              CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+              if(result==0 && !proof("Z:\\home\\pfprobe\\pf189\\window-closed.tmp",
+                                      "Z:\\home\\pfprobe\\pf189\\window-closed",pid)) result=4;
+              return result;
+          }
+          C
+          x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/observe189.c" -o "$RUNNER_TEMP/game189/payload/observe189.exe" -luser32
+          cp "$RUNNER_TEMP/observe189.c" "$RUNNER_TEMP/report/"
+          cat > "$RUNNER_TEMP/observe191.c" <<'C'
+          #include <windows.h>
+          #include <stdio.h>
+          static DWORD pid;
+          static HWND found;
+          static BOOL CALLBACK visit(HWND w, LPARAM ignored) {
+              (void)ignored;
+              DWORD owner=0;
+              RECT r;
+              char title[256]={0};
+              GetWindowThreadProcessId(w,&owner);
+              if(owner==pid && IsWindowVisible(w) && GetClientRect(w,&r) &&
+                 GetWindowTextA(w,title,sizeof(title))>0) {
+                  static LONG last_w=-1,last_h=-1;
+                  LONG width=r.right-r.left,height=r.bottom-r.top;
+                  if(width!=last_w || height!=last_h) {
+                      fprintf(stderr,"PF202_WINDOW_CANDIDATE width=%ld height=%ld\n",(long)width,(long)height);
+                      fflush(stderr);
+                      last_w=width; last_h=height;
+                  }
+                  if(width==1280 && height==720) {
+                      found=w;
+                      return FALSE;
+                  }
+              }
+              return TRUE;
+          }
+          static int proof(const char *tmp, const char *dest, DWORD owner) {
+              FILE *f=fopen(tmp,"wb");
+              if(!f) return 0;
+              int ok=fprintf(f,"%lu\n",(unsigned long)owner)>0;
+              if(fclose(f)!=0) ok=0;
+              return ok && MoveFileA(tmp,dest);
+          }
+          int main(void) {
+              STARTUPINFOA si={0}; PROCESS_INFORMATION pi={0};
+              si.cb=sizeof(si);
+              // Child-specific SDL software path; no change to Wine/QEMU or other tests.
+              if(!SetEnvironmentVariableA("SDL_RENDER_DRIVER","software") ||
+                 !SetEnvironmentVariableA("SDL_FRAMEBUFFER_ACCELERATION","0")) {
+                  fprintf(stderr,"PF191_SOFTWARE_ENV_FAILED error=%lu\n",(unsigned long)GetLastError());
+                  return 5;
+              }
+              char cmd[]="\"Z:\\pf-game\\chocolate-doom.exe\" -iwad Z:\\pf-game\\freedoom1.wad -warp 1 1 -skill 1 -nomonsters -nomouse -record Z:\\home\\pfprobe\\pf191\\movement -maxdemo 64 -config Z:\\home\\pfprobe\\pf191\\main.cfg -extraconfig Z:\\home\\pfprobe\\pf191\\software.cfg -nosound -window -width 1280 -height 720 -nogui";
+              if(!CreateProcessA(NULL,cmd,NULL,NULL,FALSE,0,NULL,"Z:\\pf-game",&si,&pi)) {
+                  fprintf(stderr,"PF191_CREATE_FAILED error=%lu\n",(unsigned long)GetLastError());
+                  return 2;
+              }
+              pid=pi.dwProcessId;
+              int result=3;
+              for(int i=0;i<600 && WaitForSingleObject(pi.hProcess,0)==WAIT_TIMEOUT;i++) {
+                  EnumWindows(visit,0);
+                  if(found) break;
+                  Sleep(100);
+              }
+              if(!found) {
+                  DWORD code=0;
+                  if(GetExitCodeProcess(pi.hProcess,&code)) {
+                      fprintf(stderr,"PF202_WINDOW_NOT_READY process_code=%lu\n",(unsigned long)code);
+                      fflush(stderr);
+                  }
+              }
+              if(found) {
+                  SetForegroundWindow(found);
+                  Sleep(500);
+                  if(GetForegroundWindow()!=found) {
+                      fprintf(stderr,"PF191_GAME_FOCUS_FAILED\n");
+                  } else if(proof("Z:\\home\\pfprobe\\pf191\\window-ready.tmp",
+                           "Z:\\home\\pfprobe\\pf191\\window-ready",pid)) {
+                      DWORD wait_status=WaitForSingleObject(pi.hProcess,300000);
+                      if(wait_status==WAIT_OBJECT_0) {
+                          DWORD code=1;
+                          if(GetExitCodeProcess(pi.hProcess,&code)) {
+                              fprintf(stderr,"PF191_GAME_PROCESS_EXIT code=%lu\n",(unsigned long)code);
+                              fflush(stderr);
+                              if(code==(DWORD)-1 || code==255) result=0; /* pinned I_Error calls exit(-1); Wine may expose low byte */
+                          }
+                      } else {
+                          fprintf(stderr,"PF191_GAME_WAIT_FAILED status=%lu\n",(unsigned long)wait_status);
+                          fflush(stderr);
+                      }
+                  }
+              }
+              if(WaitForSingleObject(pi.hProcess,0)==WAIT_TIMEOUT) {
+                  TerminateProcess(pi.hProcess,1);
+                  WaitForSingleObject(pi.hProcess,5000);
+              }
+              CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+              if(result==0 && !proof("Z:\\home\\pfprobe\\pf191\\window-closed.tmp",
+                                      "Z:\\home\\pfprobe\\pf191\\window-closed",pid)) result=4;
+              return result;
+          }
+          C
+          x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/observe191.c" -o "$RUNNER_TEMP/game189/payload/observe191.exe" -luser32
+          cp "$RUNNER_TEMP/observe191.c" "$RUNNER_TEMP/report/"
+      - name: Acquire pinned upstream QEMU source
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 https://download.qemu.org/qemu-11.1.4.tar.xz -o qemu-11.1.4.tar.xz
+          echo '2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458  qemu-11.1.4.tar.xz' | sha256sum -c -
+          test "$(stat -c %s qemu-11.1.4.tar.xz)" = 141844288
+          tar -xJf qemu-11.1.4.tar.xz
+          test "$(cat qemu-11.1.4/VERSION)" = 11.1.4
+          printf '%s\n' 'QEMU 11.1.4 fixed research baseline, not a production release' 'https://download.qemu.org/qemu-11.1.4.tar.xz' '2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458' 'https://dev.freshports.org/emulators/qemu/' > report/source.txt
+      - name: Configure native ARM64 TCG with matching coroutine settings
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/qemu-build"
+          cd "$RUNNER_TEMP/qemu-build"
+          "$RUNNER_TEMP/qemu-11.1.4/configure" \
+            --target-list=x86_64-softmmu --enable-tcg --disable-tcg-interpreter \
+            --disable-kvm --with-coroutine=sigaltstack --disable-coroutine-pool --disable-docs --disable-gtk --disable-sdl \
+            --disable-vnc --disable-slirp --disable-werror \
+            2>&1 | tee "$RUNNER_TEMP/report/configure.log"
+          if grep -Eq '^#define CONFIG_(TCG_INTERPRETER|KVM|COROUTINE_POOL)( 1)?$' config-host.h; then
+            echo 'Unexpected acceleration or coroutine configuration'
+            exit 1
+          fi
+          cp config-host.h "$RUNNER_TEMP/report/config-host.h"
+          echo PLAYFORGE_NATIVE_TCG_CONFIG_OK
+      - name: Build ARM64 native TCG host emulator
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-build"
+          ninja -j2 qemu-system-x86_64 > "$RUNNER_TEMP/report/build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/build.log"; exit 1; }
+          if grep -F 'tcg/tci.c' compile_commands.json >/dev/null; then exit 1; fi
+          grep -F 'tcg/tcg.c' compile_commands.json >/dev/null
+          grep -F 'coroutine-sigaltstack.c' compile_commands.json >/dev/null
+          readelf -W -h -l -d qemu-system-x86_64 > "$RUNNER_TEMP/report/host-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/host-elf.txt"
+          ./qemu-system-x86_64 --version | tee "$RUNNER_TEMP/report/version.txt"
+          grep -E '^QEMU emulator version 11\.1\.4([[:space:]]|$)' "$RUNNER_TEMP/report/version.txt"
+          sha256sum qemu-system-x86_64 | tee "$RUNNER_TEMP/report/host.sha256"
+          echo PLAYFORGE_NATIVE_TCG_ARM64_BUILD_OK
+      - name: Verify original 170 fixture and prepare private disposable GUI disk
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wine-fixture"
+          sha256sum -c BUNDLE_SHA256SUMS
+          printf '%s\n' \
+            '2e080b53d4af88a96215221e9a987735730ae9dbc558cb6df6432252bc36fa85  wine-root.ext4.gz' \
+            'eb261781890175321bd375be3a3e70d0fbc52cba763d473f0ec978232d610f26  root-bootstrap.cpio.gz' \
+            '83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd  bzImage' \
+            'ae6f6aa973aaccc143f57aa960fb035fd9de4daee4ad0cd713322f8c259e7650  firmware/bios-256k.bin' \
+            '1ecfb26c19da9dc00cdec0d0d738db69aeea4f1231c0c0ffc483ff69b3cda6ce  firmware/linuxboot.bin' \
+            '9c49e255340c78fc12e54ed043462bca02fb7fca29b7cfab62ff88a5344b6950  firmware/linuxboot_dma.bin' | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gui173"
+          disk="$RUNNER_TEMP/gui173/wine-root.ext4"
+          gzip -dc wine-root.ext4.gz | dd of="$disk" bs=4M conv=sparse status=none
+          test "$(stat -c %s "$disk")" = 8589934592
+          echo "467c81100a15d1ecbb103d47f9b2b9e945a76108f9b9a653d160ad039098ab6b  $disk" | sha256sum -c -
+          # Match device 172: leave the verified raw bytes intact before boot.
+          cp init "$RUNNER_TEMP/gui173/init-original"
+      - name: Build compact input and sixty-frame overlay without modifying the original disk
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/gui173"
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path("init-original").read_text()
+          old="setpriv --reuid=1000 --regid=1000 --clear-groups Xvfb :99 -screen 0 640x480x24 -nolisten tcp"
+          assert s.count(old)==1
+          s=s.replace(old,"mkdir -m 700 /tmp/pf-fb\nchown 1000:1000 /tmp/pf-fb\n"+old.replace("640x480x24","1280x720x24")+" -fbdir /tmp/pf-fb")
+          anchor="  run_wine /github/home/wine-wow64/bin/wineserver -w"
+          # Existing shell uses top-level final wineserver line; preserve prior CMD and PE tests.
+          final="run_wine /github/home/wine-wow64/bin/wineserver -w\necho PLAYFORGE_VM_WINE_FIXED_TESTS_OK"
+          assert s.count(final)==1
+          extra="""echo PLAYFORGE_VM_XVFB_OK
+          # Find exactly the named local VirtIO port, never a network endpoint.
+          # Use only drivers already available to this exact verified guest kernel.
+          # If unsupported, fail explicitly rather than silently reverting to UART.
+          find_hd_port() {
+            for entry in /sys/class/virtio-ports/vport*; do
+              test -r "$entry/name" || continue
+              test "$(cat "$entry/name")" = org.playforge.hd223 || continue
+              node="/dev/${entry##*/}"
+              test -c "$node" || continue
+              printf '%s\\n' "$node"
+            done
+          }
+          hd_port="$(find_hd_port)"
+          if [ -z "$hd_port" ] && command -v modprobe >/dev/null 2>&1; then
+            modprobe virtio_pci 2>/dev/null || true
+            modprobe virtio_console 2>/dev/null || true
+          fi
+          for attempt in $(seq 1 30); do
+            hd_port="$(find_hd_port)"
+            [ -n "$hd_port" ] && break
+            sleep 1
+          done
+          case "$hd_port" in
+            /dev/vport*) ;;
+            *) echo PF223_VIRTIO_HD_UNAVAILABLE; uname -r; ls -ld /sys/class/virtio-ports /lib/modules/* 2>/dev/null || true; exit 1 ;;
+          esac
+          test -c "$hd_port"
+          test "$(printf '%s\\n' "$hd_port" | wc -l)" -eq 1
+          echo PF223_VIRTIO_HD_PORT_OK
+          input_helper() {
+            timeout -k 2 10 setpriv --reuid=1000 --regid=1000 --clear-groups env -i HOME=/home/pfprobe USER=pfprobe LOGNAME=pfprobe PATH=/usr/bin:/bin LC_ALL=C DISPLAY=:99 /pf-input "$@"
+          }
+          input_rc=0
+          input_helper preflight || input_rc=$?
+          echo "PF_INPUT_185_PREFLIGHT_STATUS rc=$input_rc"
+          test "$input_rc" = 0
+          for i in $(seq 0 59); do
+            test ! -e "/home/pfprobe/gui-ack-$i"
+            test ! -e "/home/pfprobe/pf-gui-capture-$i.ppm"
+          done
+          run_wine /github/home/wine-wow64/bin/wine /pf-gui.exe &
+          gui=$!
+          for i in $(seq 0 59); do
+            timeout -k 5 65 setpriv --reuid=1000 --regid=1000 --clear-groups /pf-xwd "$i"
+            test "$(stat -c %s "/home/pfprobe/pf-gui-capture-$i.ppm")" = 921615
+            gzip -n -c "/home/pfprobe/pf-gui-capture-$i.ppm" > /tmp/pf-gui-frame.gz
+            test "$(stat -c %s /tmp/pf-gui-frame.gz)" -le 65536
+            echo "PF_GUI_FRAME_BEGIN $i"
+            base64 -w 76 /tmp/pf-gui-frame.gz
+            echo "PF_GUI_FRAME_END $i"
+            setpriv --reuid=1000 --regid=1000 --clear-groups /bin/sh -c ': > "$1"' sh "/home/pfprobe/gui-ack-$i"
+            if [ "$i" = 0 ]; then
+              test -c /dev/ttyS1
+              exec 3<>/dev/ttyS1
+              stty raw -echo clocal -hupcl 115200 min 1 time 0 <&3
+              echo PF_INPUT_185_READY
+              printf 'PF_ARMED_185\\n' >&3
+              rc=0
+              command=$(timeout -k 2 30 /bin/sh -c 'IFS= read -r line <&3 && printf "%s" "$line"') || rc=$?
+              echo "PF_INPUT_185_READ_STATUS rc=$rc length=$(printf "%s" "$command" | wc -c)"
+              test "$rc" = 0
+              test "$command" = PF_CLICK_185
+              echo PF_INPUT_185_TOKEN_ACCEPTED
+              exec 3>&-
+              input_rc=0
+              input_helper fixed-click || input_rc=$?
+              echo "PF_INPUT_185_CLICK_STATUS rc=$input_rc"
+              test "$input_rc" = 0
+            fi
+          done
+          wait "$gui"
+          echo PLAYFORGE_VM_GUI_FIXED_TESTS_OK
+          test ! -e /home/pfprobe/pf189
+          mkdir -m 700 /home/pfprobe/pf189
+          chown 1000:1000 /home/pfprobe/pf189
+          setpriv --reuid=1000 --regid=1000 --clear-groups /bin/sh -c 'umask 077; : > /home/pfprobe/pf189/main.cfg; printf "force_software_renderer 1\\nsmooth_pixel_scaling 0\\nshow_endoom 0\\nfullscreen 0\\nwindow_width 1280\\nwindow_height 720\\naspect_ratio_correct 0\\ninteger_scaling 0\\n" > /home/pfprobe/pf189/software.cfg'
+          grep -Eq '^force_software_renderer[[:space:]]+1$' /home/pfprobe/pf189/software.cfg
+          grep -Eq '^show_endoom[[:space:]]+0$' /home/pfprobe/pf189/software.cfg
+          echo PF189_ENDOOM_DISABLED_OK
+          echo PF189_SOFTWARE_CONFIG_READY
+          run_wine /github/home/wine-wow64/bin/wine /pf-game/observe189.exe > /home/pfprobe/pf189/observer.log 2>&1 &
+          observer=$!
+          if ! timeout -k 2 75 /bin/sh -c 'while [ ! -f /home/pfprobe/pf189/window-ready ]; do sleep 1; done'; then
+            echo PF202_DEMO_WINDOW_TIMEOUT
+            tail -n 40 /home/pfprobe/pf189/observer.log || true
+            exit 1
+          fi
+          observed_pid=$(tr -d '\\r\\n' < /home/pfprobe/pf189/window-ready)
+          printf '%s\\n' "$observed_pid" | grep -Eq '^[1-9][0-9]{0,9}$'
+          echo "PF189_GAME_WINDOW_OK pid=$observed_pid"
+          capture_game_frame() {
+            # Snapshot the real guest framebuffer; reject blank startup frames before transport.
+            dest="$1"
+            owner_pid="$2"
+            attempts=0
+            while [ "$attempts" -lt 20 ]; do
+              kill -0 "$owner_pid" || return 1
+              cp /tmp/pf-fb/Xvfb_screen0 "$dest"
+              if /pf-xwd --game-color "$dest"; then return 0; fi
+              attempts=$((attempts+1))
+              sleep 0.25
+            done
+            echo PF202_COLOR_CAPTURE_TIMEOUT
+            return 1
+          }
+          test -c "$hd_port"
+          exec 4<>"$hd_port"
+          echo PF223_VIRTIO_HD_OPEN_OK
+          for i in $(seq 0 19); do
+            sleep 0.25
+            kill -0 "$observer"
+            test ! -e /home/pfprobe/pf189/window-closed
+            capture_game_frame "/home/pfprobe/pf189/game-$i.xwd" "$observer"
+            test "$(stat -c %s "/home/pfprobe/pf189/game-$i.xwd")" -le 4194304
+            echo "PF189_GAME_CAPTURE index=$i"
+            # HD game frames use the private binary channel only.
+            /pf-xwd --rgb24 "/home/pfprobe/pf189/game-$i.xwd" /tmp/pf207-rgb
+            test "$(stat -c %s /tmp/pf207-rgb)" -eq 2764800
+            gzip -n -6 -c /tmp/pf207-rgb > /tmp/pf207-rgb.gz
+            digest=$(sha256sum /tmp/pf207-rgb | cut -d ' ' -f 1)
+            timeout -k 2 30 /pf-xwd --binary-send "$i" /tmp/pf207-rgb.gz "$digest"
+            kill -0 "$observer"
+            test ! -e /home/pfprobe/pf189/window-closed
+            echo "PF207_BINARY_ACK_ALIVE index=$i"
+            rm -f /tmp/pf207-rgb /tmp/pf207-rgb.gz
+          done
+          # Keep the private binary connection open for the interactive session.
+          echo PF202_WAIT_DEMO_NATURAL_EXIT
+          echo PF207_DEMO_EXIT_BUDGET_MS=420000
+          observer_rc=0
+          wait "$observer" || observer_rc=$?
+          tail -n 40 /home/pfprobe/pf189/observer.log
+          echo "PF189_OBSERVER_EXIT rc=$observer_rc"
+          test "$observer_rc" -eq 0
+          cmp /home/pfprobe/pf189/window-ready /home/pfprobe/pf189/window-closed
+          grep -Eq '^force_software_renderer[[:space:]]+1[[:space:]]*$' /home/pfprobe/pf189/software.cfg
+          grep -Eq '^show_endoom[[:space:]]+0[[:space:]]*$' /home/pfprobe/pf189/software.cfg
+          echo PF189_ENDOOM_CONFIG_RETAINED
+          echo PF189_SOFTWARE_CONFIG_RETAINED
+          echo PF189_GAME_DEMO_EXIT_OK
+          echo PF189_GAME_TRANSPORT_OK
+          # Preserve the 190 demo then start a separate single-player recording.
+          test ! -e /home/pfprobe/pf191
+          mkdir -m 700 /home/pfprobe/pf191
+          chown 1000:1000 /home/pfprobe/pf191
+          setpriv --reuid=1000 --regid=1000 --clear-groups /bin/sh -c 'umask 077; : > /home/pfprobe/pf191/main.cfg; printf "force_software_renderer 1\\nsmooth_pixel_scaling 0\\nshow_endoom 0\\nfullscreen 0\\nwindow_width 1280\\nwindow_height 720\\naspect_ratio_correct 0\\ninteger_scaling 0\\n" > /home/pfprobe/pf191/software.cfg'
+          # Keep recorder stdout/stderr separate from the serial protocol.
+          run_wine /github/home/wine-wow64/bin/wine /pf-game/observe191.exe > /home/pfprobe/pf191/recorder.log 2>&1 &
+          recorder=$!
+          echo PF202_WAIT_RECORDER_WINDOW
+          if ! timeout -k 2 75 /bin/sh -c 'while [ ! -f /home/pfprobe/pf191/window-ready ]; do sleep 1; done'; then
+            echo PF202_RECORDER_WINDOW_TIMEOUT
+            tail -n 40 /home/pfprobe/pf191/recorder.log || true
+            exit 1
+          fi
+          kill -0 "$recorder"
+          sleep 2
+          capture_game_frame /home/pfprobe/pf191/before.xwd "$recorder"
+          echo PF191_IDLE_CAPTURE_OK
+          # Fixed bounded actual XWD records, no arbitrary paths or network.
+          game_evidence_frame() {
+            case "$1" in frame0|frame1|frame2|frame3|frame4|frame5|frame6|frame7|frame8|frame9|frame10|frame11|frame12|frame13|frame14|frame15|frame16|frame17|frame18|frame19|frame20|frame21|frame22|frame23|frame24 ) ;; *) return 1 ;; esac
+            test "$(stat -c %s "/home/pfprobe/pf191/$1.xwd")" -le 4194304
+            gzip -n -c "/home/pfprobe/pf191/$1.xwd" > /tmp/pf191-frame.gz
+            test "$(stat -c %s /tmp/pf191-frame.gz)" -le 262144
+            echo "PF191_EVIDENCE_FRAME_BEGIN $1"
+            base64 -w 76 /tmp/pf191-frame.gz
+            echo "PF191_EVIDENCE_FRAME_END $1"
+            rm -f /tmp/pf191-frame.gz
+          }
+          mv /home/pfprobe/pf191/before.xwd /home/pfprobe/pf191/frame0.xwd
+          game_evidence_frame frame0
+          echo PF202_INITIAL_CONTROL_FRAME_SENT
+          test -c /dev/ttyS1
+          # Independent bounded producer; never write image bytes to the control
+          # serial channel or interrupt the existing base64 evidence records.
+          capture214() (
+            exec 3>&-
+            set -e
+            for f in $(seq 20 159); do
+              kill -0 "$recorder"
+              test ! -e /home/pfprobe/pf191/window-closed
+              dest="/home/pfprobe/pf191/live-$f.xwd"
+              read -r t0 ignored </proc/uptime
+              # Retain the exact saved XWD for independent host verification.
+              # Combine the old color gate and conversion on that snapshot.
+              attempts=0
+              rgb_method=fused
+              rgb_arg=--fused-rgb24
+              if [ "$((f%2))" -eq 0 ]; then rgb_method=packed; rgb_arg=--packed-rgb24; fi
+              while :; do
+                kill -0 "$recorder"
+                cp /tmp/pf-fb/Xvfb_screen0 "$dest"
+                test "$(stat -c %s "$dest")" -le 4194304
+                read -r t1 ignored </proc/uptime
+                if /pf-xwd "$rgb_arg" "$dest" /tmp/pf214-rgb; then break; fi
+                attempts=$((attempts+1))
+                test "$attempts" -lt 20
+                sleep 0.25
+              done
+              test "$(stat -c %s /tmp/pf214-rgb)" -eq 2764800
+              read -r t2 ignored </proc/uptime
+              # Fixed candidate: interactive GZIP 3, with the existing bounded level 6 fallback.
+              # The initial 20 preview frames retain the verified level 6 path.
+              requested=3
+              actual="$requested"
+              gzip -n "-$actual" -c /tmp/pf214-rgb > /tmp/pf214-rgb.gz
+              if [ "$(stat -c %s /tmp/pf214-rgb.gz)" -gt 262144 ]; then
+                test "$actual" != 6
+                actual=6
+                gzip -n -6 -c /tmp/pf214-rgb > /tmp/pf214-rgb.gz
+              fi
+              wire_size=$(stat -c %s /tmp/pf214-rgb.gz)
+              test "$wire_size" -gt 0 && test "$wire_size" -le 262144
+              read -r t3 ignored </proc/uptime
+              digest=$(sha256sum /tmp/pf214-rgb | cut -d ' ' -f 1)
+              read -r t4 ignored </proc/uptime
+              send_rc=0
+              timeout -k 2 30 /pf-xwd --binary-send "$f" /tmp/pf214-rgb.gz "$digest" || send_rc=$?
+              read -r t5 ignored </proc/uptime
+              case "$send_rc" in 0|5) ;; *) exit 1 ;; esac
+              printf '%s %s %s %s %s %s %s %s %s %s\\n' "$f" "$requested" "$actual" "$wire_size" "$t0" "$t1" "$t2" "$t3" "$t4" "$t5" >> /home/pfprobe/pf191/profile223.txt
+              kill -0 "$recorder"
+              test ! -e /home/pfprobe/pf191/window-closed
+              printf '%s %s\\n' "$f" "$rgb_method" >> /home/pfprobe/pf191/rgb231.txt
+              printf '%s %s\\n' "$f" "$digest" >> /home/pfprobe/pf191/live-acks.txt
+              rm -f /tmp/pf214-rgb /tmp/pf214-rgb.gz
+              if [ "$send_rc" = 5 ]; then
+                printf '%s\\n' "$f" > /home/pfprobe/pf191/live-stop.txt
+                exit 0
+              fi
+              # Deliver the first interactive image independently of input.
+              # Bound the wait, then keep seven frames for concurrent control.
+              if [ "$f" = 20 ]; then
+                attempt=0
+                while [ ! -f /tmp/pf216-first-command ]; do
+                  kill -0 "$recorder"
+                  test "$attempt" -lt 140
+                  attempt=$((attempt+1))
+                  sleep 0.25
+                done
+              fi
+            done
+            # The resource ceiling is a failure guard, not a successful finish.
+            exit 1
+          )
+          stream214=
+          control_stopped=0
+          # The final slot permits only STOP, never a twenty-fifth movement.
+          for step in $(seq 1 25); do
+            exec 3<>/dev/ttyS1
+            stty raw -echo clocal -hupcl 115200 min 1 time 0 <&3
+            echo "PF198_READY $step"
+            printf 'PF_ARMED_198_%s\\n' "$step" >&3
+            if [ "$step" = 1 ]; then
+              test ! -e /tmp/pf216-first-command
+              capture214 </dev/null >/tmp/pf214-stream.log 2>&1 &
+              stream214=$!
+              echo PF216_PREVIEW_STARTED
+            fi
+            rc=0
+            # Give a real user additional time to see the first native panel.
+            # Subsequent moves and release limits remain unchanged.
+            budget=10
+            if [ "$step" = 1 ]; then budget=25; fi
+            command=$(timeout -k 2 "$budget" /bin/sh -c 'IFS= read -r line <&3 && printf "%s" "$line"') || rc=$?
+            if [ "$rc" != 0 ]; then
+              echo "PF212_CONTROL_REQUEST_FAILED step=$step budget=$budget rc=$rc"
+              exit 1
+            fi
+            if [ "$command" = "PF220_STOP_$step" ]; then
+              test "$step" -ge 2
+              test "$step" -le 25
+              echo "PF220_CONTROL_STOP step=$step"
+              printf '%s\\n' "$step" > /home/pfprobe/pf191/control-stop.txt
+              exec 3>&-
+              control_stopped=1
+              break
+            fi
+            test "$step" -le 24
+            case "$command" in
+              "PF198_$step"_FORWARD_DOWN) direction=FORWARD; helper=game-forward ;;
+              "PF198_$step"_BACKWARD_DOWN) direction=BACKWARD; helper=game-backward ;;
+              "PF198_$step"_LEFT_DOWN) direction=LEFT; helper=game-left ;;
+              "PF198_$step"_RIGHT_DOWN) direction=RIGHT; helper=game-right ;;
+              *) echo "PF198_REJECTED $step"; exit 1 ;;
+            esac
+            kill -0 "$recorder"
+            test ! -e /home/pfprobe/pf191/window-closed
+            echo "PF198_ACCEPTED $step $direction"
+            if [ "$step" = 1 ]; then
+              touch /tmp/pf216-first-command
+            fi
+            input_helper "$helper" "$step" <&3
+            exec 3>&-
+            echo "PF198_KEY_SENT $step $direction"
+            sleep 2
+            kill -0 "$recorder"
+            capture_game_frame "/home/pfprobe/pf191/frame$step.xwd" "$recorder"
+            game_evidence_frame "frame$step"
+          done
+          test "$control_stopped" -eq 1
+          test -n "$stream214"
+          if ! wait "$stream214"; then
+            echo PF214_STREAM_FAILED
+            tail -n 20 /tmp/pf214-stream.log || true
+            exit 1
+          fi
+          test -s /home/pfprobe/pf191/live-stop.txt
+          stop_index=$(cat /home/pfprobe/pf191/live-stop.txt)
+          test "$stop_index" -ge 31 && test "$stop_index" -le 159
+          test "$(wc -l < /home/pfprobe/pf191/live-acks.txt)" -eq "$((stop_index-19))"
+          echo "PF219_EXPLICIT_STREAM_STOP index=$stop_index"
+          kill -0 "$recorder"
+          test ! -e /home/pfprobe/pf191/window-closed
+          exec 4>&-
+          echo PF214_INTERACTIVE_STREAM_COMPLETE
+          input_helper game-record-quit
+          recorder_rc=0
+          wait "$recorder" || recorder_rc=$?
+          echo "PF191_RECORDER_EXIT rc=$recorder_rc"
+          test "$recorder_rc" = 0
+          test "$(stat -c %s /home/pfprobe/pf191/recorder.log)" -le 262144
+          cmp /home/pfprobe/pf191/window-ready /home/pfprobe/pf191/window-closed
+          test -f /home/pfprobe/pf191/movement.lmp
+          test "$(stat -c %s /home/pfprobe/pf191/movement.lmp)" -le 65536
+          echo PF191_RECORD_FILE_READY
+          test "$(stat -c %s /home/pfprobe/pf191/movement.lmp)" -le 32014
+          echo PF191_EVIDENCE_RECORD_BEGIN
+          base64 -w 76 /home/pfprobe/pf191/movement.lmp
+          echo PF191_EVIDENCE_RECORD_END
+          echo PF191_EVIDENCE_TRANSPORT_OK
+          # Profile identical real RGB data after recorder exit; no changed live codec.
+          # Alternate trial order to reduce systematic warm-cache bias.
+          for sample in 20 24 28 31; do
+            /pf-xwd --rgb24 "/home/pfprobe/pf191/live-$sample.xwd" /tmp/pf223-rgb
+            test "$(stat -c %s /tmp/pf223-rgb)" -eq 2764800
+            case "$sample" in 20) levels="1 3 6" ;; 24) levels="3 6 1" ;; 28) levels="6 1 3" ;; 31) levels="6 3 1" ;; esac
+            for level in $levels; do
+              out="/home/pfprobe/pf191/profile223-$sample-$level.gz"
+              read -r start ignored </proc/uptime
+              gzip -n "-$level" -c /tmp/pf223-rgb > "$out"
+              read -r finish ignored </proc/uptime
+              size=$(stat -c %s "$out")
+              test "$size" -gt 0 && test "$size" -le 3000000
+              gzip -d -c "$out" | cmp - /tmp/pf223-rgb
+              printf '%s %s %s %s %s\\n' "$sample" "$level" "$start" "$finish" "$size" >> /home/pfprobe/pf191/codec223.txt
+            done
+          done
+          rm -f /tmp/pf223-rgb
+          # Export only fixed numeric timing rows after interactive delivery ends.
+          # No guest profile output is emitted during the measured frame stream.
+          profile_count=$(wc -l < /home/pfprobe/pf191/profile223.txt)
+          test "$profile_count" -eq "$((stop_index-19))"
+          test "$profile_count" -ge 12 && test "$profile_count" -le 140
+          echo "PF228_GUEST_PROFILE_BEGIN count=$profile_count"
+          while IFS= read -r row; do
+            echo "PF228_GUEST_PROFILE $row"
+          done < /home/pfprobe/pf191/profile223.txt
+          echo PF228_GUEST_PROFILE_END
+          echo PF223_PROFILE_COMPLETE
+          # Compare both paths on the exact same captured XWD after playback.
+          for sample in 20 24 28 31; do
+            source="/home/pfprobe/pf191/live-$sample.xwd"
+            case "$sample" in 20|28) methods="old fused" ;; *) methods="fused old" ;; esac
+            for method in $methods; do
+              read -r start ignored </proc/uptime
+              case "$method" in
+                old) /pf-xwd --game-color "$source"; /pf-xwd --rgb24 "$source" /tmp/pf223-old ;;
+                fused) /pf-xwd --fused-rgb24 "$source" /tmp/pf223-fused ;;
+              esac
+              read -r finish ignored </proc/uptime
+              printf '%s %s %s %s\\n' "$sample" "$method" "$start" "$finish" >> /home/pfprobe/pf191/fused223.txt
+            done
+            cmp /tmp/pf223-old /tmp/pf223-fused
+            test "$(stat -c %s /tmp/pf223-fused)" -eq 2764800
+            digest=$(sha256sum /tmp/pf223-fused | cut -d ' ' -f 1)
+            printf '%s %s\\n' "$sample" "$digest" >> /home/pfprobe/pf191/fused223-sha.txt
+            rm -f /tmp/pf223-old /tmp/pf223-fused
+          done
+          echo PF223_FUSED_RGB_COMPLETE
+          # Paired identical input: rotate method order and compare exact bytes.
+          for sample in 20 24 28 31; do
+            source="/home/pfprobe/pf191/live-$sample.xwd"
+            case "$sample" in 20|28) methods="fused packed" ;; *) methods="packed fused" ;; esac
+            for method in $methods; do
+              read -r start ignored </proc/uptime
+              /pf-xwd "--$method-rgb24" "$source" "/tmp/pf231-$method"
+              read -r finish ignored </proc/uptime
+              printf '%s %s %s %s\\n' "$sample" "$method" "$start" "$finish" >> /home/pfprobe/pf191/paired231.txt
+            done
+            cmp /tmp/pf231-fused /tmp/pf231-packed
+            test "$(stat -c %s /tmp/pf231-packed)" -eq 2764800
+            digest=$(sha256sum /tmp/pf231-packed | cut -d ' ' -f 1)
+            printf '%s %s\\n' "$sample" "$digest" >> /home/pfprobe/pf191/paired231-sha.txt
+            rm -f /tmp/pf231-fused /tmp/pf231-packed
+          done
+          echo PF231_PACKED_RGB_COMPLETE
+          """
+          s=s.replace(final,extra+final)
+          Path("init-gui").write_text(s)
+          PY
+          sh -n init-gui
+          # Test the exact generated evidence allowlist before launching QEMU.
+          python3 - <<'PY'
+          import pathlib, subprocess
+          source=pathlib.Path("init-gui").read_text()
+          start=source.index("game_evidence_frame() {")
+          end=source.index("\n", source.index("esac", start))
+          lines=source[start:end].splitlines()
+          cases=[line.strip() for line in lines if line.strip().startswith('case "$1" in frame0|')]
+          assert len(cases)==1
+          gate='gate() {\n'+cases[0]+'\n}\ngate "$1"\n'
+          valid=[f"frame{i}" for i in range(25)]
+          invalid=["frame25","frame26","frame-1","frame01","frame","../frame13","frame13.xwd","frame999",""]
+          for name in valid+invalid:
+              result=subprocess.run(["sh","-c",gate,"gate-test",name],check=False)
+              assert result.returncode==(0 if name in valid else 1), (name,result.returncode)
+          print("PLAYFORGE_222_EVIDENCE_FRAME_ALLOWLIST_OK positive=25 negative=9")
+          PY
+          fixture="$RUNNER_TEMP/wine-fixture"
+          overlay="$RUNNER_TEMP/gui189-overlay"
+          mkdir -p "$overlay/pf-overlay"
+          install -m 644 init-original "$overlay/pf-overlay/init-original"
+          install -m 755 init-gui "$overlay/pf-overlay/init-gui"
+          install -m 644 "$RUNNER_TEMP/pf-gui.exe" "$overlay/pf-overlay/pf-gui.exe"
+          install -m 755 "$RUNNER_TEMP/pf-xwd" "$overlay/pf-overlay/pf-xwd"
+          install -m 755 "$RUNNER_TEMP/pf-input" "$overlay/pf-overlay/pf-input"
+          mkdir -m 755 "$overlay/pf-overlay/pf-game"
+          for f in "$RUNNER_TEMP/game189/payload/"*; do
+            install -m 644 "$f" "$overlay/pf-overlay/pf-game/$(basename "$f")"
+          done
+          mkdir -m 755 "$overlay/pf-overlay/pf-input-libs"
+          install -m 644 "$RUNNER_TEMP/xtst-deb/libXtst.so.6" "$overlay/pf-overlay/pf-input-libs/libXtst.so.6"
+          python3 - "$fixture/root-bootstrap-init" "$overlay/init" <<'PY'
+          import pathlib,sys
+          s=pathlib.Path(sys.argv[1]).read_text()
+          anchor="echo PLAYFORGE_VM_ROOT_DISK_MOUNT_OK\nexec /bin/busybox switch_root /newroot /init"
+          assert s.count(anchor)==1
+          replacement="""# Only the verified disposable raw guest is attached.
+          /bin/busybox cmp /pf-overlay/init-original /newroot/init
+          test ! -e /newroot/pf-gui.exe
+          test ! -e /newroot/pf-xwd
+          test ! -e /newroot/pf-input
+          test ! -e /newroot/pf-input-libs
+          test ! -e /newroot/pf-game
+          /bin/busybox mkdir -m 0755 /newroot/pf-game
+          for f in /pf-overlay/pf-game/*; do
+            n="${f##*/}"
+            /bin/busybox cp "$f" "/newroot/pf-game/$n"
+            /bin/busybox chmod 0644 "/newroot/pf-game/$n"
+            /bin/busybox cmp "$f" "/newroot/pf-game/$n"
+          done
+          /bin/busybox cp /pf-overlay/init-gui /newroot/init
+          /bin/busybox chmod 0755 /newroot/init
+          /bin/busybox cp /pf-overlay/pf-gui.exe /newroot/pf-gui.exe
+          /bin/busybox chmod 0644 /newroot/pf-gui.exe
+          /bin/busybox cp /pf-overlay/pf-xwd /newroot/pf-xwd
+          /bin/busybox cp /pf-overlay/pf-input /newroot/pf-input
+          /bin/busybox chmod 0755 /newroot/pf-input
+          /bin/busybox mkdir -m 0755 /newroot/pf-input-libs
+          /bin/busybox cp /pf-overlay/pf-input-libs/libXtst.so.6 /newroot/pf-input-libs/libXtst.so.6
+          /bin/busybox chmod 0644 /newroot/pf-input-libs/libXtst.so.6
+          /bin/busybox cmp /pf-overlay/pf-input-libs/libXtst.so.6 /newroot/pf-input-libs/libXtst.so.6
+          /bin/busybox chmod 0755 /newroot/pf-xwd
+          /bin/busybox cmp /pf-overlay/init-gui /newroot/init
+          /bin/busybox cmp /pf-overlay/pf-gui.exe /newroot/pf-gui.exe
+          /bin/busybox cmp /pf-overlay/pf-xwd /newroot/pf-xwd
+          /bin/busybox cmp /pf-overlay/pf-input /newroot/pf-input
+          echo PF_GUI_OVERLAY_INSTALLED
+          echo PLAYFORGE_VM_ROOT_DISK_MOUNT_OK
+          exec /bin/busybox switch_root /newroot /init"""
+          pathlib.Path(sys.argv[2]).write_text(s.replace(anchor,replacement))
+          PY
+          chmod 755 "$overlay/init"
+          sh -n "$overlay/init"
+          # Linux initramfs accepts concatenated gzip-compressed newc archives.
+          (cd "$overlay"; find . -print0 | sort -z | cpio --null -o -H newc --owner=0:0 --quiet) | gzip -1 -n > "$PWD/gui189-overlay.cpio.gz"
+          cat "$fixture/root-bootstrap.cpio.gz" "$PWD/gui189-overlay.cpio.gz" > "$PWD/gui231-packed-rgb-bootstrap.cpio.gz"
+          test "$(stat -c %s "$PWD/gui231-packed-rgb-bootstrap.cpio.gz")" -lt 67108864
+          gzip -t "$PWD/gui231-packed-rgb-bootstrap.cpio.gz"
+          echo "467c81100a15d1ecbb103d47f9b2b9e945a76108f9b9a653d160ad039098ab6b  $PWD/wine-root.ext4" | sha256sum -c -
+          cp init-original init-gui "$overlay/init" "$RUNNER_TEMP/report/"
+          cp "$PWD/gui231-packed-rgb-bootstrap.cpio.gz" "$RUNNER_TEMP/report/"
+          (cd "$RUNNER_TEMP/report"; sha256sum gui231-packed-rgb-bootstrap.cpio.gz > GUI231_PACKED_RGB_BOOTSTRAP_SHA256)
+      - name: Execute existing pointer regression then real Windows x64 Freedoom demo
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/wine-fixture"
+          work="$RUNNER_TEMP/gui173"
+          disk="$work/wine-root.ext4"
+          sock="$RUNNER_TEMP/pf189-input.sock"
+          log="$RUNNER_TEMP/report/gui173-guest.log"
+          binary_sock="$RUNNER_TEMP/pf207-binary.sock"
+          test ! -e "$sock" && test ! -e "$binary_sock"
+          timeout -k 10 1300 "$RUNNER_TEMP/qemu-build/qemu-system-x86_64" \
+            -no-user-config -L "$fixture/firmware" -bios "$fixture/firmware/bios-256k.bin" \
+            -machine pc -accel tcg,thread=single -cpu max -smp 1 -m 3072 \
+            -nodefaults -display none -monitor none -serial stdio -serial "unix:$sock,server=on,wait=off" -chardev "socket,id=pfhd,path=$binary_sock,server=on,wait=off" -device virtio-serial-pci -device "virtserialport,chardev=pfhd,name=org.playforge.hd223" -nic none -no-reboot \
+            -global apic.vapic=off -kernel "$fixture/bzImage" -initrd "$work/gui231-packed-rgb-bootstrap.cpio.gz" \
+            -drive "file=$disk,format=raw,if=ide" -append "console=ttyS0 rdinit=/init panic=1" \
+            > "$log" 2>&1 &
+          vm=$!
+          cat > "$RUNNER_TEMP/report/binary207-receiver.py" <<'PY'
+          import hashlib,json,pathlib,socket,struct,sys,time,zlib
+          sock,path=sys.argv[1],pathlib.Path(sys.argv[2])
+          H=struct.Struct(">4sBHHIII32s")
+          A=struct.Struct(">4sI")
+          RAW=1280*720*3
+          def exact(s,n):
+              out=bytearray()
+              while len(out)<n:
+                  b=s.recv(min(n-len(out),16384))
+                  if not b: raise EOFError("truncated binary stream")
+                  out.extend(b)
+              return bytes(out)
+          with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as conn:
+              end=time.monotonic()+30
+              while True:
+                  try: conn.connect(sock); break
+                  except (FileNotFoundError,ConnectionRefusedError):
+                      if time.monotonic()>=end: raise
+                      time.sleep(.1)
+              rows=[]
+              start=time.monotonic()
+              interactive=[]
+              stopped=False
+              for i in range(160):
+                  conn.settimeout(520 if i==20 else (320 if i==0 else 40))
+                  magic,version,w,h,index,n,sz,digest=H.unpack(exact(conn,H.size))
+                  assert (magic,version,w,h,index,n)==(b"PFHD",1,1280,720,i,RAW)
+                  assert 0<sz<=262144
+                  data=exact(conn,sz)
+                  dec=zlib.decompressobj(31)
+                  raw=dec.decompress(data,RAW+1)
+                  assert len(raw)==RAW and dec.eof and not dec.unused_data and not dec.unconsumed_tail
+                  assert hashlib.sha256(raw).digest()==digest
+                  (path/f"207-frame-{i}.rgb.gz").write_bytes(data)
+                  # The test host issues a stop only after all selected verified
+                  # controls have completed and the interactive stream has run
+                  # for at least ninety seconds, independently of frame count.
+                  controls_done=False
+                  if i>=31 and interactive and time.monotonic_ns()-interactive[0]["ack_ns"]>=90000000000:
+                      try:
+                          controls=json.loads((path/"191-host-control.json").read_text())
+                          control_stop=json.loads((path/"220-host-control-stop.json").read_text())
+                          controls_done=(1<=len(controls)<=24 and [v["step"] for v in controls]==list(range(1,len(controls)+1)) and control_stop["step"]==len(controls)+1)
+                      except (OSError,ValueError,KeyError,TypeError):
+                          pass
+                  stop=controls_done
+                  conn.sendall(A.pack(b"PSTP" if stop else b"PACK",i))
+                  row={"index":i,"sha256":digest.hex(),"gzip_bytes":sz,"observed_ms":round((time.monotonic()-start)*1000),"ack_ns":time.monotonic_ns()}
+                  if i<20:
+                      rows.append(row)
+                      (path/"207-binary-observation.json").write_text(json.dumps(rows,indent=2)+"\n")
+                  else:
+                      interactive.append(row)
+                      (path/"214-interactive-observation.json").write_text(json.dumps(interactive,indent=2)+"\n")
+                  print(f"PLAYFORGE_207_BINARY_FRAME_OK index={i}",flush=True)
+                  if stop:
+                      stopped=True
+                      (path/"219-host-stop.json").write_text(json.dumps({"index":i,"ack_ns":row["ack_ns"],"command":"PSTP"},indent=2)+"\n")
+                      break
+              assert stopped,"Interactive stream hit safety ceiling without explicit stop"
+              assert len({x["sha256"] for x in rows})==20
+              assert 12<=len(interactive)<=140
+          PY
+          python3 "$RUNNER_TEMP/report/binary207-receiver.py" "$binary_sock" "$RUNNER_TEMP/report" > "$RUNNER_TEMP/report/207-binary-receiver.log" 2>&1 &
+          binary_pid=$!
+          trap 'kill "$vm" "$binary_pid" 2>/dev/null || true' EXIT
+          python3 - "$sock" "$log" "$RUNNER_TEMP/report/190-live-observation.json" "$RUNNER_TEMP/report/191-host-control.json" <<'PY' || { grep -E "PF207_|PF202_|PF189_|PF191_|PLAYFORGE_VM_WINE_FAILED" "$log" | tail -n 90 || true; tail -n 12 "$log"; cat "$RUNNER_TEMP/report/207-binary-receiver.log" || true; exit 1; }
+          import pathlib,socket,sys,time,json,base64,re,zlib
+          sock,log,out,control=sys.argv[1],*map(pathlib.Path,sys.argv[2:])
+          deadline=time.monotonic()+320
+          with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as serial_conn:
+              while time.monotonic()<deadline:
+                  try:
+                      serial_conn.connect(sock)
+                      break
+                  except (FileNotFoundError,ConnectionRefusedError):
+                      time.sleep(.1)
+              else:
+                  raise SystemExit("Private serial socket unavailable")
+              serial_conn.settimeout(1)
+              armed=b""
+              while time.monotonic()<deadline:
+                  try:
+                      block=serial_conn.recv(64)
+                  except socket.timeout:
+                      continue
+                  if not block:
+                      raise SystemExit("Private serial socket closed before readiness")
+                  armed+=block
+                  if len(armed)>64:
+                      raise SystemExit("Unexpected readiness payload")
+                  if armed==b"PF_ARMED_185\n":
+                      break
+                  if not b"PF_ARMED_185\n".startswith(armed):
+                      raise SystemExit("Unexpected readiness token")
+              else:
+                  raise SystemExit("Guest serial readiness not observed")
+              print("PLAYFORGE_185_HOST_SERIAL_ARMED_OK",flush=True)
+              serial_conn.sendall(b"PF_CLICK_185\n")
+              deadline=time.monotonic()+35
+              while time.monotonic()<deadline:
+                  lines=log.read_text(errors="replace").splitlines()
+                  if "PF_INPUT_185_TOKEN_ACCEPTED" in lines:
+                      break
+                  if "PLAYFORGE_VM_WINE_FAILED" in lines:
+                      raise SystemExit("Guest rejected or failed to read fixed token")
+                  time.sleep(.1)
+              else:
+                  raise SystemExit("Guest did not accept fixed token")
+              print("PLAYFORGE_185_HOST_FIXED_INPUT_SENT",flush=True)
+              # Keep the same private connection alive while observing all twenty game frames.
+              start=time.monotonic()
+              seen=[]
+              while time.monotonic()-start<300:
+                  raw=log.read_bytes()
+                  assert len(raw)<=16777216, "bounded HD research serial log limit"
+                  lines=raw.decode("utf-8",errors="replace").splitlines()
+                  if "PF189_GAME_DEMO_EXIT_OK" in lines or "PLAYFORGE_VM_WINE_FAILED" in lines:
+                      raise AssertionError(f"Guest ended before twenty live frames: {len(seen)}/20")
+                  i=len(seen)
+                  if i<20 and f"PF207_BINARY_ACK_ALIVE index={i}" in lines:
+                      capture=f"PF189_GAME_CAPTURE index={i}"
+                      ack=f"PF207_BINARY_ACK_ALIVE index={i}"
+                      assert lines.count(capture)==1 and lines.count(ack)==1 and lines.index(capture)<lines.index(ack)
+                      seen.append({"index":i,"observed_ms":round((time.monotonic()-start)*1000)})
+                      out.write_text(json.dumps(seen,indent=2)+"\n")
+                      print(f"PLAYFORGE_208_HOST_ACK_OK index={i}",flush=True)
+                      if len(seen)==20: break
+                      continue
+                  time.sleep(.05)
+              assert len(seen)==20, f"Only {len(seen)} frames observed before demo exit"
+              assert all(a["observed_ms"]<=b["observed_ms"] for a,b in zip(seen,seen[1:]))
+              print("PLAYFORGE_202_HOST_STREAM_OK frames=20 span_ms="+str(seen[-1]["observed_ms"]-seen[0]["observed_ms"]),flush=True)
+              # The host selects the direction; the guest only knows the step number.
+              # Noncanonical order, with a repeated direction.
+              choices=("FORWARD","FORWARD","LEFT","RIGHT","BACKWARD","RIGHT","LEFT","RIGHT","LEFT","BACKWARD","RIGHT","FORWARD","RIGHT","LEFT","BACKWARD","LEFT")
+              requests=[]
+              for step,direction in enumerate(choices+("STOP",),1):
+                  expected=f"PF_ARMED_198_{step}\n".encode("ascii")
+                  armed=b""
+                  # The first token follows natural demo exit, a separate game launch,
+                  # and transfer of its initial HD frame. Keep later token bounds unchanged.
+                  deadline=time.monotonic()+(520 if step==1 else 45)
+                  phase_seen=set()
+                  while time.monotonic()<deadline:
+                      try: block=serial_conn.recv(64)
+                      except socket.timeout:
+                          raw=log.read_bytes()
+                          assert len(raw)<=16777216, "bounded HD research serial log limit"
+                          lines=raw.decode("utf-8",errors="replace").splitlines()
+                          if "PLAYFORGE_VM_WINE_FAILED" in lines:
+                              raise AssertionError(f"Guest failed before control readiness step={step}")
+                          for phase in ("PF202_WAIT_DEMO_NATURAL_EXIT","PF189_GAME_TRANSPORT_OK","PF202_WAIT_RECORDER_WINDOW","PF191_IDLE_CAPTURE_OK","PF202_INITIAL_CONTROL_FRAME_SENT"):
+                              if phase in lines and phase not in phase_seen:
+                                  phase_seen.add(phase)
+                                  if step==1: print("PLAYFORGE_202_HOST_PHASE "+phase,flush=True)
+                          continue
+                      assert block, "Private serial closed before readiness"
+                      armed+=block
+                      assert len(armed)<=len(expected) and expected.startswith(armed), repr(armed)
+                      if armed==expected: break
+                  assert armed==expected, f"Missing readiness step={step}; phases={sorted(phase_seen)}"
+                  print(f"PLAYFORGE_202_CONTROL_ARMED step={step}",flush=True)
+                  ready=f"PF198_READY {step}"
+                  ack=f"PF198_ACCEPTED {step} {direction}"
+                  down=f"PF198_DOWN {step} {direction}"
+                  up=f"PF198_UP {step} {direction}"
+                  key=f"PF198_KEY_SENT {step} {direction}"
+                  deadline=time.monotonic()+3
+                  while time.monotonic()<deadline:
+                      lines=log.read_text(errors="replace").splitlines()
+                      assert not any(x.startswith((f"PF198_ACCEPTED {step} ",f"PF198_KEY_SENT {step} ")) for x in lines)
+                      if lines.count(ready)==1: break
+                      assert lines.count(ready)==0
+                      time.sleep(.02)
+                  else: raise SystemExit("Missing matching readiness marker")
+                  if direction=="STOP":
+                      stop_token=f"PF220_STOP_{step}"
+                      serial_conn.sendall((stop_token+"\n").encode("ascii"))
+                      stop_marker=f"PF220_CONTROL_STOP step={step}"
+                      deadline=time.monotonic()+10
+                      while time.monotonic()<deadline:
+                          lines=log.read_text(errors="replace").splitlines()
+                          if lines.count(stop_marker)==1:
+                              assert lines.index(ready)<lines.index(stop_marker)
+                              break
+                          time.sleep(.05)
+                      else: raise AssertionError("Guest did not explicitly end the control session")
+                      (control.parent/"220-host-control-stop.json").write_text(json.dumps({"step":step,"token":stop_token,"observed_ns":time.monotonic_ns()},indent=2)+"\n")
+                      break
+                  token=f"PF198_{step}_{direction}_DOWN"
+                  release=f"PF198_{step}_{direction}_UP"
+                  # Under concurrent framebuffer capture, guest simulation advances
+                  # more slowly than wall time. Keep recorded tic gates unchanged.
+                  hold_ms=(700,2700,900,1100,900,1100,1100,1200,1100,900,1100,900,1100,1100,900,1100)[step-1]
+                  # Exercise the expanded first-step grace against the real guest.
+                  # Mock preflight uses the same path with no wall-clock delay.
+                  grace_start=time.monotonic()
+                  if step==1 and serial_conn.__class__.__module__=="socket":
+                      time.sleep(12)
+                      # Confirm actual preview receipt before requesting any movement.
+                      preview=control.parent/"214-interactive-observation.json"
+                      preview_deadline=grace_start+20
+                      while time.monotonic()<preview_deadline:
+                          try:
+                              live_rows=json.loads(preview.read_text())
+                              if len(live_rows)==1 and live_rows[0]["index"]==20:
+                                  break
+                          except (OSError,ValueError):
+                              pass
+                          time.sleep(.05)
+                      else: raise AssertionError("Initial interactive preview did not arrive before input")
+                  grace_ms=round((time.monotonic()-grace_start)*1000)
+                  sent=time.monotonic()
+                  serial_conn.sendall((token+"\n").encode("ascii"))
+                  deadline=sent+5
+                  while time.monotonic()<deadline:
+                      lines=log.read_text(errors="replace").splitlines()
+                      if down in lines:
+                          assert lines.count(ack)==1 and lines.count(down)==1 and up not in lines
+                          assert lines.index(ready)<lines.index(ack)<lines.index(down)
+                          break
+                      time.sleep(.01)
+                  else: raise SystemExit("Guest did not report key down")
+                  observed=time.monotonic()
+                  down_observed_ns=time.monotonic_ns()
+                  time.sleep(hold_ms/1000)
+                  serial_conn.sendall((release+"\n").encode("ascii"))
+                  elapsed=round((time.monotonic()-observed)*1000)
+                  deadline=time.monotonic()+10
+                  while time.monotonic()<deadline:
+                      lines=log.read_text(errors="replace").splitlines()
+                      if key in lines:
+                          assert lines.count(up)==1 and lines.count(key)==1
+                          assert lines.index(down)<lines.index(up)<lines.index(key)
+                          assert "PF198_RELEASE_FAILED_CLOSED" not in lines
+                          break
+                      time.sleep(.05)
+                  else: raise SystemExit("Guest did not release selected direction")
+                  requests.append({"step":step,"direction":direction,"token":token,"release":release,"hold_ms":hold_ms,"observed_hold_ms":elapsed,"first_grace_ms":grace_ms,"down_observed_ns":down_observed_ns,"completed_ns":time.monotonic_ns(),"ack_ms":round((time.monotonic()-sent)*1000)})
+              assert len(requests)==len(choices)
+              assert (control.parent/"220-host-control-stop.json").is_file()
+              control.write_text(json.dumps(requests,indent=2)+"\n")
+          PY
+          wait "$vm" || { tail -n 80 "$log"; cat "$RUNNER_TEMP/report/207-binary-receiver.log"; exit 1; }
+          wait "$binary_pid" || { cat "$RUNNER_TEMP/report/207-binary-receiver.log"; exit 1; }
+          cat "$RUNNER_TEMP/report/207-binary-receiver.log"
+          trap - EXIT
+          # Preserve partial captures even when later strict assertions fail.
+          for f in window-ready window-closed software.cfg $(for i in $(seq 0 19); do printf "game-%s.xwd " "$i"; done); do
+            debugfs -R "dump /home/pfprobe/pf189/$f $RUNNER_TEMP/report/partial-189-$f" "$disk" || true
+          done
+          grep -E "^PF_INPUT_185_|^PLAYFORGE_VM_|^PF189_" "$log" || true
+          tail -n 25 "$log"
+          python3 - "$RUNNER_TEMP/report/gui173-guest.log" <<'PY'
+          import pathlib,re,sys
+          s=pathlib.Path(sys.argv[1]).read_text(errors="replace").replace("\r","")
+          s=re.sub(r'\x1b\[\?25[lh]','',s)
+          expected=["PLAYFORGE_VM_"+x for x in "ROOT_DISK_MOUNT_OK LINUX_USERSPACE_OK WINE_STORAGE_OK WINE_VERSION_OK PREPARED_PREFIX_PRESENT WINE_PREFIX_OK WINDOWS_CMD_OK PE64_ARITHMETIC_OK PE32_ARITHMETIC_OK XVFB_OK X11_PIXEL_READBACK_OK WIN64_GUI_EXIT_OK GUI_FIXED_TESTS_OK WINE_FIXED_TESTS_OK".split()]
+          found=[]
+          for line in s.splitlines():
+              if line.startswith("PLAYFORGE_VM_"):
+                  m=re.fullmatch(r"(PLAYFORGE_VM_[A-Z0-9_]+)(?:\[\s*\d+\.\d+\]\s+[^\r\n]*)?",line)
+                  assert m,line
+                  found.append(m.group(1))
+          assert found==expected,found
+          assert s.splitlines().count("PF_GUI_OVERLAY_INSTALLED")==1
+          events=["PF_GUI_FRAME_END 0","PF_INPUT_185_READY","PF_INPUT_185_TOKEN_ACCEPTED","PF_INPUT_185_WIN_CLICK_OK","PF_GUI_FRAME_BEGIN 1"]
+          assert all(s.splitlines().count(v)==1 for v in events),events
+          assert [s.splitlines().index(v) for v in events]==sorted(s.splitlines().index(v) for v in events)
+          assert s.splitlines().count("PF_INPUT_185_XTEST_SENT")==1
+          assert s.splitlines().count("PF_INPUT_185_PREFLIGHT_STATUS rc=0")==1
+          assert s.splitlines().count("PF_INPUT_185_CLICK_STATUS rc=0")==1
+          assert len(re.findall(r"^PF_INPUT_185_XTEST_PREFLIGHT_OK version=\d+\.\d+$",s,re.M))==1
+          assert not re.search(r"PF_INPUT_185_HELPER_FAILED",s)
+          assert s.splitlines().count("PF_INPUT_185_READ_STATUS rc=0 length=12")==1
+          assert "reboot: Power down" in s
+          assert len(re.findall(r"^PF189_GAME_WINDOW_OK pid=[1-9][0-9]*$",s,re.M))==1
+          assert [x for x in s.splitlines() if x.startswith("PF189_GAME_CAPTURE ")]==[f"PF189_GAME_CAPTURE index={i}" for i in range(20)]
+          assert s.splitlines().count("PF189_GAME_DEMO_EXIT_OK")==1
+          assert len(s.encode("utf-8")) <= 16777216
+          assert s.splitlines().count("PF189_GAME_TRANSPORT_OK")==1
+          markers=[x for x in s.splitlines() if x.startswith(("PF190_GAME_FRAME_BEGIN ","PF190_GAME_FRAME_END "))]
+          assert not markers, "Legacy game frame payload unexpectedly present"
+          lines=s.splitlines()
+          ordered=[next(x for x in lines if x.startswith("PF189_GAME_WINDOW_OK "))]+[v for i in range(20) for v in (f"PF189_GAME_CAPTURE index={i}",f"PF207_BINARY_ACK_ALIVE index={i}")]+["PF189_OBSERVER_EXIT rc=0","PF189_GAME_DEMO_EXIT_OK","PF189_GAME_TRANSPORT_OK","PLAYFORGE_VM_WINE_FIXED_TESTS_OK"]
+          assert all(lines.count(v)==1 for v in ordered)
+          assert [lines.index(v) for v in ordered]==sorted(lines.index(v) for v in ordered)
+          assert [v for v in lines if v.startswith("PF207_BINARY_ACK_ALIVE ")]==[f"PF207_BINARY_ACK_ALIVE index={i}" for i in range(20)]
+          print("PLAYFORGE_190_GUEST_LIVE_ORDER_OK")
+          assert s.splitlines().count("PF189_OBSERVER_EXIT rc=0")==1
+          assert not re.search(r"PF189_GAME_WAIT_FAILED",s)
+          assert s.splitlines().count("PF189_ENDOOM_DISABLED_OK")==1
+          assert s.splitlines().count("PF189_ENDOOM_CONFIG_RETAINED")==1
+          assert s.index("PF189_ENDOOM_DISABLED_OK") < s.index("PF189_GAME_WINDOW_OK")
+          assert s.index("PF189_ENDOOM_CONFIG_RETAINED") < s.index("PF189_GAME_DEMO_EXIT_OK")
+          assert s.splitlines().count("PF189_SOFTWARE_CONFIG_READY")==1
+          assert s.splitlines().count("PF189_SOFTWARE_CONFIG_RETAINED")==1
+          assert s.index("PF189_SOFTWARE_CONFIG_READY") < s.index("PF189_GAME_WINDOW_OK")
+          assert s.index("PF189_SOFTWARE_CONFIG_RETAINED") < s.index("PF189_GAME_DEMO_EXIT_OK")
+          assert not re.search(r"LLVM ERROR:|PF189_SOFTWARE_ENV_FAILED|PF189_CREATE_FAILED|unable to dispatch exception",s,re.I)
+          assert not re.search(r"Kernel panic|Oops:|BUG: unable to handle page fault|PLAYFORGE_VM_WINE_FAILED|boot event wait timed out|No space left on device|PLAYFORGE_CONTEXT_OWNERSHIP_REJECTED",s,re.I)
+          PY
+          # QEMU has exited. Recover any pending journal only on the test copy.
+          if e2fsck -p "$disk"; then :; else rc=$?; test "$rc" -eq 1; fi
+          e2fsck -fn "$disk"
+          for i in $(seq 0 59); do
+            debugfs -R "dump /home/pfprobe/pf-gui-capture-$i.ppm $RUNNER_TEMP/report/frame-$i.ppm" "$disk"
+          done
+          python3 - "$RUNNER_TEMP/report" <<'PY'
+          import pathlib,struct,zlib,sys,base64,gzip,re,io,hashlib,json
+          p=pathlib.Path(sys.argv[1])
+          header=b"P6\n640 480\n255\n"
+          log=(p/"gui173-guest.log").read_text(errors="replace").replace("\r","")
+          log=re.sub(r'\x1b\[\?25[lh]','',log)
+          lines=log.splitlines()
+          expected=[f"PF_GUI_FRAME_{kind} {i}" for i in range(60) for kind in ("BEGIN","END")]
+          assert [v for v in lines if v.startswith("PF_GUI_FRAME_")]==expected
+          def chunk(t,d):
+              return struct.pack(">I",len(d))+t+d+struct.pack(">I",zlib.crc32(t+d)&0xffffffff)
+          manifest=[]
+          for i in range(60):
+              raw=(p/f"frame-{i}.ppm").read_bytes()
+              assert len(raw)==921615 and raw.startswith(header)
+              a,b=lines.index(f"PF_GUI_FRAME_BEGIN {i}"),lines.index(f"PF_GUI_FRAME_END {i}")
+              assert 1<b-a<1200
+              payload=lines[a+1:b]
+              assert payload and all(re.fullmatch(r"[A-Za-z0-9+/=]{1,76}",v) for v in payload)
+              compressed=base64.b64decode("".join(payload),validate=True)
+              assert 0<len(compressed)<=65536
+              with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as stream:
+                  transported=stream.read(921616)
+                  assert len(transported)==921615 and not stream.read(1)
+              assert transported==raw
+              rgb=raw[len(header):]
+              x=40+2*i
+              for px,py,value in [(x+20,60,b"\xff\x00\x00"),(x+70,100,b"\xff\x00\x00"),(x+120,60,b"\x00\xff\x00"),(x+170,100,b"\x00\xff\x00"),(300,300,b"\0\0\0"),(x-1,60,b"\0\0\0"),(x+200,60,b"\0\0\0"),(x,60,b"\xff\x00\x00"),(x+99,60,b"\xff\x00\x00"),(x+100,60,b"\x00\xff\x00"),(x+199,60,b"\x00\xff\x00")]:
+                  offset=(py*640+px)*3
+                  assert rgb[offset:offset+3]==value,(i,px,py)
+              proof=(150*640+300)*3
+              assert rgb[proof:proof+3]==(b"\0\0\xff" if i else b"\0\0\0"),i
+              scan=b"".join(b"\0"+rgb[j:j+1920] for j in range(0,len(rgb),1920))
+              png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",640,480,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(scan))+chunk(b"IEND",b"")
+              (p/f"frame-{i}.png").write_bytes(png)
+              manifest.append({"index":i,"sha256":hashlib.sha256(raw).hexdigest(),"png_sha256":hashlib.sha256(png).hexdigest(),"serial_gzip_bytes":len(compressed)})
+              print(f"PLAYFORGE_GUI_185_FRAME_MATCH index={i}")
+          assert len(manifest)==60 and len({v["sha256"] for v in manifest})==60
+          (p/"frame-manifest.json").write_text(json.dumps(manifest,indent=2)+"\n")
+          print("PLAYFORGE_WINE11_GUI_185_INPUT_HOST_OK")
+          PY
+          for f in window-ready window-closed software.cfg $(for i in $(seq 0 19); do printf "game-%s.xwd " "$i"; done); do
+            debugfs -R "dump /home/pfprobe/pf189/$f $RUNNER_TEMP/report/189-$f" "$disk"
+            test -s "$RUNNER_TEMP/report/189-$f"
+          done
+          cmp "$RUNNER_TEMP/report/189-window-ready" "$RUNNER_TEMP/report/189-window-closed"
+          python3 - "$RUNNER_TEMP/report" <<'PY'
+          import pathlib,re,struct,zlib,sys,hashlib,json,base64,gzip
+          p=pathlib.Path(sys.argv[1])
+          assert re.search(r"(?m)^force_software_renderer[ \t]+1[ \t]*$", (p/"189-software.cfg").read_text())
+          assert re.search(r"(?m)^show_endoom[ \t]+0[ \t]*$", (p/"189-software.cfg").read_text())
+          proof=(p/"189-window-ready").read_bytes()
+          assert re.fullmatch(rb"[1-9][0-9]{0,9}\r?\n",proof),proof
+          pid=proof.strip().decode("ascii")
+          lines=(p/"gui173-guest.log").read_text(errors="replace").splitlines()
+          events=[f"PF189_GAME_WINDOW_OK pid={pid}"]+[f"PF189_GAME_CAPTURE index={i}" for i in range(20)]+["PF189_GAME_DEMO_EXIT_OK"]
+          assert all(lines.count(e)==1 for e in events)
+          assert [lines.index(e) for e in events]==sorted(lines.index(e) for e in events)
+          def chunk(t,d): return struct.pack(">I",len(d))+t+d+struct.pack(">I",zlib.crc32(t+d)&0xffffffff)
+          frames=[]
+          for i in range(20):
+              b=(p/f"189-game-{i}.xwd").read_bytes()
+              h=struct.unpack(">25I",b[:100])
+              assert 100<=h[0]<=4096 and h[1:7]==(7,2,24,1280,720,0)
+              assert h[7] in (0,1) and h[11]==32 and h[12]==5120 and h[14:17]==(0xff0000,0xff00,0xff)
+              start=h[0]+12*h[19]
+              assert 0<=h[19]<=256
+              raw=b[start:]
+              assert len(raw)==1280*720*4
+              assert len(raw)==1280*720*4
+              order="little" if h[7]==0 else "big"
+              rgb=b"".join((int.from_bytes(raw[j:j+4],order)&0xffffff).to_bytes(3,"big") for j in range(0,len(raw),4))
+              colors=set(rgb[j:j+3] for j in range(0,len(rgb),3))
+              assert len(colors)>=32, (i,len(colors))
+              scan=b"".join(b"\0"+rgb[j:j+3840] for j in range(0,len(rgb),3840))
+              png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",1280,720,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(scan))+chunk(b"IEND",b"")
+              (p/f"189-game-{i}.png").write_bytes(png)
+              frames.append({"index":i,"colors":len(colors),"sha256":hashlib.sha256(rgb).hexdigest()})
+          assert len(frames)==20 and len({x["sha256"] for x in frames})==20,frames
+          live=json.loads((p/"190-live-observation.json").read_text())
+          assert [x["index"] for x in live]==list(range(20))
+          assert all(a["observed_ms"]<=b["observed_ms"] for a,b in zip(live,live[1:]))
+          (p/"189-game-frame-manifest.json").write_text(json.dumps(frames,indent=2)+"\n")
+          print("PLAYFORGE_189_GAME_HOST_OK")
+          binary=json.loads((p/"207-binary-observation.json").read_text())
+          assert [x["index"] for x in binary]==list(range(20))
+          assert [x["sha256"] for x in binary]==[x["sha256"] for x in frames]
+          expected=[f"PF207_BINARY_ACK_ALIVE index={i}" for i in range(20)]
+          assert [x for x in lines if x.startswith("PF207_BINARY_ACK_ALIVE ")]==expected
+          for i,row in enumerate(binary):
+              assert lines.index(f"PF189_GAME_CAPTURE index={i}")<lines.index(expected[i])<lines.index("PF189_GAME_DEMO_EXIT_OK")
+              data=(p/f"207-frame-{i}.rgb.gz").read_bytes()
+              assert 0<len(data)==row["gzip_bytes"]<=262144
+              dec=zlib.decompressobj(31)
+              rgb=dec.decompress(data,1280*720*3+1)
+              assert len(rgb)==1280*720*3 and dec.eof and not dec.unused_data and not dec.unconsumed_tail
+              assert hashlib.sha256(rgb).hexdigest()==frames[i]["sha256"]
+          binary_wire=sum(x["gzip_bytes"]+53+8 for x in binary)
+          assert all(a["observed_ms"]<=b["observed_ms"] for a,b in zip(binary,binary[1:]))
+          result={"frames":20,"width":1280,"height":720,"binary_wire_bytes":binary_wire,"binary_ack_span_ms":binary[-1]["observed_ms"]-binary[0]["observed_ms"],"guest_ack_span_ms":live[-1]["observed_ms"]-live[0]["observed_ms"],"prior_dual_run":48308787458,"prior_dual_ack_span_ms":126331,"scope":"binary-only HD game frames from actual guest XWD; separate fixed GUI and control evidence retain legacy transport; diagnostic delivery only, not FPS; prior run is contextual not controlled speedup"}
+          (p/"208-binary-only-proof.json").write_text(json.dumps(result,indent=2)+"\n")
+          print("PLAYFORGE_208_LIVE_BINARY_ONLY_MATCH_OK",json.dumps(result,sort_keys=True))
+          PY
+          # Independently read the game-created recording from the disposable disk.
+          debugfs -R "dump /home/pfprobe/pf191/control-stop.txt $RUNNER_TEMP/report/220-guest-control-stop.txt" "$disk"
+          test -s "$RUNNER_TEMP/report/220-guest-control-stop.txt"
+          control_stop=$(cat "$RUNNER_TEMP/report/220-guest-control-stop.txt")
+          test "$control_stop" -ge 2 && test "$control_stop" -le 25
+          for f in movement.lmp $(for i in $(seq 0 "$((control_stop-1))"); do printf 'frame%s.xwd ' "$i"; done) window-ready window-closed recorder.log; do
+            debugfs -R "dump /home/pfprobe/pf191/$f $RUNNER_TEMP/report/191-$f" "$disk"
+            test -s "$RUNNER_TEMP/report/191-$f"
+          done
+          cmp "$RUNNER_TEMP/report/191-window-ready" "$RUNNER_TEMP/report/191-window-closed"
+          debugfs -R "dump /home/pfprobe/pf191/live-stop.txt $RUNNER_TEMP/report/219-guest-stop.txt" "$disk"
+          test -s "$RUNNER_TEMP/report/219-guest-stop.txt"
+          stop_index=$(cat "$RUNNER_TEMP/report/219-guest-stop.txt")
+          test "$stop_index" -ge 31 && test "$stop_index" -le 159
+          for i in $(seq 20 "$stop_index"); do
+            debugfs -R "dump /home/pfprobe/pf191/live-$i.xwd $RUNNER_TEMP/report/214-live-$i.xwd" "$disk"
+            test -s "$RUNNER_TEMP/report/214-live-$i.xwd"
+          done
+          debugfs -R "dump /home/pfprobe/pf191/live-acks.txt $RUNNER_TEMP/report/214-live-acks.txt" "$disk"
+          test -s "$RUNNER_TEMP/report/214-live-acks.txt"
+          python3 - "$RUNNER_TEMP/report" <<'PY'
+          import pathlib,sys,struct,json,hashlib,zlib
+          p=pathlib.Path(sys.argv[1])
+          rows=json.loads((p/"214-interactive-observation.json").read_text())
+          controls=json.loads((p/"191-host-control.json").read_text())
+          lines=(p/"gui173-guest.log").read_text(errors="replace").splitlines()
+          stop=json.loads((p/"219-host-stop.json").read_text())
+          guest_stop=int((p/"219-guest-stop.txt").read_text())
+          assert 31<=guest_stop<=159
+          assert stop=={"index":guest_stop,"ack_ns":rows[-1]["ack_ns"],"command":"PSTP"}
+          assert [r["index"] for r in rows]==list(range(20,guest_stop+1))
+          assert rows[-1]["ack_ns"]-rows[0]["ack_ns"]>=90000000000
+          assert rows[-1]["ack_ns"]>=controls[-1]["completed_ns"]
+          assert lines.count(f"PF219_EXPLICIT_STREAM_STOP index={guest_stop}")==1
+          assert lines.index(f"PF219_EXPLICIT_STREAM_STOP index={guest_stop}")<lines.index("PF214_INTERACTIVE_STREAM_COMPLETE")
+          control_stop=json.loads((p/"220-host-control-stop.json").read_text())
+          guest_control_stop=int((p/"220-guest-control-stop.txt").read_text())
+          assert len(controls)==16 and guest_control_stop==len(controls)+1
+          assert control_stop["step"]==guest_control_stop and control_stop["token"]==f"PF220_STOP_{guest_control_stop}"
+          assert controls[-1]["completed_ns"]<=control_stop["observed_ns"]<=rows[-1]["ack_ns"]
+          assert lines.count(f"PF220_CONTROL_STOP step={guest_control_stop}")==1
+          assert lines.index(f"PF220_CONTROL_STOP step={guest_control_stop}")<lines.index(f"PF219_EXPLICIT_STREAM_STOP index={guest_stop}")
+          assert lines.count("PF214_INTERACTIVE_STREAM_COMPLETE")==1
+          assert lines.index("PF198_READY 1")<lines.index("PF214_INTERACTIVE_STREAM_COMPLETE")<lines.index("PF191_RECORD_QUIT_KEY_SENT")
+          assert all(a["ack_ns"]<b["ack_ns"] for a,b in zip(rows,rows[1:]))
+          guest=(p/"214-live-acks.txt").read_text().splitlines()
+          assert guest==[f'{r["index"]} {r["sha256"]}' for r in rows]
+          for r in rows:
+              i=r["index"]
+              x=(p/f"214-live-{i}.xwd").read_bytes()
+              h=struct.unpack(">25I",x[:100])
+              assert 100<=h[0]<=4096 and h[1:7]==(7,2,24,1280,720,0) and h[7] in (0,1)
+              assert h[11]==32 and h[12]==5120 and h[14:17]==(0xff0000,0xff00,0xff) and 0<=h[19]<=256
+              px=x[h[0]+12*h[19]:]
+              assert len(px)==1280*720*4
+              rgb=bytearray(1280*720*3)
+              if h[7]==0:
+                  rgb[0::3],rgb[1::3],rgb[2::3]=px[2::4],px[1::4],px[0::4]
+              else:
+                  rgb[0::3],rgb[1::3],rgb[2::3]=px[1::4],px[2::4],px[3::4]
+              assert hashlib.sha256(rgb).hexdigest()==r["sha256"]
+              gz=(p/f"207-frame-{i}.rgb.gz").read_bytes()
+              assert len(gz)==r["gzip_bytes"] and 0<len(gz)<=262144
+              d=zlib.decompressobj(31)
+              assert d.decompress(gz,len(rgb)+1)==rgb and d.eof and not d.unused_data and not d.unconsumed_tail
+          unique=len({r["sha256"] for r in rows})
+          assert unique>=2,"No changing scene during interactive stream"
+          overlap=[r["index"] for r in rows if controls[0]["down_observed_ns"]<=r["ack_ns"]<=controls[-1]["completed_ns"]]
+          assert overlap,"No binary delivery between first key-down observation and last movement completion"
+          assert rows[0]["ack_ns"]<controls[0]["down_observed_ns"],"Initial preview must arrive before first input"
+          assert all(r["index"]>20 for r in rows if r["index"] in overlap)
+          assert lines.count("PF216_PREVIEW_STARTED")==1
+          assert lines.index("PF198_READY 1")<lines.index("PF216_PREVIEW_STARTED")<next(i for i,v in enumerate(lines) if v.startswith("PF198_ACCEPTED 1 "))
+          print("PLAYFORGE_216_PREVIEW_BEFORE_TOUCH_OK index=20",flush=True)
+          result={"width":1280,"height":720,"interactive_frames":len(rows),"unique_rgb":unique,"overlap_frame_indices":overlap,"delivery_span_ms":(rows[-1]["ack_ns"]-rows[0]["ack_ns"])/1e6,"wire_bytes":sum(r["gzip_bytes"]+61 for r in rows),"stop_index":guest_stop,"explicit_stop":True,"control_count":len(controls),"control_stop_step":guest_control_stop,"scope":"variable-length control session and HD stream with independent explicit stop commands; bounded sixteen-movement host test with at least 90 seconds of interactive delivery, not free Android gameplay or displayed FPS"}
+          (p/"214-interactive-stream-proof.json").write_text(json.dumps(result,indent=2)+"\n")
+          print("PLAYFORGE_214_INTERACTIVE_STREAM_MATCH_OK",json.dumps(result,sort_keys=True))
+          PY
+          python3 - "$RUNNER_TEMP/report" <<'PY'
+          import pathlib,sys,struct,re,hashlib,json
+          p=pathlib.Path(sys.argv[1])
+          log=(p/"gui173-guest.log").read_text(errors="replace")
+          lines=log.splitlines()
+          host=json.loads((p/"191-host-control.json").read_text())
+          assert len(host)==16
+          choices=[x["direction"] for x in host]
+          assert choices==["FORWARD","FORWARD","LEFT","RIGHT","BACKWARD","RIGHT","LEFT","RIGHT","LEFT","BACKWARD","RIGHT","FORWARD","RIGHT","LEFT","BACKWARD","LEFT"]
+          events=["PF189_GAME_TRANSPORT_OK","PF191_IDLE_CAPTURE_OK"]
+          for i,d in enumerate(choices,1):
+              assert host[i-1]["step"]==i and host[i-1]["token"]==f"PF198_{i}_{d}_DOWN" and host[i-1]["release"]==f"PF198_{i}_{d}_UP" and 0<=host[i-1]["ack_ms"]<=20000
+              assert host[i-1]["hold_ms"]==(700,2700,900,1100,900,1100,1100,1200,1100,900,1100,900,1100,1100,900,1100)[i-1] and host[i-1]["hold_ms"]<=host[i-1]["observed_hold_ms"]<=host[i-1]["hold_ms"]+300
+              events.extend([f"PF198_READY {i}",f"PF198_ACCEPTED {i} {d}",f"PF198_DOWN {i} {d}",f"PF198_UP {i} {d}",f"PF198_KEY_SENT {i} {d}"])
+          events.extend([f"PF198_READY {len(host)+1}",f"PF220_CONTROL_STOP step={len(host)+1}"])
+          events.extend(["PF191_RECORD_QUIT_KEY_SENT","PF191_RECORDER_EXIT rc=0","PF191_RECORD_FILE_READY","PLAYFORGE_VM_WINE_FIXED_TESTS_OK"])
+          assert all(lines.count(e)==1 for e in events), {e:lines.count(e) for e in events}
+          assert [lines.index(e) for e in events]==sorted(lines.index(e) for e in events)
+          recorder_bytes=(p/"191-recorder.log").read_bytes()
+          assert 0<len(recorder_bytes)<=262144
+          recorder_log=re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]","",recorder_bytes.decode("utf-8",errors="replace")).replace("\r","")
+          assert len(re.findall(r"(?m)^PF191_GAME_PROCESS_EXIT\s*code=(?:4294967295|255)\s*$",recorder_log))==1, recorder_log[-2000:]
+          # The Windows GUI executable did not expose its stderr in Fix 2.
+          # Record the optional text separately; never substitute text for the actual demo bytes.
+          message_seen=bool(re.search(r"Demo [^\n]*movement\.lmp recorded",recorder_log,re.I))
+          print("PLAYFORGE_191_GAME_RECORD_MESSAGE_VISIBLE",message_seen)
+          assert not re.search(r"PF191_GAME_FOCUS_FAILED|PF191_GAME_WAIT_FAILED|PF191_CREATE_FAILED|PF191_SOFTWARE_ENV_FAILED|recursive call to I_Error",recorder_log)
+          ready=(p/"191-window-ready").read_bytes()
+          closed=(p/"191-window-closed").read_bytes()
+          assert ready==closed and re.fullmatch(rb"[1-9][0-9]{0,9}\r?\n",ready)
+          b=(p/"191-movement.lmp").read_bytes()
+          print("PLAYFORGE_191_RECORD_HEADER",b[:13].hex(),"bytes",len(b))
+          assert 14<len(b)<=65536 and b[0]==109 and b[-1]==0x80
+          # Pinned argv: M_CheckParm("-nomonsters") returns argument index 8, not boolean 1.
+          assert b[1:4]==bytes((0,1,1)) and b[4:9]==bytes((0,0,0,8,0)) and b[9:13]==bytes((1,0,0,0)), b[:13].hex()
+          body=b[13:-1]
+          assert len(body)%4==0 and 30<=len(body)//4<=8000
+          tics=[struct.unpack_from("bbbB",body,i) for i in range(0,len(body),4)]
+          active=[i for i,t in enumerate(tics) if t[0]>0]
+          print("PLAYFORGE_191_RECORD_COMMAND_SUMMARY",len(tics),len(active),sorted(set(tics))[:20])
+          groups=[]
+          for i,t in enumerate(tics):
+              if t==(0,0,0,0): continue
+              if t==(25,0,0,0): d="FORWARD"
+              elif t==(-25,0,0,0): d="BACKWARD"
+              elif t[0]==0 and t[1]==0 and t[3]==0 and 1<=t[2]<=5: d="LEFT"
+              elif t[0]==0 and t[1]==0 and t[3]==0 and -5<=t[2]<=-1: d="RIGHT"
+              else: raise AssertionError(f"Unexpected command {t}")
+              if groups and groups[-1]["last"]==i-1:
+                  assert groups[-1]["direction"]==d
+                  groups[-1]["last"]=i
+              else: groups.append({"direction":d,"first":i,"last":i})
+          assert [g["direction"] for g in groups]==choices
+          counts=[g["last"]-g["first"]+1 for g in groups]
+          print("PLAYFORGE_214_CONTROL_TIC_COUNTS",json.dumps(counts),flush=True)
+          assert all(n>=3 for n in counts), counts
+          assert counts[1]>=counts[0]+15 and counts[1]>=2*counts[0], counts
+          assert all(n<=90 for n in counts),counts
+          assert groups[0]["first"]>=3 and all(b["first"]-a["last"]>=4 for a,b in zip(groups,groups[1:])) and len(tics)-1-groups[-1]["last"]>=3
+          def rgb_hash(path):
+              d=path.read_bytes()
+              h=struct.unpack(">25I",d[:100])
+              assert 100<=h[0]<=4096 and h[1:7]==(7,2,24,1280,720,0) and h[7] in (0,1) and h[11]==32 and h[12]==5120 and h[14:17]==(0xff0000,0xff00,0xff) and 0<=h[19]<=256
+              start=h[0]+12*h[19]
+              raw=d[start:]
+              assert len(raw)==1280*720*4
+              rgb=b"".join((int.from_bytes(raw[j:j+4],"little" if h[7]==0 else "big")&0xffffff).to_bytes(3,"big") for j in range(0,len(raw),4))
+              assert len(set(rgb[i:i+3] for i in range(0,len(rgb),3)))>=32
+              return hashlib.sha256(rgb).hexdigest()
+          names=[f"frame{i}" for i in range(len(host)+1)]
+          hashes=[rgb_hash(p/f"191-{name}.xwd") for name in names]
+          assert all(a!=b for a,b in zip(hashes,hashes[1:]))
+          proof={"total_tics":len(tics),"commands":groups,"hold_tics":counts,"host_hold_ms":[x["observed_hold_ms"] for x in host],"rgb_sha256":hashes,"record_sha256":hashlib.sha256(b).hexdigest(),"game_record_message_visible":message_seen}
+          (p/"191-movement-proof.json").write_text(json.dumps(proof,indent=2)+"\n")
+          # Independently compare all six transported records with the files
+          # recovered from the disposable guest disk. Do not trust guest summaries.
+          import base64,zlib
+          raw_log=(p/"gui173-guest.log").read_bytes()
+          assert len(raw_log)<=16777216, "HD research serial report bound exceeded; Android limit unchanged"
+          serial=raw_log.decode("utf-8",errors="strict").splitlines()
+          ordered=["PF191_IDLE_CAPTURE_OK","PF191_EVIDENCE_FRAME_BEGIN frame0","PF191_EVIDENCE_FRAME_END frame0"]
+          for i,d in enumerate(choices,1):
+              ordered.extend([f"PF198_READY {i}",f"PF198_ACCEPTED {i} {d}",f"PF198_DOWN {i} {d}",f"PF198_UP {i} {d}",f"PF198_KEY_SENT {i} {d}",f"PF191_EVIDENCE_FRAME_BEGIN frame{i}",f"PF191_EVIDENCE_FRAME_END frame{i}"])
+          ordered.extend([f"PF198_READY {len(host)+1}",f"PF220_CONTROL_STOP step={len(host)+1}"])
+          ordered.extend(["PF191_RECORD_QUIT_KEY_SENT","PF191_RECORDER_EXIT rc=0","PF191_RECORD_FILE_READY","PF191_EVIDENCE_RECORD_BEGIN","PF191_EVIDENCE_RECORD_END","PF191_EVIDENCE_TRANSPORT_OK","PLAYFORGE_VM_WINE_FIXED_TESTS_OK"])
+          assert [x for x in serial if x.startswith("PF198_")]==[x for x in ordered if x.startswith("PF198_")]
+          assert all(serial.count(k)==1 for k in ordered),{k:serial.count(k) for k in ordered}
+          assert [serial.index(k) for k in ordered]==sorted(serial.index(k) for k in ordered)
+          def decode_record(begin,end,limit):
+              rows=serial[serial.index(begin)+1:serial.index(end)]
+              assert rows and all(re.fullmatch(r"[A-Za-z0-9+/=]{1,76}",r) for r in rows)
+              assert all(len(r)==76 for r in rows[:-1])
+              encoded="".join(rows)
+              assert len(encoded)<=4*((limit+2)//3)
+              data=base64.b64decode(encoded,validate=True)
+              assert 0<len(data)<=limit and base64.b64encode(data).decode()==encoded
+              return data
+          for name in names:
+              gz=decode_record("PF191_EVIDENCE_FRAME_BEGIN "+name,"PF191_EVIDENCE_FRAME_END "+name,262144)
+              dec=zlib.decompressobj(16+zlib.MAX_WBITS)
+              frame=dec.decompress(gz,4194305)
+              assert 100<=len(frame)<=4194304 and dec.eof and not dec.unconsumed_tail and not dec.unused_data
+              assert frame==(p/f"191-{name}.xwd").read_bytes()
+              print("PLAYFORGE_191_TRANSPORT_FRAME_MATCH",name)
+          record=decode_record("PF191_EVIDENCE_RECORD_BEGIN","PF191_EVIDENCE_RECORD_END",32014)
+          assert record==b
+          proof["transport_record_sha256"]=hashlib.sha256(record).hexdigest()
+          proof["serial_bytes"]=len(raw_log)
+          (p/"191-movement-proof.json").write_text(json.dumps(proof,indent=2)+"\n")
+          print("PLAYFORGE_198_CONTROL_EVIDENCE_TRANSPORT_OK",json.dumps(proof,sort_keys=True))
+          print("PLAYFORGE_198_PRESS_RELEASE_OK",json.dumps(proof,sort_keys=True))
+          print("PLAYFORGE_202_HOLD_REGRESSION_OK")
+          PY
+          # Read profiling data from the disposable disk, not unverified console summaries.
+          for f in rgb231.txt paired231.txt paired231-sha.txt profile223.txt codec223.txt fused223.txt fused223-sha.txt $(for i in 20 24 28 31; do for level in 1 3 6; do printf 'profile223-%s-%s.gz ' "$i" "$level"; done; done); do
+            debugfs -R "dump /home/pfprobe/pf191/$f $RUNNER_TEMP/report/$f" "$disk"
+            test -s "$RUNNER_TEMP/report/$f"
+          done
+          python3 - "$RUNNER_TEMP/report" <<'PY'
+          import pathlib,sys,json,statistics,zlib,hashlib
+          from decimal import Decimal
+          p=pathlib.Path(sys.argv[1])
+          rows=json.loads((p/"214-interactive-observation.json").read_text())
+          expected=list(range(20,rows[-1]["index"]+1))
+          stages=("snapshot_and_retry","fused_color_and_rgb","compression_with_fallback","sha256","send_and_ack")
+          timing=[]
+          for line in (p/"profile223.txt").read_text().splitlines():
+              i,requested,actual,size,*ts=line.split()
+              i,requested,actual,size=map(int,(i,requested,actual,size))
+              assert len(ts)==6
+              assert requested==3
+              assert actual in (requested,6) and 0<size<=262144
+              assert size==rows[i-20]["gzip_bytes"]
+              ts=[Decimal(v) for v in ts]
+              assert all(t.is_finite() and t>=0 for t in ts)
+              assert ts==sorted(ts)
+              timing.append({"index":i,"requested_level":requested,"actual_level":actual,"gzip_bytes":size,"ms":{name:float((b-a)*1000) for name,a,b in zip(stages,ts,ts[1:])}})
+          assert [r["index"] for r in timing]==expected
+          # Independently compare the serial export with the exact on-disk profile.
+          lines=(p/"gui173-guest.log").read_text(errors="replace").splitlines()
+          source_rows=(p/"profile223.txt").read_text().splitlines()
+          begin=f"PF228_GUEST_PROFILE_BEGIN count={len(source_rows)}"
+          end="PF228_GUEST_PROFILE_END"
+          assert 12<=len(source_rows)<=140
+          assert lines.count(begin)==1 and lines.count(end)==1
+          a,b=lines.index(begin),lines.index(end)
+          assert lines[a+1:b]==["PF228_GUEST_PROFILE "+row for row in source_rows]
+          assert sum(line.startswith("PF228_GUEST_PROFILE ") for line in lines)==len(source_rows)
+          assert lines.index("PF214_INTERACTIVE_STREAM_COMPLETE")<a<b<lines.index("PF223_PROFILE_COMPLETE")
+          print("PLAYFORGE_228_GUEST_PROFILE_EXPORT_OK",len(source_rows))
+          def decode(path):
+              data=path.read_bytes()
+              d=zlib.decompressobj(31)
+              raw=d.decompress(data,2764801)
+              assert len(raw)==2764800 and d.eof and not d.unused_data and not d.unconsumed_tail
+              return raw,len(data)
+          codec=[]
+          for line in (p/"codec223.txt").read_text().splitlines():
+              sample,level,a,b,size=line.split()
+              i,level,size=int(sample),int(level),int(size)
+              a,b=Decimal(a),Decimal(b)
+              assert a.is_finite() and b.is_finite() and 0<=a<=b
+              assert i in (20,24,28,31) and level in (1,3,6)
+              raw,n=decode(p/f"profile223-{i}-{level}.gz")
+              reference,_=decode(p/f"207-frame-{i}.rgb.gz")
+              assert n==size and raw==reference
+              assert hashlib.sha256(raw).hexdigest()==rows[i-20]["sha256"]
+              codec.append({"index":i,"level":level,"ms":float((b-a)*1000),"bytes":n,"fits_existing_wire_cap":n<=262144})
+          assert [(v["index"],v["level"]) for v in codec]==[(i,l) for i,order in ((20,(1,3,6)),(24,(3,6,1)),(28,(6,1,3)),(31,(6,3,1))) for l in order]
+          medians={k:statistics.median(v["ms"][k] for v in timing[1:]) for k in stages}
+          paired=[{"index":i,**{f"level{level}":next(x for x in codec if x["index"]==i and x["level"]==level) for level in (1,3,6)}} for i in (20,24,28,31)]
+          span=(rows[-1]["ack_ns"]-rows[0]["ack_ns"])/1e9
+          # Exclude the first two samples from the live summary as in the prior test.
+          # The paired offline trials retain the 1/3/6 same-image comparison.
+          groups={}
+          for level in (3,):
+              g=[v for v in timing[2:] if v["requested_level"]==level]
+              assert len(g)>=2
+              groups[str(level)]={
+                  "frames":len(g),
+                  "fallback_frames":sum(v["actual_level"]!=level for v in g),
+                  "median_gzip_bytes":statistics.median(v["gzip_bytes"] for v in g),
+                  "median_compression_ms":statistics.median(v["ms"]["compression_with_fallback"] for v in g),
+                  "median_send_ack_ms":statistics.median(v["ms"]["send_and_ack"] for v in g),
+                  "median_compression_plus_send_ack_ms":statistics.median(v["ms"]["compression_with_fallback"]+v["ms"]["send_and_ack"] for v in g),
+                  "median_total_profiled_ms":statistics.median(sum(v["ms"].values()) for v in g),
+                  "median_host_ack_interval_ms":statistics.median((rows[v["index"]-20]["ack_ns"]-rows[v["index"]-21]["ack_ns"])/1e6 for v in g)
+              }
+          proof={"scope":"alternating lossless gzip levels in one live ARM64 QEMU session, changing images and concurrent workload; paired identical-image compression separately; host delivery only, not Android display FPS or guaranteed speedup","live_by_requested_level":groups,"guest_stage_median_ms_excluding_first":medians,"host_ack_intervals_per_second":(len(rows)-1)/span,"host_ack_span_seconds":span,"frame_count":len(rows),"codec_trials":paired,"timing":timing}
+          assert (p/"gui173-guest.log").read_text(errors="replace").splitlines().count("PF223_PROFILE_COMPLETE")==1
+          fused=[]
+          for line in (p/"fused223.txt").read_text().splitlines():
+              i,method,a,b=line.split()
+              i=int(i); a,b=Decimal(a),Decimal(b)
+              assert i in (20,24,28,31) and method in ("old","fused")
+              assert a.is_finite() and b.is_finite() and 0<=a<=b
+              fused.append({"index":i,"method":method,"ms":float((b-a)*1000)})
+          assert [(v["index"],v["method"]) for v in fused]==[(i,m) for i in (20,24,28,31) for m in (("old","fused") if i in (20,28) else ("fused","old"))]
+          assert (p/"fused223-sha.txt").read_text().splitlines()==[f'{i} {rows[i-20]["sha256"]}' for i in (20,24,28,31)]
+          assert (p/"gui173-guest.log").read_text(errors="replace").splitlines().count("PF223_FUSED_RGB_COMPLETE")==1
+          guest_lines=(p/"gui173-guest.log").read_text(errors="replace").splitlines()
+          assert guest_lines.count("PF223_VIRTIO_HD_PORT_OK")==1
+          assert guest_lines.count("PF223_VIRTIO_HD_OPEN_OK")==1
+          assert guest_lines.index("PF223_VIRTIO_HD_PORT_OK")<guest_lines.index("PF223_VIRTIO_HD_OPEN_OK")
+          proof["transport"]="virtio-serial-pci named private character port; no UART fallback"
+          proof["scope"]="fixed interactive GZIP 3 with bounded GZIP 6 fallback, VirtIO, fused RGB; unchanged preview and independent pixel and control evidence; paired offline codec trials retained; ARM64 host delivery only, not Android FPS or guaranteed speedup"
+          proof["guest_profile_serial_export_verified"]=True
+          proof["guest_profile_serial_export_rows"]=len(timing)
+          methods=[(int(i),m) for i,m in (line.split() for line in (p/"rgb231.txt").read_text().splitlines())]
+          assert methods==[(i,"packed" if i%2==0 else "fused") for i in expected]
+          paired231=[]
+          for line in (p/"paired231.txt").read_text().splitlines():
+              i,method,a,b=line.split()
+              i=int(i); a,b=Decimal(a),Decimal(b)
+              assert a.is_finite() and b.is_finite() and 0<=a<=b
+              paired231.append({"index":i,"method":method,"ms":float((b-a)*1000)})
+          assert [(v["index"],v["method"]) for v in paired231]==[(i,m) for i in (20,24,28,31) for m in (("fused","packed") if i in (20,28) else ("packed","fused"))]
+          assert (p/"paired231-sha.txt").read_text().splitlines()==[f'{i} {rows[i-20]["sha256"]}' for i in (20,24,28,31)]
+          assert guest_lines.count("PF231_PACKED_RGB_COMPLETE")==1
+          comparison={}
+          for method in ("fused","packed"):
+              g=[v for v in timing[2:] if ("packed" if v["index"]%2==0 else "fused")==method]
+              assert len(g)>=2
+              comparison[method]={"frames":len(g),"median_conversion_ms":statistics.median(v["ms"]["fused_color_and_rgb"] for v in g),"median_total_ms":statistics.median(sum(v["ms"].values()) for v in g)}
+          proof["packed_rgb231"]={"live_alternating":comparison,"paired_identical_xwd":paired231,"paired_medians_ms":{m:statistics.median(v["ms"] for v in paired231 if v["method"]==m) for m in ("fused","packed")},"scope":"exact same XWD and RGB digest, unchanged GNU GZIP and wire"}
+          proof["requested_interactive_codec"]=3
+          proof["fallback_frame_count_all"]=sum(v["actual_level"]!=3 for v in timing)
+          proof["fused_rgb_trials"]=fused
+          proof["fused_rgb_median_ms"]={m:statistics.median(v["ms"] for v in fused if v["method"]==m) for m in ("old","fused")}
+          (p/"223-virtio-gzip3-proof.json").write_text(json.dumps(proof,indent=2)+"\n")
+          print("PLAYFORGE_223_VIRTIO_GZIP3_LIVE_OK",json.dumps({k:v for k,v in proof.items() if k!="timing"},sort_keys=True))
+          PY
+          (cd "$fixture"; sha256sum -c BUNDLE_SHA256SUMS)
+          e2fsck -fn "$disk"
+          echo PLAYFORGE_WINE11_GUI_173_ORIGINAL_UNCHANGED
+          rm -- "$disk"
+      - name: Publish hashes and sizes of validated diagnostic bootstrap
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/report"
+          sha256sum -c GUI231_PACKED_RGB_BOOTSTRAP_SHA256
+          stat -c 'GUI202_HD720_BOOTSTRAP_BYTES=%s' gui231-packed-rgb-bootstrap.cpio.gz
+          cat GUI231_PACKED_RGB_BOOTSTRAP_SHA256
+          test -s 223-virtio-gzip3-proof.json
+          test -s 208-binary-only-proof.json
+          test -s 214-interactive-stream-proof.json
+          python3 - <<'PY'
+          import pathlib,json
+          p=pathlib.Path(".")
+          # Find the single actual sixteen-command proof by its exact schema.
+          candidates=[]
+          for f in p.glob("*.json"):
+              x=json.loads(f.read_text())
+              if isinstance(x,list) and len(x)==16 and all(isinstance(v,dict) and "first_grace_ms" in v for v in x):
+                  candidates.append(x)
+          assert len(candidates)==1
+          rows=candidates[0]
+          assert rows[0]["step"]==1 and rows[0]["first_grace_ms"]>=12000
+          assert all(row["first_grace_ms"]<1000 for row in rows[1:])
+          print("PLAYFORGE_212_FIRST_CONTROL_GRACE_OK",rows[0]["first_grace_ms"])
+          PY
+          test -s 219-host-stop.json
+          test -s 219-guest-stop.txt
+          test -s 220-host-control-stop.json
+          test -s 220-guest-control-stop.txt
+          echo PLAYFORGE_231_PACKED_RGB_CANDIDATE_READY
+      - name: Retain GUI evidence and source only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wine11-freedoom-231-packed-rgb-candidate
+          path: ${{ runner.temp }}/report/
+          retention-days: 14
+          if-no-files-found: error

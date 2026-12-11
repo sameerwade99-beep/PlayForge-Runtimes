@@ -1,0 +1,292 @@
+name: Research 236 - bounded Android HardwareBuffer EGL surface candidate
+on:
+  push:
+    paths:
+      - '.github/workflows/research-236-native-surface.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-surface:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Generate independent native display diagnostic and pixel fixture
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pf236"
+          cd "$RUNNER_TEMP/pf236"
+          cat > surface236.c <<'C'
+          #include <stdint.h>
+          #include <stddef.h>
+          #include <string.h>
+          enum { W=1280, H=720, FRAMES=12 };
+          static const uint8_t palette[4][4]={{255,0,0,255},{0,255,0,255},{0,0,255,255},{255,255,0,255}};
+          /* Fixed 720p RGBA fixture; horizontal stripes invariant to Y orientation.
+             Change all stripes per frame. Never write row padding. */
+          static int fill(uint8_t *p, size_t stride, unsigned frame) {
+              if(!p || stride<W || stride>8192 || frame>=FRAMES) return 0;
+              for(size_t y=0;y<H;y++) for(size_t x=0;x<W;x++)
+                  memcpy(p+4*(y*stride+x),palette[((x/(W/4))+frame)%4],4);
+              return 1;
+          }
+          #ifdef PF236_HOST_TEST
+          #include <stdlib.h>
+          #include <stdio.h>
+          int main(void) {
+              const size_t stride=W+17, n=stride*H*4;
+              uint8_t *p=malloc(n+32);
+              if(!p) return 1;
+              memset(p,0xa5,n+32);
+              for(unsigned f=0;f<FRAMES;f++) {
+                  if(!fill(p,stride,f)) return 2;
+                  for(size_t y=0;y<H;y++) {
+                      for(size_t x=0;x<W;x++)
+                          if(memcmp(p+4*(y*stride+x),palette[((x/(W/4))+f)%4],4)) return 3;
+                      for(size_t x=W*4;x<stride*4;x++)
+                          if(p[y*stride*4+x]!=0xa5) return 4;
+                  }
+              }
+              for(size_t j=n;j<n+32;j++) if(p[j]!=0xa5) return 5;
+              if(fill(p,W-1,0)||fill(p,8193,0)||fill(p,W,FRAMES)||fill(NULL,W,0)) return 6;
+              free(p);
+              puts("PLAYFORGE_236_PIXEL_STRIDE_HOST_OK");
+              return 0;
+          }
+          #else
+          #include <jni.h>
+          #include <android/hardware_buffer.h>
+          #include <android/native_window.h>
+          #include <android/native_window_jni.h>
+          #include <EGL/egl.h>
+          #include <EGL/eglext.h>
+          #include <GLES2/gl2.h>
+          #include <GLES2/gl2ext.h>
+          #include <time.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          static int ext(const char *s,const char *e) {
+              if(!s) return 0;
+              size_t n=strlen(e);
+              const char *base=s;
+              while((s=strstr(s,e))!=NULL) {
+                  if((s==base||s[-1]==' ')&&(s[n]==0||s[n]==' ')) return 1;
+                  s+=n;
+              }
+              return 0;
+          }
+          static uint64_t now(void) {
+              struct timespec t;
+              if(clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
+              return (uint64_t)t.tv_sec*1000000000u+(uint64_t)t.tv_nsec;
+          }
+          static GLuint shader(GLenum kind,const char *src) {
+              GLuint s=glCreateShader(kind);
+              if(!s) return 0;
+              glShaderSource(s,1,&src,NULL); glCompileShader(s);
+              GLint ok=0; glGetShaderiv(s,GL_COMPILE_STATUS,&ok);
+              if(!ok) {glDeleteShader(s);return 0;}
+              return s;
+          }
+          /* Invoked manually on a dedicated Surface from a worker thread only.
+             No GameHub binaries, guest process, network, or fallback.
+             Measures CPU fill and draw/readback/swap, not game FPS or scan-out. */
+          JNIEXPORT jstring JNICALL Java_com_playforge_playforge_GameSurface236_nativeProbe(JNIEnv *env,jobject self,jobject surface) {
+              (void)self;
+              ANativeWindow *win=NULL;
+              AHardwareBuffer *buffer=NULL;
+              EGLDisplay d=EGL_NO_DISPLAY;
+              EGLSurface out=EGL_NO_SURFACE;
+              EGLContext ctx=EGL_NO_CONTEXT;
+              EGLImageKHR img=EGL_NO_IMAGE_KHR;
+              PFNEGLDESTROYIMAGEKHRPROC destroy=NULL;
+              GLuint vs=0,fs=0,program=0,tex=0;
+              int locked=0,initialized=0,current=0,frames=0;
+              uint64_t fill_ns=0,present_ns=0;
+              EGLint width=0,height=0;
+              const char *status="surface";
+              char report[512];
+              if(!surface) goto done;
+              win=ANativeWindow_fromSurface(env,surface);
+              if(!win) goto done;
+              status="egl_init";
+              d=eglGetDisplay(EGL_DEFAULT_DISPLAY);
+              if(d==EGL_NO_DISPLAY||!eglInitialize(d,NULL,NULL)) goto done;
+              initialized=1;
+              if(!eglBindAPI(EGL_OPENGL_ES_API)) goto done;
+              const char *ee=eglQueryString(d,EGL_EXTENSIONS);
+              status="egl_extensions";
+              if(!ext(ee,"EGL_ANDROID_image_native_buffer")||!ext(ee,"EGL_ANDROID_get_native_client_buffer")||!ext(ee,"EGL_KHR_image_base")) goto done;
+              PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC client=(PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC)eglGetProcAddress("eglGetNativeClientBufferANDROID");
+              PFNEGLCREATEIMAGEKHRPROC create=(PFNEGLCREATEIMAGEKHRPROC)eglGetProcAddress("eglCreateImageKHR");
+              destroy=(PFNEGLDESTROYIMAGEKHRPROC)eglGetProcAddress("eglDestroyImageKHR");
+              if(!client||!create||!destroy) goto done;
+              status="egl_window";
+              const EGLint cfg[]={EGL_SURFACE_TYPE,EGL_WINDOW_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_NONE};
+              EGLConfig config; EGLint count=0,visual=0;
+              if(!eglChooseConfig(d,cfg,&config,1,&count)||count!=1||!eglGetConfigAttrib(d,config,EGL_NATIVE_VISUAL_ID,&visual)) goto done;
+              if(ANativeWindow_setBuffersGeometry(win,0,0,visual)) goto done;
+              const EGLint ca[]={EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE};
+              ctx=eglCreateContext(d,config,EGL_NO_CONTEXT,ca);
+              if(ctx==EGL_NO_CONTEXT) goto done;
+              out=eglCreateWindowSurface(d,config,win,NULL);
+              if(out==EGL_NO_SURFACE||!eglMakeCurrent(d,out,out,ctx)) goto done;
+              current=1;
+              if(!eglQuerySurface(d,out,EGL_WIDTH,&width)||!eglQuerySurface(d,out,EGL_HEIGHT,&height)||width<16||height<4||width>8192||height>8192) goto done;
+              status="gl_extension";
+              if(!ext((const char*)glGetString(GL_EXTENSIONS),"GL_OES_EGL_image")) goto done;
+              PFNGLEGLIMAGETARGETTEXTURE2DOESPROC target=(PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
+              if(!target) goto done;
+              status="shader";
+              vs=shader(GL_VERTEX_SHADER,"attribute vec2 a; varying vec2 uv; void main(){gl_Position=vec4(a,0.,1.);uv=(a+1.)*.5;}");
+              fs=shader(GL_FRAGMENT_SHADER,"precision mediump float; varying vec2 uv; uniform sampler2D t; void main(){gl_FragColor=texture2D(t,uv);}");
+              if(!vs||!fs) goto done;
+              program=glCreateProgram(); if(!program) goto done;
+              glAttachShader(program,vs);glAttachShader(program,fs);glBindAttribLocation(program,0,"a");glLinkProgram(program);
+              GLint linked=0;glGetProgramiv(program,GL_LINK_STATUS,&linked);
+              if(!linked) goto done;
+              glUseProgram(program);
+              GLint sampler=glGetUniformLocation(program,"t");
+              if(sampler<0) goto done;
+              glUniform1i(sampler,0);
+              static const GLfloat xy[]={-1,-1,1,-1,-1,1,1,1};
+              glBindBuffer(GL_ARRAY_BUFFER,0);
+              glVertexAttribPointer(0,2,GL_FLOAT,GL_FALSE,0,xy);
+              glEnableVertexAttribArray(0);
+              glViewport(0,0,width,height);
+              glDisable(GL_DITHER);
+              glActiveTexture(GL_TEXTURE0);
+              AHardwareBuffer_Desc desc={0};
+              desc.width=W;desc.height=H;desc.layers=1;
+              desc.format=AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+              desc.usage=AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN|AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
+              status="ahb_allocate";
+              if(AHardwareBuffer_allocate(&desc,&buffer)!=0||!buffer) goto done;
+              AHardwareBuffer_describe(buffer,&desc);
+              if(desc.width!=W||desc.height!=H||desc.layers!=1||desc.format!=AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM||desc.stride<W||desc.stride>8192) goto done;
+              for(unsigned f=0;f<FRAMES;f++) {
+                  /* Prior draw completed before CPU lock. Synchronous unlock
+                     with NULL fence; no buffer is modified while GL reads it. */
+                  status="ahb_fill";
+                  uint64_t a=now();
+                  void *pixels=NULL;
+                  if(AHardwareBuffer_lock(buffer,AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN,-1,NULL,&pixels)) goto done;
+                  locked=1;
+                  if(!fill(pixels,desc.stride,f)) goto done;
+                  int unlock_rc=AHardwareBuffer_unlock(buffer,NULL);
+                  locked=0;
+                  if(unlock_rc) goto done;
+                  uint64_t b=now();
+                  if(!a||b<a) goto done;
+                  fill_ns+=b-a;
+                  status="egl_import";
+                  /* Re-import after each CPU update; avoids assuming cache
+                     visibility of a persistent imported image. */
+                  EGLClientBuffer cb=client(buffer);
+                  if(!cb) goto done;
+                  const EGLint ia[]={EGL_IMAGE_PRESERVED_KHR,EGL_TRUE,EGL_NONE};
+                  img=create(d,EGL_NO_CONTEXT,EGL_NATIVE_BUFFER_ANDROID,cb,ia);
+                  if(img==EGL_NO_IMAGE_KHR) goto done;
+                  glGenTextures(1,&tex); if(!tex) goto done;
+                  glBindTexture(GL_TEXTURE_2D,tex);
+                  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+                  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+                  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+                  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+                  target(GL_TEXTURE_2D,(GLeglImageOES)img);
+                  if(glGetError()!=GL_NO_ERROR) goto done;
+                  status="draw_readback";
+                  glDrawArrays(GL_TRIANGLE_STRIP,0,4);
+                  for(unsigned stripe=0;stripe<4;stripe++) {
+                      uint8_t rgba[4]={0};
+                      glReadPixels((GLint)((2*stripe+1)*(unsigned)width/8),height/2,1,1,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
+                      if(memcmp(rgba,palette[(stripe+f)%4],3)||glGetError()!=GL_NO_ERROR) goto done;
+                  }
+                  glFinish();
+                  status="swap";
+                  if(!eglSwapBuffers(d,out)) goto done;
+                  uint64_t c=now();
+                  if(c<b) goto done;
+                  present_ns+=c-b;
+                  glDeleteTextures(1,&tex);tex=0;
+                  if(!destroy(d,img)) goto done;
+                  img=EGL_NO_IMAGE_KHR;
+                  frames++;
+              }
+              status="ok";
+          done:
+              if(locked&&buffer) (void)AHardwareBuffer_unlock(buffer,NULL);
+              if(current) {
+                  glFinish();
+                  if(tex) glDeleteTextures(1,&tex);
+                  if(program) glDeleteProgram(program);
+                  if(vs) glDeleteShader(vs);
+                  if(fs) glDeleteShader(fs);
+              }
+              if(img!=EGL_NO_IMAGE_KHR&&destroy) (void)destroy(d,img);
+              if(buffer) AHardwareBuffer_release(buffer);
+              if(current) eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
+              if(out!=EGL_NO_SURFACE) eglDestroySurface(d,out);
+              if(ctx!=EGL_NO_CONTEXT) eglDestroyContext(d,ctx);
+              if(initialized) eglTerminate(d);
+              if(win) ANativeWindow_release(win);
+              snprintf(report,sizeof(report),"PLAYFORGE_236_NATIVE_SURFACE_%s stage=%s frames=%d/%d source=1280x720 surface=%dx%d fill_total_us=%llu import_draw_readback_swap_total_us=%llu; synthetic fixture only, no game FPS",frames==FRAMES&&strcmp(status,"ok")==0?"OK":"FAILED",status,frames,FRAMES,width,height,(unsigned long long)(fill_ns/1000),(unsigned long long)(present_ns/1000));
+              return (*env)->NewStringUTF(env,report);
+          }
+          #endif
+          C
+          cat > GameSurface236.kt <<'KT'
+          package com.playforge.playforge
+
+          import android.view.Surface
+
+          /** Candidate only: call on a dedicated worker after explicit user consent.
+           * Do not share a Surface with Flutter or a running game. */
+          internal class GameSurface236 {
+              private external fun nativeProbe(surface: Surface): String
+              fun runOnDedicatedSurface(surface: Surface): String {
+                  check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
+                  check(surface.isValid)
+                  System.loadLibrary("playforge_surface236")
+                  return nativeProbe(surface)
+              }
+          }
+          KT
+      - name: Test all fixture pixels, row padding and rejection cases with sanitizers
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf236"
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DPF236_HOST_TEST surface236.c -o /tmp/pf236-host
+          /tmp/pf236-host | tee host-test.txt
+          grep -Fxq PLAYFORGE_236_PIXEL_STRIDE_HOST_OK host-test.txt
+      - name: Build pinned Android ARM64 candidate with 16 KiB alignment
+        run: |
+          set -euo pipefail
+          NDK="$ANDROID_HOME/ndk/28.2.13676358"
+          if [ ! -x "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358'
+          fi
+          grep -Eq '^Pkg\.Revision[[:space:]]*=[[:space:]]*28\.2\.13676358[[:space:]]*$' "$NDK/source.properties"
+          TOOL="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          cd "$RUNNER_TEMP/pf236"
+          "$TOOL/aarch64-linux-android31-clang" -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,--no-undefined,-z,max-page-size=16384 surface236.c -landroid -lEGL -lGLESv2 -o libplayforge_surface236.so
+          "$TOOL/llvm-readelf" -h -l -d -Ws libplayforge_surface236.so > elf-report.txt
+          grep -Eq 'Machine:.*AArch64' elf-report.txt
+          grep -Fq Java_com_playforge_playforge_GameSurface236_nativeProbe elf-report.txt
+          grep -Fq AHardwareBuffer_allocate elf-report.txt
+          grep -Fq eglSwapBuffers elf-report.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          rows=[s.split() for s in Path("elf-report.txt").read_text().splitlines() if s.strip().startswith("LOAD ")]
+          assert rows and all(int(x[-1],16)>=16384 for x in rows)
+          PY
+          sha256sum surface236.c GameSurface236.kt libplayforge_surface236.so > SHA256SUMS
+          echo PLAYFORGE_236_ANDROID_ARM64_COMPILE_OK
+          printf '%s\n' 'Research only: host pixel fixture and Android cross-compile; no device execution, game integration, SurfaceControl claim or FPS measurement.' > SCOPE.txt
+      - name: Retain diagnostic candidate and source only
+        uses: actions/upload-artifact@v4
+        with:
+          name: playforge-236-native-surface-candidate
+          path: ${{ runner.temp }}/pf236/
+          if-no-files-found: error
+          retention-days: 14

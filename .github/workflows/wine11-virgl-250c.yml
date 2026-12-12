@@ -685,6 +685,8 @@ jobs:
           modprobe -d "$d/stage" -S "$krel" --show-depends virtio_gpu | awk '/^insmod / {print $2}' | awk '!seen[$0]++' > "$d/module-paths.txt"
           test -s "$d/module-paths.txt"
           : > "$d/modules/load"
+          : > "$RUNNER_TEMP/report/250c-module-identities.tsv"
+          cp "$d/module-paths.txt" "$RUNNER_TEMP/report/250c-module-paths.txt"
           while IFS= read -r mod; do
             test -f "$mod"
             base=$(basename "$mod")
@@ -696,9 +698,15 @@ jobs:
               *) exit 1 ;;
             esac
             modinfo -F vermagic "$d/modules/$base" | grep -F "$krel"
+            identity=$(modinfo -F name "$d/modules/$base")
+            test -n "$identity"
+            printf '%s\t%s\n' "$identity" "$base" | tee -a "$RUNNER_TEMP/report/250c-module-identities.tsv"
             printf '/pf250c/modules/%s\n' "$base" >> "$d/modules/load"
           done < "$d/module-paths.txt"
-          grep -F virtio_gpu.ko "$d/modules/load"
+          cat "$d/modules/load"
+          awk -F '\t' '$1=="virtio_gpu" || $1=="virtio-gpu" {n++} END {exit(n!=1)}' "$RUNNER_TEMP/report/250c-module-identities.tsv"
+          grep -Ex '/pf250c/modules/virtio[-_]gpu\.ko' "$d/modules/load"
+          echo PLAYFORGE_250C_DRM_MODULE_IDENTITY_OK
           (cd "$d/modules"; sha256sum *.ko load) > "$RUNNER_TEMP/report/250c-module-files.sha256"
           cp "$d/modules/load" "$RUNNER_TEMP/report/250c-module-order.txt"
           debugfs -R "dump /usr/share/keyrings/debian-archive-keyring.gpg $d/debian-keyring.gpg" "$disk"

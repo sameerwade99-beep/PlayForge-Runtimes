@@ -1278,12 +1278,15 @@ jobs:
           # Existing shell uses top-level final wineserver line; preserve prior CMD and PE tests.
           final="run_wine /github/home/wine-wow64/bin/wineserver -w\necho PLAYFORGE_VM_WINE_FIXED_TESTS_OK"
           assert s.count(final)==1
-          extra="""# Keep warning/info printk messages in the kernel ring rather than mixing them with base64 evidence.
-          read -r old_console244 ignored < /proc/sys/kernel/printk
-          test "$old_console244" -ge 1 && test "$old_console244" -le 15
-          printf '4\\n' > /proc/sys/kernel/printk
-          read -r console244 ignored < /proc/sys/kernel/printk
-          test "$console244" -eq 4
+          extra="""# Set console verbosity at boot; do not write a guest sysctl during execution.
+          echo PF244_SERIAL_CONFIG_BEGIN
+          if ! grep -qw loglevel=4 /proc/cmdline; then
+            echo PF244_SERIAL_CONFIG_FAILED_missing_boot_argument
+            exit 1
+          fi
+          console244=$(awk '{print $1}' /proc/sys/kernel/printk) || { echo PF244_SERIAL_CONFIG_FAILED_read; exit 1; }
+          echo "PF244_SERIAL_CONSOLE_LEVEL=$console244"
+          case "$console244" in 1|2|3|4) ;; *) echo PF244_SERIAL_CONFIG_FAILED_level; exit 1 ;; esac
           echo PF244_SERIAL_KERNEL_WARNINGS_SEPARATED
           echo PLAYFORGE_VM_XVFB_OK
           # Find exactly the named local VirtIO port, never a network endpoint.
@@ -1692,13 +1695,15 @@ jobs:
           dmesg > /home/pfprobe/pf191/kernel244.log
           test -s /home/pfprobe/pf191/kernel244.log
           test "$(stat -c %s /home/pfprobe/pf191/kernel244.log)" -le 4194304
-          printf '%s\\n' "$old_console244" > /proc/sys/kernel/printk
           echo PF244_KERNEL_RING_SAVED
           """
           s=s.replace(final,extra+final)
           Path("init-gui").write_text(s)
           PY
           sh -n init-gui
+          grep -Fq "PF244_SERIAL_CONFIG_BEGIN" init-gui
+          grep -Fq "grep -qw loglevel=4 /proc/cmdline" init-gui
+          if grep -Eq ">[[:space:]]*/proc/sys/kernel/printk" init-gui; then exit 1; fi
           # Test the exact generated evidence allowlist before launching QEMU.
           python3 - <<'PY'
           import pathlib, subprocess
@@ -1798,7 +1803,7 @@ jobs:
             -machine pc -accel tcg,thread=multi -cpu max -smp 8 -m 8192 \
             -nodefaults -display none -monitor none -serial stdio -serial "unix:$sock,server=on,wait=off" -chardev "socket,id=pfhd,path=$binary_sock,server=on,wait=off" -device virtio-serial-pci -device "virtserialport,chardev=pfhd,name=org.playforge.hd223" -nic none -no-reboot \
             -global apic.vapic=off -kernel "$fixture/bzImage" -initrd "$work/gui244-live-delta-bootstrap.cpio.gz" \
-            -drive "file=$disk,format=raw,if=ide" -append "console=ttyS0 rdinit=/init panic=1" \
+            -drive "file=$disk,format=raw,if=ide" -append "console=ttyS0 rdinit=/init panic=1 loglevel=4" \
             > "$log" 2>&1 &
           vm=$!
           cat > "$RUNNER_TEMP/report/binary207-receiver.py" <<'PY'
@@ -2498,7 +2503,9 @@ jobs:
           serial=(p/"gui173-guest.log").read_text(errors="strict").splitlines()
           for marker in ("PF244_SERIAL_KERNEL_WARNINGS_SEPARATED","PF244_KERNEL_RING_SAVED"):
               assert serial.count(marker)==1
-          assert serial.index("PF244_SERIAL_KERNEL_WARNINGS_SEPARATED")<serial.index("PF191_IDLE_CAPTURE_OK")<serial.index("PF244_KERNEL_RING_SAVED")
+          assert serial.count("PF244_SERIAL_CONFIG_BEGIN")==1
+          assert sum(x in ("PF244_SERIAL_CONSOLE_LEVEL=1","PF244_SERIAL_CONSOLE_LEVEL=2","PF244_SERIAL_CONSOLE_LEVEL=3","PF244_SERIAL_CONSOLE_LEVEL=4") for x in serial)==1
+          assert serial.index("PF244_SERIAL_CONFIG_BEGIN")<serial.index("PF244_SERIAL_KERNEL_WARNINGS_SEPARATED")<serial.index("PF191_IDLE_CAPTURE_OK")<serial.index("PF244_KERNEL_RING_SAVED")
           kernel=(p/"244-kernel.log").read_text(errors="replace")
           assert not re.search(r"Kernel panic|BUG:|Oops:|general protection fault|Out of memory: Killed process|watchdog: BUG: soft lockup|I/O error, dev",kernel,re.I),kernel[-4000:]
           print("PLAYFORGE_244_KERNEL_RING_AUDIT_OK",len(kernel))

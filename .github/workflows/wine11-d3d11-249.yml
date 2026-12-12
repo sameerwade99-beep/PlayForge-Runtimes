@@ -12,13 +12,37 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
-      - name: Retrieve exact device-tested Wine 11 source fixture
-        uses: actions/download-artifact@v4
-        with:
-          name: wine11-170-android-raw-fixture
-          run-id: 47829364769
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/wine-fixture
+      - name: Retrieve exact Wine 11 fixture with bounded download retries
+        timeout-minutes: 18
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/report" "$RUNNER_TEMP/wine-fixture"
+          zip="$RUNNER_TEMP/wine-fixture-170.zip"
+          api="https://api.github.com/repos/sameerwade99-beep/PlayForge-Runtimes/actions/artifacts/16065120557/zip"
+          expected=e50010dc92e617e6b5614cc999fc331822c65d2a7aaa31fc910d9fdad8136569
+          bytes=1470471246
+          gh api repos/sameerwade99-beep/PlayForge-Runtimes/actions/artifacts/16065120557 > "$RUNNER_TEMP/report/249-fixture-artifact.json"
+          jq -e --arg digest "sha256:$expected" --argjson bytes "$bytes" '.id==16065120557 and .name=="wine11-170-android-raw-fixture" and .expired==false and .digest==$digest and .size_in_bytes==$bytes and .workflow_run.id==47829364769' "$RUNNER_TEMP/report/249-fixture-artifact.json"
+          ok=0
+          for attempt in 1 2 3; do
+            echo "Wine fixture download attempt $attempt of 3"
+            rm -f -- "$zip"
+            if curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 300 --speed-limit 32768 --speed-time 45 --max-filesize "$bytes" --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' --output "$zip" "$api" &&
+               test "$(stat -c %s "$zip")" = "$bytes" &&
+               echo "$expected  $zip" | sha256sum -c -; then
+              ok=1
+              break
+            fi
+            echo "::warning::Download attempt $attempt did not pass size and hash verification"
+            sleep 5
+          done
+          test "$ok" = 1
+          unzip -q "$zip" -d "$RUNNER_TEMP/wine-fixture"
+          (cd "$RUNNER_TEMP/wine-fixture"; sha256sum -c BUNDLE_SHA256SUMS)
+          rm -- "$zip"
+          echo PLAYFORGE_249_WINE_FIXTURE_DOWNLOAD_VERIFIED
       - name: Install host build tools
         run: |
           set -euo pipefail

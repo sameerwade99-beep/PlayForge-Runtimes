@@ -114,11 +114,11 @@ jobs:
               struct drm_version v={.name_len=sizeof(name)-1,.name=name};
               if(ioctl(fd,DRM_IOCTL_VERSION,&v)<0){perror("DRM version");return 12;}
               if(strcmp(name,"virtio_gpu")){fprintf(stderr,"Unexpected DRM driver %s\n",name);return 13;}
-              uint64_t features=~0ULL;
+              uint32_t features=UINT32_MAX;
               struct drm_virtgpu_getparam gp={.param=VIRTGPU_PARAM_3D_FEATURES,.value=(uintptr_t)&features};
               if(ioctl(fd,DRM_IOCTL_VIRTGPU_GETPARAM,&gp)<0){perror("VirtGPU GETPARAM");return 14;}
-              printf("PF250_DRM_DRIVER=%s 3D_FEATURE=%llu\n",name,(unsigned long long)features);
-              if(features!=(uint64_t)expected)return 15;
+              printf("PF250_DRM_DRIVER=%s 3D_FEATURE=%u\n",name,(unsigned)features);
+              if(features!=(uint32_t)expected)return 15;
               if(expected){
                   uint32_t caps[16]={0};
                   struct drm_virtgpu_get_caps q={.cap_set_id=1,.cap_set_ver=1,.addr=(uintptr_t)caps,.size=sizeof(caps)};
@@ -173,11 +173,14 @@ jobs:
           grep -i 'llvmpipe' "$RUNNER_TEMP/report/host-gl.txt"
           common=(-no-user-config -machine pc -accel tcg,thread=single -cpu max,vendor=GenuineIntel,family=6,model=60,stepping=3 -smp 1 -m 768 -nodefaults -monitor none -serial stdio -nic none -no-reboot -kernel "$work/kernel" -initrd "$work/initramfs.gz")
           timeout -k 10 180 "$q" "${common[@]}" -device virtio-vga -display none -append 'console=ttyS0 rdinit=/init panic=1 pf250=0' > "$RUNNER_TEMP/report/negative.log" 2>&1 || { tail -n 80 "$RUNNER_TEMP/report/negative.log"; exit 1; }
-          grep -Fx 'PF250_2D_NEGATIVE_CONTROL_OK' <(tr -d '\r' < "$RUNNER_TEMP/report/negative.log")
+          tr -d '\r' < "$RUNNER_TEMP/report/negative.log" > "$RUNNER_TEMP/report/negative-normalized.log"
+          grep -Fx 'PF250_DRM_DRIVER=virtio_gpu 3D_FEATURE=0' "$RUNNER_TEMP/report/negative-normalized.log" || { tail -n 80 "$RUNNER_TEMP/report/negative.log"; exit 1; }
+          grep -Fx 'PF250_2D_NEGATIVE_CONTROL_OK' "$RUNNER_TEMP/report/negative-normalized.log"
+          ! grep -q PF250_GUEST_FAILED "$RUNNER_TEMP/report/negative-normalized.log"
           grep -Fx 'PF250_GUEST_PROBE_COMPLETE' <(tr -d '\r' < "$RUNNER_TEMP/report/negative.log")
           timeout -k 10 180 xvfb-run -a -s '-screen 0 1024x768x24 +extension GLX' "$q" "${common[@]}" -device virtio-vga-gl -display sdl,gl=on -append 'console=ttyS0 rdinit=/init panic=1 pf250=1' > "$RUNNER_TEMP/report/virgl.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/virgl.log"; exit 1; }
           tr -d '\r' < "$RUNNER_TEMP/report/virgl.log" > "$RUNNER_TEMP/report/virgl-normalized.log"
-          grep -Fx 'PF250_DRM_DRIVER=virtio_gpu 3D_FEATURE=1' "$RUNNER_TEMP/report/virgl-normalized.log"
+          grep -Fx 'PF250_DRM_DRIVER=virtio_gpu 3D_FEATURE=1' "$RUNNER_TEMP/report/virgl-normalized.log" || { tail -n 100 "$RUNNER_TEMP/report/virgl.log"; exit 1; }
           grep -E '^PF250_VIRGL_CAPSET_OK nonzero_words=[1-9][0-9]*$' "$RUNNER_TEMP/report/virgl-normalized.log"
           grep -Fx 'PF250_GUEST_PROBE_COMPLETE' "$RUNNER_TEMP/report/virgl-normalized.log"
           ! grep -q PF250_GUEST_FAILED "$RUNNER_TEMP/report/virgl-normalized.log"

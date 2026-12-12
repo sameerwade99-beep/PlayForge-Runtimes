@@ -814,7 +814,7 @@ jobs:
           }
           /* Identical wire format PFD4; compare canonical RGB, ignoring unused alpha. */
           static int packet245(unsigned long i,const unsigned char *rgb,const unsigned char *prev,const unsigned char *base,unsigned char *packet,size_t *total,uint64_t phases[3]){
-              if(i<22||i>=240||(i==22)!=(prev==NULL))return 0;
+              if(i<22||i>=288||(i==22)!=(prev==NULL))return 0;
               memset(packet,0,84);memcpy(packet,"PFD4",4);put32(packet+4,(uint32_t)i);
               put32(packet+8,prev?(uint32_t)i-1:UINT32_MAX);
               if(prev)memcpy(packet+20,base,32);
@@ -862,7 +862,7 @@ jobs:
           }
           /* Exactly two immutable XWD buffers. Producer owns free slot until submit;
              writer owns queued slot until close succeeds. No frame dropping or fallback. */
-          enum { W247_CAP=9437185, W247_FIRST=22, W247_END=240 };
+          enum { W247_CAP=9437185, W247_FIRST=22, W247_END=288 };
           struct slot247 {unsigned char *data; size_t n; unsigned long index; int busy;};
           struct writer247 {
               pthread_mutex_t lock;pthread_cond_t changed;pthread_t thread;
@@ -971,7 +971,7 @@ jobs:
               FILE *prof=fopen("/home/pfprobe/pf191/profile223.txt","a"),*acks=fopen("/home/pfprobe/pf191/live-acks.txt","a"),*detail=fopen("/home/pfprobe/pf191/stages245.txt","w");
               unsigned char base[32]={0};int rc=2;
               if(!rgb||!prev||!packet||!prof||!acks||!detail||!simd246()||!init247(&writer,"/home/pfprobe/pf191"))goto done;
-              for(unsigned long i=22;i<240;i++){
+              for(unsigned long i=22;i<W247_END;i++){
                   char t0[32],t1[32],t2[32],t5[32];
                   uint64_t phases[3]={0};size_t n=0,total=0;int ok=0;
                   alarm(30);uint64_t wait_start=tick245();
@@ -1871,6 +1871,10 @@ jobs:
           test ! -e /home/pfprobe/pf191
           mkdir -m 700 /home/pfprobe/pf191
           chown 1000:1000 /home/pfprobe/pf191
+          # 268 interactive XWDs + 25 control captures + 128 MiB extra.
+          available247=$(df -Pk /home/pfprobe/pf191 | awk 'NR==2 {print $4}')
+          test "$available247" -ge "$((293*9216+131072))" || { echo "PF247_EVIDENCE_SPACE_INSUFFICIENT available_kib=$available247"; exit 1; }
+          echo "PF247_EVIDENCE_SPACE_OK available_kib=$available247 max_interactive=268"
           setpriv --reuid=1000 --regid=1000 --clear-groups /bin/sh -c 'umask 077; : > /home/pfprobe/pf191/main.cfg; printf "force_software_renderer 1\\nsmooth_pixel_scaling 0\\nshow_endoom 0\\nfullscreen 0\\nwindow_width 1920\\nwindow_height 1080\\naspect_ratio_correct 0\\ninteger_scaling 0\\n" > /home/pfprobe/pf191/software.cfg'
           # Keep recorder stdout/stderr separate from the serial protocol.
           run_wine /github/home/wine-wow64/bin/wine /pf-game/observe191.exe > /home/pfprobe/pf191/recorder.log 2>&1 &
@@ -2032,7 +2036,7 @@ jobs:
           fi
           test -s /home/pfprobe/pf191/live-stop.txt
           stop_index=$(cat /home/pfprobe/pf191/live-stop.txt)
-          test "$stop_index" -ge 31 && test "$stop_index" -le 239
+          test "$stop_index" -ge 31 && test "$stop_index" -le 287
           test "$(wc -l < /home/pfprobe/pf191/live-acks.txt)" -eq "$((stop_index-19))"
           echo "PF219_EXPLICIT_STREAM_STOP index=$stop_index"
           kill -0 "$recorder"
@@ -2076,7 +2080,7 @@ jobs:
           # No guest profile output is emitted during the measured frame stream.
           profile_count=$(wc -l < /home/pfprobe/pf191/profile223.txt)
           test "$profile_count" -eq "$((stop_index-19))"
-          test "$profile_count" -ge 12 && test "$profile_count" -le 220
+          test "$profile_count" -ge 12 && test "$profile_count" -le 268
           echo "PF228_GUEST_PROFILE_BEGIN count=$profile_count"
           while IFS= read -r row; do
             echo "PF228_GUEST_PROFILE $row"
@@ -2225,6 +2229,8 @@ jobs:
           log="$RUNNER_TEMP/report/gui173-guest.log"
           binary_sock="$RUNNER_TEMP/pf207-binary.sock"
           test ! -e "$sock" && test ! -e "$binary_sock"
+          # Bound receiver packet/RGB copies and later independent XWD extraction.
+          test "$(df -PB1 "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 7516192768
           awk '/MemAvailable:/ { ok=($2>=10485760) } END { exit !ok }' /proc/meminfo
           echo PF242_LAUNCH_PROFILE_8CPU_8192M_1920x1080
           timeout -k 10 1800 "$RUNNER_TEMP/qemu-build/qemu-system-x86_64" \
@@ -2314,7 +2320,7 @@ jobs:
               interactive=[]
               stopped=False
               previous=None
-              for i in range(240):
+              for i in range(288):
                   conn.settimeout(520 if i==20 else (320 if i==0 else 40))
                   mode="delta" if i>=22 else "gzip"
                   count=None
@@ -2365,9 +2371,9 @@ jobs:
                       stopped=True
                       (path/"219-host-stop.json").write_text(json.dumps({"index":i,"ack_ns":row["ack_ns"],"command":"PRST" if mode=="delta" else "PSTP"},indent=2)+"\n")
                       break
-              assert stopped,"Interactive stream hit safety ceiling without explicit stop"
+              assert stopped, f"Interactive stream hit safety ceiling without explicit stop: frames={len(interactive)} span_s={(interactive[-1]['ack_ns']-interactive[0]['ack_ns'])/1e9:.3f} control_stop_file={(path / '220-host-control-stop.json').is_file()}"
               assert len({x["sha256"] for x in rows})==20
-              assert 12<=len(interactive)<=220
+              assert 12<=len(interactive)<=268
           PY
           python3 "$RUNNER_TEMP/report/binary207-receiver.py" "$binary_sock" "$RUNNER_TEMP/report" > "$RUNNER_TEMP/report/207-binary-receiver.log" 2>&1 &
           binary_pid=$!
@@ -2731,7 +2737,7 @@ jobs:
           debugfs -R "dump /home/pfprobe/pf191/live-stop.txt $RUNNER_TEMP/report/219-guest-stop.txt" "$disk"
           test -s "$RUNNER_TEMP/report/219-guest-stop.txt"
           stop_index=$(cat "$RUNNER_TEMP/report/219-guest-stop.txt")
-          test "$stop_index" -ge 31 && test "$stop_index" -le 239
+          test "$stop_index" -ge 31 && test "$stop_index" -le 287
           for i in $(seq 20 "$stop_index"); do
             debugfs -R "dump /home/pfprobe/pf191/live-$i.xwd $RUNNER_TEMP/report/214-live-$i.xwd" "$disk"
             test -s "$RUNNER_TEMP/report/214-live-$i.xwd"
@@ -2746,7 +2752,7 @@ jobs:
           lines=(p/"gui173-guest.log").read_text(errors="replace").splitlines()
           stop=json.loads((p/"219-host-stop.json").read_text())
           guest_stop=int((p/"219-guest-stop.txt").read_text())
-          assert 31<=guest_stop<=239
+          assert 31<=guest_stop<=287
           assert stop=={"index":guest_stop,"ack_ns":rows[-1]["ack_ns"],"command":"PRST"}
           assert [r["index"] for r in rows]==list(range(20,guest_stop+1))
           assert rows[-1]["ack_ns"]-rows[0]["ack_ns"]>=90000000000
@@ -2972,7 +2978,7 @@ jobs:
           source_rows=(p/"profile223.txt").read_text().splitlines()
           begin=f"PF228_GUEST_PROFILE_BEGIN count={len(source_rows)}"
           end="PF228_GUEST_PROFILE_END"
-          assert 12<=len(source_rows)<=220
+          assert 12<=len(source_rows)<=268
           assert lines.count(begin)==1 and lines.count(end)==1
           a,b=lines.index(begin),lines.index(end)
           assert lines[a+1:b]==["PF228_GUEST_PROFILE "+row for row in source_rows]
@@ -3046,6 +3052,9 @@ jobs:
           assert comparison["delta"]["frames"]==len(timing)-2
           proof["live_delta244"]=comparison
           assert guest_lines.count("PF247_ASYNC_EVIDENCE")==1
+          capacity=[line for line in guest_lines if line.startswith("PF247_EVIDENCE_SPACE_OK ")]
+          assert len(capacity)==1 and re.fullmatch(r"PF247_EVIDENCE_SPACE_OK available_kib=[0-9]+ max_interactive=268",capacity[0])
+          assert int(capacity[0].split()[1].split("=")[1])>=293*9216+131072
           assert guest_lines.count("PF246_UNROLLED_SHA256_AND_SSSE3_RGB")==1
           assert guest_lines.index("PF247_ASYNC_EVIDENCE")<guest_lines.index("PF216_PREVIEW_STARTED")
           g=timing[2:]

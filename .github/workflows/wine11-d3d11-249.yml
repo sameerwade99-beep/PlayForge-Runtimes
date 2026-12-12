@@ -293,6 +293,41 @@ jobs:
           cp "$RUNNER_TEMP/xtst-deb/root/usr/share/doc/libxtst6/copyright" "$RUNNER_TEMP/report/libxtst6-copyright.txt"
           sha256sum "$RUNNER_TEMP/xtst-deb/libXtst.so.6" | tee "$RUNNER_TEMP/report/xtst-library.sha256"
           echo PLAYFORGE_185_INPUT_DEPENDENCY_PIN_OK
+      - name: Pin Debian 12 EGL and its graphics dependencies for disposable guest
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/wine-fixture"
+          mkdir -p "$RUNNER_TEMP/egl249/root" "$RUNNER_TEMP/report"
+          cd "$RUNNER_TEMP/egl249"
+          grep -E '^libglvnd0:amd64[[:space:]]+1\.6\.0-1([[:space:]]|$)' "$fixture/packages.tsv"
+          grep -E '^libgl1-mesa-dri:amd64[[:space:]]+22\.3\.6-1\+deb12u2([[:space:]]|$)' "$fixture/packages.tsv"
+          grep -E '^libglapi-mesa:amd64[[:space:]]+22\.3\.6-1\+deb12u2([[:space:]]|$)' "$fixture/packages.tsv"
+          while read -r sha rel; do
+            file=$(basename "$rel")
+            curl --fail --location --retry 3 --max-time 90 "https://deb.debian.org/debian/pool/main/$rel" -o "$file"
+            echo "$sha  $file" | sha256sum -c -
+            test "$(dpkg-deb -f "$file" Architecture)" = amd64
+            dpkg-deb -x "$file" root
+            dpkg-deb -f "$file" Package Version Architecture
+          done <<'PINS'
+          fe4d8b39f6e6fe1a32ab1efd85893553eaa9cf3866aa668ccf355f585b37d523 libg/libglvnd/libegl1_1.6.0-1_amd64.deb
+          731a406af777d0606dc932da21c2214f189069caa437b8bb4063c328bab840ca m/mesa/libegl-mesa0_22.3.6-1+deb12u2_amd64.deb
+          4323840f2b7b3e108990848529125d99c0956ae5a854c1e0568ed08c8faeaa2e m/mesa/libgbm1_22.3.6-1+deb12u2_amd64.deb
+          1f002d028b8b79eec9847c636d8886d10dfe8c884cc2bebe18086b1391c5a28d w/wayland/libwayland-client0_1.21.0-1_amd64.deb
+          df0396221d7b794496a687ec61fae82b6465648bc0ab6501ba0a5ed7f56eb8d6 w/wayland/libwayland-server0_1.21.0-1_amd64.deb
+          PINS
+          mkdir -p payload
+          for name in libEGL.so.1 libEGL_mesa.so.0 libgbm.so.1 libwayland-client.so.0 libwayland-server.so.0; do
+            lib=$(readlink -f "root/usr/lib/x86_64-linux-gnu/$name")
+            test -f "$lib"
+            install -m 644 "$lib" "payload/$name"
+            x86_64-linux-gnu-readelf -h "$lib" | grep -F 'Advanced Micro Devices X86-64'
+          done
+          install -m 644 root/usr/share/glvnd/egl_vendor.d/50_mesa.json payload/50_mesa.json
+          (cd payload; sha256sum *) > "$RUNNER_TEMP/report/249-egl-payload.sha256"
+          sha256sum *.deb > "$RUNNER_TEMP/report/249-egl-packages.sha256"
+          cp -a root/usr/share/doc "$RUNNER_TEMP/report/249-egl-licenses"
+          echo PLAYFORGE_249_EGL_PINNED_OK
       - name: Acquire official 7-Zip 26.06 x64 and verify publisher asset digest
         run: |
           set -euo pipefail
@@ -694,6 +729,18 @@ jobs:
           )
           echo PF248_EXTERNAL_GAME_DIRECTORY_OK
           echo PF249_SOFTWARE_BASELINE_NOT_ADRENO
+          grep -m 1 '^vendor_id' /proc/cpuinfo
+          grep -m 1 '^cpu family' /proc/cpuinfo
+          grep -m 1 '^model[[:space:]]*:' /proc/cpuinfo
+          grep -Eq '^vendor_id[[:space:]]*:[[:space:]]*GenuineIntel' /proc/cpuinfo
+          grep -Eq '^cpu family[[:space:]]*:[[:space:]]*6$' /proc/cpuinfo
+          grep -Eq '^model[[:space:]]*:[[:space:]]*60$' /proc/cpuinfo
+          for lib in libEGL.so.1 libEGL_mesa.so.0 libgbm.so.1 libwayland-client.so.0 libwayland-server.so.0; do
+            LD_LIBRARY_PATH=/pf249-egl ldd "/pf249-egl/$lib" > /tmp/pf249-ldd.txt
+            cat /tmp/pf249-ldd.txt
+            ! grep -q 'not found' /tmp/pf249-ldd.txt
+          done
+          echo PF249_EGL_DEPENDENCIES_OK
           ls -l /dev/dri /usr/lib/x86_64-linux-gnu/dri /usr/share/vulkan/icd.d || true
           test ! -e /home/pfprobe/pf249
           mkdir -m 700 /home/pfprobe/pf249
@@ -701,7 +748,7 @@ jobs:
           install -o 1000 -g 1000 -m 644 /pf-7zip/pf249.exe /home/pfprobe/pf249/pf249.exe
           (
             cd /home/pfprobe/pf249
-            run_wine /usr/bin/env LIBGL_ALWAYS_SOFTWARE=1 /github/home/wine-wow64/bin/wine /home/pfprobe/pf249/pf249.exe
+            run_wine /usr/bin/env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LD_LIBRARY_PATH=/pf249-egl __EGL_VENDOR_LIBRARY_FILENAMES=/pf249-egl/50_mesa.json /github/home/wine-wow64/bin/wine /home/pfprobe/pf249/pf249.exe
             test "$(stat -c %s d3d11-rgba.bin)" = 16384
             cmp /pf-7zip/pf249.exe pf249.exe
           )
@@ -723,6 +770,8 @@ jobs:
           for f in 7z.exe 7z.dll 7zFM.exe observe187.exe pf248.exe pf248.dll pf248.dat pf249.exe; do
             install -m 644 "$RUNNER_TEMP/external187/payload/$f" "$overlay/pf-overlay/pf-7zip/$f"
           done
+          mkdir -m 755 "$overlay/pf-overlay/pf249-egl"
+          cp -a "$RUNNER_TEMP/egl249/payload/." "$overlay/pf-overlay/pf249-egl/"
           mkdir -m 755 "$overlay/pf-overlay/pf-input-libs"
           install -m 644 "$RUNNER_TEMP/xtst-deb/libXtst.so.6" "$overlay/pf-overlay/pf-input-libs/libXtst.so.6"
           python3 - "$fixture/root-bootstrap-init" "$overlay/init" <<'PY'
@@ -735,6 +784,13 @@ jobs:
           test ! -e /newroot/pf-gui.exe
           test ! -e /newroot/pf-xwd
           test ! -e /newroot/pf-input
+          test ! -e /newroot/pf249-egl
+          /bin/busybox mkdir -m 0755 /newroot/pf249-egl
+          for f in libEGL.so.1 libEGL_mesa.so.0 libgbm.so.1 libwayland-client.so.0 libwayland-server.so.0 50_mesa.json; do
+            /bin/busybox cp "/pf-overlay/pf249-egl/$f" "/newroot/pf249-egl/$f"
+            /bin/busybox chmod 0644 "/newroot/pf249-egl/$f"
+            /bin/busybox cmp "/pf-overlay/pf249-egl/$f" "/newroot/pf249-egl/$f"
+          done
           test ! -e /newroot/pf-input-libs
           test ! -e /newroot/pf-7zip
           /bin/busybox mkdir -m 0755 /newroot/pf-7zip
@@ -786,7 +842,7 @@ jobs:
           test ! -e "$sock"
           timeout -k 10 600 "$RUNNER_TEMP/qemu-build/qemu-system-x86_64" \
             -no-user-config -L "$fixture/firmware" -bios "$fixture/firmware/bios-256k.bin" \
-            -machine pc -accel tcg,thread=single -cpu max -smp 1 -m 3072 \
+            -machine pc -accel tcg,thread=single -cpu max,vendor=GenuineIntel,family=6,model=60,stepping=3 -smp 1 -m 3072 \
             -nodefaults -display none -monitor none -serial stdio -serial "unix:$sock,server=on,wait=off" -nic none -no-reboot \
             -global apic.vapic=off -kernel "$fixture/bzImage" -initrd "$work/gui187-bootstrap.cpio.gz" \
             -drive "file=$disk,format=raw,if=ide" -append "console=ttyS0 rdinit=/init panic=1" \
@@ -870,6 +926,7 @@ jobs:
           assert s.splitlines().count("PF187_EXTERNAL_WINDOW_CLOSED_OK")==1
           assert s.splitlines().count("PF187_EXTERNAL_CAPTURE_OK")==1
           assert s.splitlines().count("PF248_EXTERNAL_GAME_DIRECTORY_OK")==1
+          assert s.splitlines().count("PF249_EGL_DEPENDENCIES_OK")==1
           assert s.splitlines().count("PF249_D3D11_GUEST_READBACK_OK")==1
           assert len(re.findall(r"^PF249_D3D11_TRIANGLE_OK green_pixels=[0-9]+$",s,re.M))==1
           assert not re.search(r"Kernel panic|Oops:|BUG: unable to handle page fault|PLAYFORGE_VM_WINE_FAILED|boot event wait timed out|No space left on device|PLAYFORGE_CONTEXT_OWNERSHIP_REJECTED",s,re.I)

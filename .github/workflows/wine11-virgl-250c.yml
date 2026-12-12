@@ -707,6 +707,40 @@ jobs:
           awk -F '\t' '$1=="virtio_gpu" || $1=="virtio-gpu" {n++} END {exit(n!=1)}' "$RUNNER_TEMP/report/250c-module-identities.tsv"
           grep -Ex '/pf250c/modules/virtio[-_]gpu\.ko' "$d/modules/load"
           echo PLAYFORGE_250C_DRM_MODULE_IDENTITY_OK
+          cat > "$d/load-module.c" <<'C'
+          #define _GNU_SOURCE
+          #include <fcntl.h>
+          #include <stdio.h>
+          #include <sys/syscall.h>
+          #include <unistd.h>
+          #include <string.h>
+          #include <errno.h>
+          #include <sys/stat.h>
+          int main(int argc,char **argv) {
+              const char prefix[]="/pf250c/modules/";
+              if(argc!=2 || strncmp(argv[1],prefix,sizeof(prefix)-1)!=0) return 2;
+              const char *name=argv[1]+sizeof(prefix)-1;
+              size_t n=strlen(name);
+              if(n<4 || strchr(name,'/') || strcmp(name+n-3,".ko")!=0) return 3;
+              int fd=open(argv[1],O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+              if(fd<0){perror(argv[1]);return 4;}
+              struct stat st;
+              if(fstat(fd,&st)<0 || !S_ISREG(st.st_mode)){close(fd);return 5;}
+              if(syscall(SYS_finit_module,fd,"",0)<0){
+                  fprintf(stderr,"PF250C_MODULE_LOAD_FAILED %s errno=%d (%s)\n",name,errno,strerror(errno));
+                  close(fd);return 6;
+              }
+              close(fd);
+              printf("PF250C_MODULE_LOADED %s\n",name);
+              return 0;
+          }
+          C
+          x86_64-linux-gnu-gcc -static -O2 -Wall -Wextra -Werror "$d/load-module.c" -o "$d/load-module"
+          x86_64-linux-gnu-readelf -h -l "$d/load-module" > "$RUNNER_TEMP/report/250c-module-loader-elf.txt"
+          grep -F 'Advanced Micro Devices X86-64' "$RUNNER_TEMP/report/250c-module-loader-elf.txt"
+          ! grep -q INTERP "$RUNNER_TEMP/report/250c-module-loader-elf.txt"
+          cp "$d/load-module.c" "$RUNNER_TEMP/report/250c-load-module.c"
+          (cd "$d"; sha256sum load-module) > "$RUNNER_TEMP/report/250c-module-loader.sha256"
           (cd "$d/modules"; sha256sum *.ko load) > "$RUNNER_TEMP/report/250c-module-files.sha256"
           cp "$d/modules/load" "$RUNNER_TEMP/report/250c-module-order.txt"
           debugfs -R "dump /usr/share/keyrings/debian-archive-keyring.gpg $d/debian-keyring.gpg" "$disk"
@@ -876,11 +910,22 @@ jobs:
           echo PF249_D3D11_GUEST_READBACK_OK
           echo PF250C_VIRGL_START
           run_wine /github/home/wine-wow64/bin/wineserver -w
+          test -x /pf250c/load-module
           while IFS= read -r module; do
-            insmod "$module"
+            /pf250c/load-module "$module"
           done < /pf250c/modules/load
-          test -c /dev/dri/renderD128
-          test -c /dev/dri/card0
+          echo PF250C_DRM_MODULES_LOADED
+          tries=0
+          while ! test -c /dev/dri/renderD128 || ! test -c /dev/dri/card0; do
+            tries=$((tries+1))
+            if test "$tries" -ge 30; then
+              ls -l /dev/dri /sys/class/drm || true
+              cat /proc/modules
+              dmesg | tail -n 60
+              exit 1
+            fi
+            sleep 1
+          done
           chown root:1000 /dev/dri/renderD128 /dev/dri/card0
           chmod 0660 /dev/dri/renderD128 /dev/dri/card0
           echo PF250C_DRM_READY
@@ -938,6 +983,7 @@ jobs:
           done
           mkdir -p "$overlay/pf-overlay/pf250c"/{modules,debs}
           cp -a "$RUNNER_TEMP/virgl250c/modules/." "$overlay/pf-overlay/pf250c/modules/"
+          install -m 755 "$RUNNER_TEMP/virgl250c/load-module" "$overlay/pf-overlay/pf250c/load-module"
           cp "$RUNNER_TEMP/virgl250c/debian-debs/"*.deb "$overlay/pf-overlay/pf250c/debs/"
           cp "$RUNNER_TEMP/virgl250c/xorg.conf" "$overlay/pf-overlay/pf250c/xorg.conf"
           mkdir -m 755 "$overlay/pf-overlay/pf249-egl"
@@ -956,6 +1002,8 @@ jobs:
           test ! -e /newroot/pf-input
           test ! -e /newroot/pf250c
           /bin/busybox cp -a /pf-overlay/pf250c /newroot/pf250c
+          /bin/busybox chmod 0755 /newroot/pf250c/load-module
+          /bin/busybox cmp /pf-overlay/pf250c/load-module /newroot/pf250c/load-module
           test ! -e /newroot/pf249-egl
           /bin/busybox mkdir -m 0755 /newroot/pf249-egl
           for f in libEGL.so.1 libEGL_mesa.so.0 libgbm.so.1 libwayland-client.so.0 libwayland-server.so.0 50_mesa.json; do
@@ -1103,6 +1151,9 @@ jobs:
           assert s.splitlines().count("PF248_EXTERNAL_GAME_DIRECTORY_OK")==1
           assert s.splitlines().count("PF249_EGL_DEPENDENCIES_OK")==1
           assert s.splitlines().count("PF249_D3D11_GUEST_READBACK_OK")==1
+          assert s.splitlines().count("PF250C_DRM_MODULES_LOADED")==1
+          assert len(re.findall(r"^PF250C_MODULE_LOADED virtio[-_]gpu\.ko$",s,re.M))==1
+          assert "PF250C_MODULE_LOAD_FAILED" not in s
           assert s.splitlines().count("PF250C_DRM_READY")==1
           assert s.splitlines().count("PF250C_GLX_VIRGL_OK")==1
           assert s.splitlines().count("PF250C_WINE_VIRGL_DRAW_OK")==1

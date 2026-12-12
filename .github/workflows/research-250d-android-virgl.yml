@@ -1,0 +1,207 @@
+name: Research 250D - Android ARM64 VirGL EGL build gate
+on:
+  workflow_dispatch:
+  push:
+    branches: [research-250d-android-virgl]
+    paths: ['.github/workflows/research-250d-android-virgl.yml']
+permissions:
+  contents: read
+jobs:
+  android-graphics:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Prepare NDK and isolated Android cross-toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends meson ninja-build pkg-config dpkg-dev binutils python3-mako python3-packaging
+          mkdir -p "$RUNNER_TEMP/report" "$RUNNER_TEMP/graphics250d"/{src,prefix,empty-pc}
+          ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$bin/aarch64-linux-android34-clang"
+          cat "$ndk/source.properties" | tee "$RUNNER_TEMP/report/ndk.txt"
+          echo "PF250D_NDK=$bin" >> "$GITHUB_ENV"
+          d="$RUNNER_TEMP/graphics250d"
+          cat > "$d/cross.ini" <<CROSS
+          [binaries]
+          c = '$bin/aarch64-linux-android34-clang'
+          cpp = '$bin/aarch64-linux-android34-clang++'
+          ar = '$bin/llvm-ar'
+          strip = '$bin/llvm-strip'
+          pkg-config = '/usr/bin/pkg-config'
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8-a'
+          endian = 'little'
+          [properties]
+          needs_exe_wrapper = true
+          pkg_config_libdir = ['$d/prefix/lib/pkgconfig', '$d/empty-pc']
+          [built-in options]
+          c_link_args = ['-Wl,-z,max-page-size=16384']
+          cpp_link_args = ['-Wl,-z,max-page-size=16384']
+          CROSS
+          cp "$d/cross.ini" "$RUNNER_TEMP/report/"
+      - name: Retrieve signed Ubuntu source packages and record exact source digests
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/graphics250d"
+          mkdir -p "$d/lists/partial"
+          cat > "$d/sources.list" <<'LIST'
+          deb-src [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main universe
+          LIST
+          opts=(-o "Dir::Etc::sourcelist=$d/sources.list" -o Dir::Etc::sourceparts=- -o "Dir::State::lists=$d/lists" -o Acquire::Retries=2)
+          sudo apt-get "${opts[@]}" update
+          cd "$d/src"
+          apt-get "${opts[@]}" source --download-only libepoxy virglrenderer=1.0.0-1ubuntu2
+          sha256sum *.dsc *.tar.* > "$RUNNER_TEMP/report/source-archives.sha256"
+          for p in *.dsc; do dpkg-source -x "$p"; done
+          grep -hE '^(Source|Version):' *.dsc | tee "$RUNNER_TEMP/report/source-versions.txt"
+          test -d virglrenderer-1.0.0
+      - name: Cross-build Android libepoxy with EGL but without X11 or GLX
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/graphics250d"
+          export PKG_CONFIG_PATH=
+          export PKG_CONFIG_LIBDIR="$d/prefix/lib/pkgconfig:$d/empty-pc"
+          epoxy=$(find "$d/src" -mindepth 1 -maxdepth 1 -type d -name 'libepoxy-*' -print -quit)
+          test -n "$epoxy"
+          meson setup "$d/epoxy-build" "$epoxy" --cross-file "$d/cross.ini" --prefix "$d/prefix" --libdir lib --buildtype release -Dglx=no -Degl=yes -Dx11=false -Dtests=false 2>&1 | tee "$RUNNER_TEMP/report/epoxy-configure.log"
+          ninja -C "$d/epoxy-build" -j2 > "$RUNNER_TEMP/report/epoxy-build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/epoxy-build.log"; exit 1; }
+          ninja -C "$d/epoxy-build" install > "$RUNNER_TEMP/report/epoxy-install.log" 2>&1
+          pkg-config --modversion epoxy
+          test "$(pkg-config --variable=epoxy_has_egl epoxy)" = 1
+          test "$(pkg-config --variable=epoxy_has_glx epoxy)" = 0
+          echo PLAYFORGE_250D_ANDROID_EPOXY_BUILD_OK
+      - name: Cross-build VirGL for Android EGL without direct DRM or GBM dependency
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/graphics250d"
+          export PKG_CONFIG_PATH=
+          export PKG_CONFIG_LIBDIR="$d/prefix/lib/pkgconfig:$d/empty-pc"
+          src="$d/src/virglrenderer-1.0.0"
+          cp "$src/meson_options.txt" "$RUNNER_TEMP/report/virgl-meson-options.txt"
+          cp "$src/meson.build" "$RUNNER_TEMP/report/virgl-meson.build"
+          meson setup "$d/virgl-build" "$src" --cross-file "$d/cross.ini" --prefix "$d/prefix" --libdir lib --buildtype release -Dplatforms=egl -Ddrm=disabled -Dvenus=false -Dvideo=false -Dtests=false 2>&1 | tee "$RUNNER_TEMP/report/virgl-configure.log"
+          meson configure "$d/virgl-build" > "$RUNNER_TEMP/report/virgl-configure-options.txt"
+          ninja -C "$d/virgl-build" -j2 > "$RUNNER_TEMP/report/virgl-build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/virgl-build.log"; exit 1; }
+          ninja -C "$d/virgl-build" install > "$RUNNER_TEMP/report/virgl-install.log" 2>&1
+          pkg-config --modversion virglrenderer | tee "$RUNNER_TEMP/report/virgl-version.txt"
+          test -e "$d/prefix/lib/libvirglrenderer.so"
+          echo PLAYFORGE_250D_ANDROID_VIRGL_BUILD_OK
+      - name: Link native EGL and VirGL callback capability probe
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/graphics250d"
+          export PKG_CONFIG_PATH=
+          export PKG_CONFIG_LIBDIR="$d/prefix/lib/pkgconfig:$d/empty-pc"
+          cat > "$d/probe.c" <<'C'
+          #include <EGL/egl.h>
+          #include <EGL/eglext.h>
+          #include <GLES3/gl3.h>
+          #include <virglrenderer.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          struct state { EGLDisplay display; EGLConfig config; EGLSurface surface; EGLContext base; };
+          static void fence(void *cookie, uint32_t value) { (void)cookie; (void)value; }
+          static virgl_renderer_gl_context create(void *cookie,int scanout,struct virgl_renderer_gl_ctx_param *p) {
+              (void)scanout;
+              struct state *s=cookie;
+              if(p->major_ver>3 || p->major_ver<2) {
+                  fprintf(stderr,"PF250D_UNSUPPORTED_GLES_CONTEXT %d.%d\n",p->major_ver,p->minor_ver);
+                  return NULL;
+              }
+              EGLint attr[]={EGL_CONTEXT_MAJOR_VERSION,p->major_ver,EGL_CONTEXT_MINOR_VERSION,p->minor_ver,EGL_NONE};
+              EGLContext ctx=eglCreateContext(s->display,s->config,p->shared?s->base:EGL_NO_CONTEXT,attr);
+              if(ctx==EGL_NO_CONTEXT)fprintf(stderr,"PF250D_CREATE_CONTEXT_FAILED 0x%x\n",eglGetError());
+              return ctx==EGL_NO_CONTEXT?NULL:(void *)ctx;
+          }
+          static void destroy(void *cookie,virgl_renderer_gl_context ctx) {
+              struct state *s=cookie;
+              if(ctx)eglDestroyContext(s->display,(EGLContext)ctx);
+          }
+          static int current(void *cookie,int scanout,virgl_renderer_gl_context ctx) {
+              (void)scanout;
+              struct state *s=cookie;
+              EGLSurface surf=ctx?s->surface:EGL_NO_SURFACE;
+              return eglMakeCurrent(s->display,surf,surf,ctx?(EGLContext)ctx:EGL_NO_CONTEXT)?0:-1;
+          }
+          int main(void) {
+              struct state s={0};
+              s.display=eglGetDisplay(EGL_DEFAULT_DISPLAY);
+              if(s.display==EGL_NO_DISPLAY||!eglInitialize(s.display,NULL,NULL))return 10;
+              if(!eglBindAPI(EGL_OPENGL_ES_API))return 11;
+              EGLint ca[]={EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES3_BIT,EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_NONE};
+              EGLint n=0;
+              if(!eglChooseConfig(s.display,ca,&s.config,1,&n)||n!=1)return 12;
+              EGLint sa[]={EGL_WIDTH,16,EGL_HEIGHT,16,EGL_NONE};
+              s.surface=eglCreatePbufferSurface(s.display,s.config,sa);
+              if(s.surface==EGL_NO_SURFACE)return 13;
+              EGLint attr[]={EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE};
+              s.base=eglCreateContext(s.display,s.config,EGL_NO_CONTEXT,attr);
+              if(s.base==EGL_NO_CONTEXT||!eglMakeCurrent(s.display,s.surface,s.surface,s.base))return 14;
+              const char *renderer=(const char *)glGetString(GL_RENDERER);
+              const char *version=(const char *)glGetString(GL_VERSION);
+              if(!renderer||!version)return 15;
+              printf("PF250D_ANDROID_GL_RENDERER=%s\nPF250D_ANDROID_GL_VERSION=%s\n",renderer,version);
+              unsigned char pixel[4]={0};
+              glClearColor(0,1,0,1); glClear(GL_COLOR_BUFFER_BIT);
+              glReadPixels(0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+              if(glGetError()!=GL_NO_ERROR || pixel[0]!=0 || pixel[1]!=255 || pixel[2]!=0 || pixel[3]!=255)return 16;
+              puts("PF250D_NATIVE_EGL_PIXEL_OK");
+              struct virgl_renderer_callbacks cb={.version=1,.write_fence=fence,.create_gl_context=create,.destroy_gl_context=destroy,.make_current=current};
+              int rc=virgl_renderer_init(&s,VIRGL_RENDERER_USE_GLES,&cb);
+              if(rc){fprintf(stderr,"PF250D_VIRGL_INIT_FAILED rc=%d\n",rc);return 17;}
+              uint32_t max_ver=0,max_size=0;
+              virgl_renderer_get_cap_set(1,&max_ver,&max_size);
+              if(!max_ver||!max_size||max_size>1048576)return 18;
+              unsigned char *caps=calloc(1,max_size);
+              if(!caps)return 19;
+              virgl_renderer_fill_caps(1,max_ver,caps);
+              size_t nonzero=0;
+              for(uint32_t i=0;i<max_size;i++)nonzero+=(caps[i]!=0);
+              free(caps);
+              if(!nonzero)return 20;
+              printf("PF250D_VIRGL_CAPS_OK version=%u bytes=%u nonzero=%zu\n",max_ver,max_size,nonzero);
+              virgl_renderer_cleanup(&s);
+              eglMakeCurrent(s.display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
+              eglDestroyContext(s.display,s.base);
+              eglDestroySurface(s.display,s.surface);
+              eglTerminate(s.display);
+              puts("PF250D_ANDROID_NATIVE_PROBE_OK");
+              return 0;
+          }
+          C
+          "$PF250D_NDK/aarch64-linux-android34-clang" -O2 -Wall -Wextra -Werror -fPIE -pie -Wl,-z,max-page-size=16384 -Wl,-rpath-link,"$d/prefix/lib" "$d/probe.c" $(pkg-config --cflags --libs virglrenderer) -lEGL -lGLESv3 -o "$d/pf250d-probe"
+          cp "$d/probe.c" "$RUNNER_TEMP/report/"
+          out="$RUNNER_TEMP/report/android-research-only"
+          mkdir -p "$out"
+          cp "$d/pf250d-probe" "$out/"
+          for lib in libepoxy libvirglrenderer; do
+            src=$(readlink -f "$d/prefix/lib/$lib.so")
+            test -f "$src"
+            soname=$("$PF250D_NDK/llvm-readelf" -d "$src" | sed -n 's/.*Library soname: \[\(.*\)\]/\1/p')
+            test -n "$soname"
+            cp "$src" "$out/$soname"
+          done
+          for f in "$out/"*; do
+            report="$RUNNER_TEMP/report/$(basename "$f").elf.txt"
+            "$PF250D_NDK/llvm-readelf" -h -l -d -V "$f" > "$report"
+            grep -q AArch64 "$report"
+            ! grep -Eq 'GLIBC_[0-9]|libc\.so\.6|libGLX|libX11|libgbm|libdrm|ld-linux' "$report"
+          done
+          grep -F /system/bin/linker64 "$RUNNER_TEMP/report/pf250d-probe.elf.txt"
+          grep -F libvirglrenderer "$RUNNER_TEMP/report/pf250d-probe.elf.txt"
+          (cd "$out"; sha256sum *) > "$RUNNER_TEMP/report/android-research.sha256"
+          printf '%s\n' 'PLAYFORGE_250D_ANDROID_VIRGL_LINK_OK' 'CROSS-BUILD AND ELF REVIEW ONLY; NOT EXECUTED ON ANDROID; NO GPU CLAIM; NO APK' | tee "$RUNNER_TEMP/report/scope.txt"
+      - name: Retain build evidence and research binaries only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playforge-250d-android-virgl-research
+          path: ${{ runner.temp }}/report/
+          if-no-files-found: warn
+          retention-days: 14

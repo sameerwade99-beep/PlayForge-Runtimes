@@ -592,6 +592,10 @@ jobs:
               if(!out) return 7;
               size_t written=fwrite(pixels,1,sizeof(pixels),out);
               if(fclose(out)||written!=sizeof(pixels)) return 8;
+              FILE *proof=fopen("d3d11-proof.txt","wb");
+              if(!proof) return 9;
+              int printed=fprintf(proof,"PF249_D3D11_TRIANGLE_OK green_pixels=%u\n",count);
+              if(fclose(proof)||printed<1) return 10;
               printf("PF249_D3D11_TRIANGLE_OK green_pixels=%u\n",count);
               ID3D11DeviceContext_ClearState(context);
               ID3D11RasterizerState_Release(rs);
@@ -748,8 +752,10 @@ jobs:
           install -o 1000 -g 1000 -m 644 /pf-7zip/pf249.exe /home/pfprobe/pf249/pf249.exe
           (
             cd /home/pfprobe/pf249
-            run_wine /usr/bin/env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LD_LIBRARY_PATH=/pf249-egl __EGL_VENDOR_LIBRARY_FILENAMES=/pf249-egl/50_mesa.json /github/home/wine-wow64/bin/wine /home/pfprobe/pf249/pf249.exe
+            run_wine /usr/bin/env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LD_LIBRARY_PATH=/pf249-egl __EGL_VENDOR_LIBRARY_FILENAMES=/pf249-egl/50_mesa.json /github/home/wine-wow64/bin/wine /home/pfprobe/pf249/pf249.exe > d3d11-wine.log 2>&1 || { cat d3d11-wine.log; exit 1; }
             test "$(stat -c %s d3d11-rgba.bin)" = 16384
+            test "$(wc -l < d3d11-proof.txt)" = 1
+            grep -Ex "PF249_D3D11_TRIANGLE_OK green_pixels=[0-9]+" d3d11-proof.txt
             cmp /pf-7zip/pf249.exe pf249.exe
           )
           echo PF249_D3D11_GUEST_READBACK_OK
@@ -939,6 +945,8 @@ jobs:
           cmp "$RUNNER_TEMP/248-expected.txt" "$RUNNER_TEMP/report/248-game-result.txt"
           echo PLAYFORGE_248_EXTERNAL_GAME_DIRECTORY_HOST_OK
           debugfs -R "dump /home/pfprobe/pf249/d3d11-rgba.bin $RUNNER_TEMP/report/249-d3d11-rgba.bin" "$disk"
+          debugfs -R "dump /home/pfprobe/pf249/d3d11-proof.txt $RUNNER_TEMP/report/249-d3d11-proof.txt" "$disk"
+          debugfs -R "dump /home/pfprobe/pf249/d3d11-wine.log $RUNNER_TEMP/report/249-d3d11-wine.log" "$disk"
           python3 - "$RUNNER_TEMP/report" <<'PY'
           import pathlib,sys,hashlib,json
           p=pathlib.Path(sys.argv[1])
@@ -950,6 +958,10 @@ jobs:
           assert pixels[32*64+32]==green and pixels[0]==blue
           count=pixels.count(green)
           assert 1000<=count<=1600 and pixels.count(blue)+count==4096
+          expected=f"PF249_D3D11_TRIANGLE_OK green_pixels={count}"
+          assert (p/"249-d3d11-proof.txt").read_bytes()==(expected+"\n").encode("ascii")
+          serial=(p/"gui173-guest.log").read_text(errors="replace").splitlines()
+          assert serial.count(expected)==1
           proof={"feature_level":"11_0","triangle_pixels":count,"sha256":hashlib.sha256(b).hexdigest(),"android_gpu_acceleration_verified":False,"mode":"offline software baseline"}
           (p/"249-d3d11-proof.json").write_text(json.dumps(proof,indent=2)+"\n")
           print("PLAYFORGE_249_D3D11_HOST_READBACK_OK",proof)

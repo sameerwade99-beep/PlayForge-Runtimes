@@ -107,6 +107,12 @@ jobs:
           done > "$RUNNER_TEMP/report/guest-graphics-packages.tsv"
           lib="$work/root/graphics/usr/lib/x86_64-linux-gnu"
           test -f "$lib/dri/virtio_gpu_dri.so"
+          test -f "$lib/gbm/dri_gbm.so"
+          x86_64-linux-gnu-readelf -h -d "$lib/gbm/dri_gbm.so" > "$RUNNER_TEMP/report/gbm-backend-elf.txt"
+          test ! -e "$work/root/usr"
+          ln -s graphics/usr "$work/root/usr"
+          test -f "$work/root/usr/lib/x86_64-linux-gnu/gbm/dri_gbm.so"
+          echo PLAYFORGE_250_GBM_BACKEND_STAGED
           test -f "$work/root/graphics/usr/share/glvnd/egl_vendor.d/50_mesa.json"
           loader=$(find "$work/root/graphics" -type f -name ld-linux-x86-64.so.2 -print -quit)
           test -n "$loader"
@@ -271,9 +277,15 @@ jobs:
           if test "$expected" = 1; then
             unset LIBGL_ALWAYS_SOFTWARE GALLIUM_DRIVER
             export LIBGL_DRIVERS_PATH=/graphics/usr/lib/x86_64-linux-gnu/dri
+            export GBM_BACKENDS_PATH=/graphics/usr/lib/x86_64-linux-gnu/gbm
+            export EGL_LOG_LEVEL=debug LIBGL_DEBUG=verbose
+            test -r "$GBM_BACKENDS_PATH/dri_gbm.so"
+            test -r /usr/lib/x86_64-linux-gnu/gbm/dri_gbm.so
+            echo PF250_GBM_BACKEND_PATH_OK
             export __EGL_VENDOR_LIBRARY_FILENAMES=/graphics/usr/share/glvnd/egl_vendor.d/50_mesa.json
             export LD_LIBRARY_PATH=/graphics/usr/lib/x86_64-linux-gnu:/graphics/lib/x86_64-linux-gnu
-            /graphics/loader --library-path "$LD_LIBRARY_PATH" /bin/draw
+            /graphics/loader --library-path "$LD_LIBRARY_PATH" --list /bin/draw
+            /graphics/loader --library-path "$LD_LIBRARY_PATH" /bin/draw || { rc=$?; echo "PF250_DRAW_FAILED rc=$rc"; exit "$rc"; }
             test "$("$B" wc -c < /tmp/pf250-rgba.bin)" = 16384
             echo PF250_RGBA_BEGIN
             "$B" base64 /tmp/pf250-rgba.bin
@@ -306,7 +318,8 @@ jobs:
           tr -d '\r' < "$RUNNER_TEMP/report/virgl.log" > "$RUNNER_TEMP/report/virgl-normalized.log"
           grep -Fx 'PF250_DRM_DRIVER=virtio_gpu 3D_FEATURE=1' "$RUNNER_TEMP/report/virgl-normalized.log" || { tail -n 100 "$RUNNER_TEMP/report/virgl.log"; exit 1; }
           grep -E '^PF250_VIRGL_CAPSET_OK nonzero_words=[1-9][0-9]*$' "$RUNNER_TEMP/report/virgl-normalized.log"
-          grep -Fx 'PF250_GUEST_PROBE_COMPLETE' "$RUNNER_TEMP/report/virgl-normalized.log"
+          grep -Fx 'PF250_GUEST_PROBE_COMPLETE' "$RUNNER_TEMP/report/virgl-normalized.log" || { tail -n 100 "$RUNNER_TEMP/report/virgl.log"; exit 1; }
+          grep -Fx 'PF250_GBM_BACKEND_PATH_OK' "$RUNNER_TEMP/report/virgl-normalized.log"
           ! grep -q PF250_GUEST_FAILED "$RUNNER_TEMP/report/virgl-normalized.log"
           python3 - "$RUNNER_TEMP/report" <<'PY'
           import base64,hashlib,json,pathlib,re,sys

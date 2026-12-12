@@ -1464,7 +1464,41 @@ jobs:
               test ! -e /home/pfprobe/pf191/window-closed
               dest="/home/pfprobe/pf191/live-$f.xwd"
               read -r t0 ignored </proc/uptime
-              # Every steady-state RAW frame uses one immutable buffer; no fallback.
+              # Every steady-state frame uses the exact selected PFD4 protocol; no fallback.
+              if [ "$f" -ge 22 ]; then
+                requested=0
+                actual=0
+                attempts=0
+                while :; do
+                  kill -0 "$recorder"
+                  send_rc=0
+                  result=$(timeout -k 2 30 /pf-xwd --capture-delta244 "$f" "$previous244") || send_rc=$?
+                  case "$send_rc" in
+                    0|5) break ;;
+                    3) attempts=$((attempts+1)); test "$attempts" -lt 20; sleep 0.25 ;;
+                    *) exit 1 ;;
+                  esac
+                done
+                set -- $result
+                test "$#" -eq 4
+                digest="$1"; t1="$2"; t2="$3"; wire_size="$4"
+                previous244="$digest"
+                test "${#digest}" -eq 64
+                test "$wire_size" -ge 0 && test "$wire_size" -le 6224880
+                t3="$t2"
+                t4="$t2"
+              else
+                attempts=0
+                while :; do
+                  kill -0 "$recorder"
+                  cp /tmp/pf-fb/Xvfb_screen0 "$dest"
+                  test "$(stat -c %s "$dest")" -le 9437184
+                  read -r t1 ignored </proc/uptime
+                  if /pf-xwd --fused-rgb24 "$dest" /tmp/pf214-rgb; then break; fi
+                  attempts=$((attempts+1))
+                  test "$attempts" -lt 20
+                  sleep 0.25
+                done
                 test "$(stat -c %s /tmp/pf214-rgb)" -eq 6220800
                 read -r t2 ignored </proc/uptime
                 # Fixed candidate: interactive GZIP 3, with the existing bounded level 6 fallback.

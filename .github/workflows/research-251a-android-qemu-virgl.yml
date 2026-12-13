@@ -725,7 +725,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends meson ninja-build pkg-config dpkg-dev binutils python3-mako python3-packaging
+          sudo apt-get install -y --no-install-recommends meson ninja-build pkg-config dpkg-dev binutils chrpath python3-mako python3-packaging
           mkdir -p "$RUNNER_TEMP/report" "$RUNNER_TEMP/graphics250d"/{src,prefix,empty-pc}
           ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -1060,7 +1060,34 @@ jobs:
           cd "$RUNNER_TEMP"
           d="$RUNNER_TEMP/graphics250d"
           mkdir -p candidate
-          install -m 644 qemu-android-build/qemu-system-x86_64 candidate/qemu-android-virgl-251a
+          install -m 755 qemu-android-build/qemu-system-x86_64 candidate/qemu-android-virgl-251a
+          engine=candidate/qemu-android-virgl-251a
+          readelf -W -h -l -d -V "$engine" > report/251-engine-before-runpath-removal.txt
+          python3 - <<'PY'
+          import pathlib,re
+          data=pathlib.Path("report/251-engine-before-runpath-removal.txt").read_text()
+          paths=re.findall(r"\((?:RUNPATH|RPATH)\).*?\[([^\]]+)\]",data)
+          assert paths==[str(pathlib.Path.cwd()/"graphics250d/prefix/lib")],paths
+          PY
+          # Remove only the build-time search path from the candidate copy.
+          # chrpath edits the dynamic table in place without relayout.
+          sha256sum "$engine" > report/251-engine-before-runpath-removal.sha256
+          chrpath -d "$engine"
+          readelf -W -h -l -d -V "$engine" > report/251-engine-after-runpath-removal.txt
+          sha256sum "$engine" > report/251-engine-after-runpath-removal.sha256
+          python3 - <<'PY'
+          import pathlib,re
+          p=pathlib.Path("report")
+          before=(p/"251-engine-before-runpath-removal.txt").read_text()
+          after=(p/"251-engine-after-runpath-removal.txt").read_text()
+          needed=lambda s:re.findall(r"Shared library: \[([^\]]+)\]",s)
+          assert needed(before)==needed(after), (needed(before),needed(after))
+          assert not re.search(r"\b(?:RUNPATH|RPATH|TEXTREL)\b",after)
+          headers=lambda s:[l.strip() for l in s.splitlines() if l.strip().startswith(("LOAD","GNU_STACK","INTERP","DYNAMIC","GNU_RELRO","Requesting program interpreter:","Entry point address:"))]
+          assert headers(before)==headers(after), "Program headers changed"
+          assert "/system/bin/linker64" in after
+          print("PLAYFORGE_251A_ANDROID_RUNPATH_REMOVAL_OK")
+          PY
           for lib in libepoxy libvirglrenderer; do
             src=$(readlink -f "$d/prefix/lib/$lib.so")
             soname=$("$FFI_NDK_BIN/llvm-readelf" -d "$src" | sed -n 's/.*Library soname: \[\(.*\)\]/\1/p')
@@ -1073,22 +1100,29 @@ jobs:
           manifest={}
           for f in sorted(p.iterdir()):
               data=subprocess.check_output(["readelf","-W","-h","-l","-d","-V",str(f)],text=True)
-              assert "AArch64" in data
-              assert not re.search(r"GLIBC_[0-9]|libc\.so\.6|ld-linux|libGLX|libX11|libgbm|libdrm",data)
-              assert not re.search(r"\b(?:RPATH|RUNPATH|TEXTREL)\b",data)
+              (pathlib.Path("report")/(f.name+".elf.txt")).write_text(data)
+              assert "AArch64" in data, f.name
+              assert not re.search(r"GLIBC_[0-9]|libc\.so\.6|ld-linux|libGLX|libX11|libgbm|libdrm",data),f.name
+              assert not re.search(r"\b(?:RPATH|RUNPATH|TEXTREL)\b",data),f.name
               for line in data.splitlines():
                   if line.strip().startswith(("LOAD","GNU_STACK")):
-                      assert not re.search(r"\bRWE\b|\bRW E\b",line),line
-              (pathlib.Path("report")/(f.name+".elf.txt")).write_text(data)
+                      fields=line.split()
+                      flags="".join(fields[6:-1])
+                      assert not ("W" in flags and "E" in flags),(f.name,line)
+                      if fields[0]=="LOAD":
+                          assert int(fields[-1],16)>=16384 and (int(fields[1],16)-int(fields[2],16))%16384==0,(f.name,line)
               manifest[f.name]={"bytes":f.stat().st_size,"sha256":hashlib.sha256(f.read_bytes()).hexdigest(),"needed":re.findall(r"Shared library: \[([^\]]+)\]",data)}
           exe=manifest["qemu-android-virgl-251a"]
           assert "libvirglrenderer.so" in exe["needed"] and "libepoxy.so" in exe["needed"],exe
+          allowed={"libc.so","libm.so","libdl.so","libz.so","libepoxy.so","libvirglrenderer.so"}
+          for name,info in manifest.items():
+              assert set(info["needed"])<=allowed,(name,info["needed"])
           (p/"manifest.json").write_text(json.dumps({"scope":"Android cross-build only; not executed on Android; guest rendering and scanout unverified", "files":manifest},indent=2)+"\n")
           PY
           cp report/251-*.patch report/251-renderer-marker.txt report/source-archives.sha256 report/source-versions.txt candidate/
           cp "$GITHUB_WORKSPACE/.github/workflows/research-251a-android-qemu-virgl.yml" candidate/build-recipe.yml
           tar --exclude=.git -cJf candidate/corresponding-source.tar.xz qemu-11.1.4 libffi glib-source graphics250d/src
-          (cd candidate; sha256sum * > SHA256SUMS.tmp; sed '/SHA256SUMS.tmp$/d' SHA256SUMS.tmp > SHA256SUMS; rm SHA256SUMS.tmp; sha256sum -c SHA256SUMS)
+          (cd candidate; find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
           echo PLAYFORGE_251A_ANDROID_QEMU_VIRGL_BUILD_OK
       - name: Retain research candidate and source
         uses: actions/upload-artifact@v4

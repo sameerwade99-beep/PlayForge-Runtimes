@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ba59bf781185badbaaca8cd1f73373170c3e6dc1
+          ref: 91fedd8bf3f1b6e1a6546ba23facca1a064bf0c8
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:

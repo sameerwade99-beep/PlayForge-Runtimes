@@ -987,7 +987,8 @@ jobs:
             -global apic.vapic=off -kernel "$fixture/bzImage" -initrd "$work/gui187-bootstrap.cpio.gz" \
             -drive "file=$disk,format=raw,if=ide" -append "console=ttyS0 rdinit=/init panic=1" \
             > "$log" 2>&1 || { tail -n 100 "$log"; exit 1; }
-          tail -n 30 "$log"
+          grep -E "^PLAYFORGE_VM_|^PF250C_|^PF249_D3D11_|^PF254_WINE_(RGBA_BEGIN|RGBA_END|GUEST_COMPLETE)" "$log" || true
+          tail -n 8 "$log"
           if e2fsck -p "$disk"; then :; else rc=$?; test "$rc" -eq 1; fi
           e2fsck -fn "$disk"
           for name in d3d11-rgba.bin d3d11-proof.txt d3d11-virgl.log pf250c-xorg.log pf250c-glx.log; do
@@ -999,9 +1000,21 @@ jobs:
           import base64,hashlib,json,pathlib,re,sys
           p=pathlib.Path(sys.argv[1])
           s=(p/"gui173-guest.log").read_text(errors="replace").replace("\r","")
-          lines=s.splitlines()
+          # Serial console can append a kernel printk to an otherwise valid VM marker.
+          # Match the same narrowly scoped suffix accepted by the validated 250C workflow.
+          s=re.sub(r'\x1b\[\?25[lh]','',s)
+          lines=[]
+          for line in s.splitlines():
+              m=re.fullmatch(r"(PLAYFORGE_VM_[A-Z0-9_]+)(?:\[\s*\d+\.\d+\]\s+[^\r\n]*)?",line)
+              lines.append(m.group(1) if m else line)
+              if m and m.group(1)!=line:
+                  print("PF254_SERIAL_MARKER_NORMALIZED",repr(line))
           required=["PLAYFORGE_VM_ROOT_DISK_MOUNT_OK","PLAYFORGE_VM_WINE_VERSION_OK","PLAYFORGE_VM_WINE_PREFIX_OK","PLAYFORGE_VM_PE64_ARITHMETIC_OK","PF249_D3D11_GUEST_READBACK_OK","PF250C_DRM_MODULES_LOADED","PF250C_DRM_READY","PF250C_GLX_VIRGL_OK","PF250C_WINE_VIRGL_DRAW_OK","PF254_WINE_RGBA_BEGIN","PF254_WINE_RGBA_END","PF254_WINE_GUEST_COMPLETE","PLAYFORGE_VM_WINE_FIXED_TESTS_OK"]
-          assert all(lines.count(x)==1 for x in required),[(x,lines.count(x)) for x in required]
+          missing=[(x,lines.count(x)) for x in required if lines.count(x)!=1]
+          if missing:
+              print("PF254_REQUIRED_MARKER_MISMATCH",missing,flush=True)
+              print("PF254_RAW_VM_MARKERS",[(i,repr(x)) for i,x in enumerate(s.splitlines()) if "PLAYFORGE_VM_" in x or "PE64" in x],flush=True)
+          assert not missing,missing
           assert [lines.index(x) for x in required]==sorted(lines.index(x) for x in required)
           assert "reboot: Power down" in s
           assert not re.search(r"Kernel panic|Oops:|BUG: unable to handle page fault|PLAYFORGE_VM_WINE_FAILED|No space left on device|PF250C_MODULE_LOAD_FAILED",s,re.I)

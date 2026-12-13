@@ -1,0 +1,251 @@
+name: Research 262D2 - direct compact preloader link
+on:
+  push:
+    branches: [research-262d-preloader-elf-review]
+    paths: ['.github/workflows/research-262d2-preloader-direct-link.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: research-262d2-preloader-direct-link
+  cancel-in-progress: false
+jobs:
+  feasibility:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d23ea3f5bd2a7fa9166ca1e62ed11c3a206e7a41
+          persist-credentials: false
+      - name: Retrieve normalized native package
+        uses: actions/download-artifact@v4
+        with:
+          name: research-262b-normalized-native-candidate
+          run-id: 49168131784
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/262b
+      - name: Verify normalized package before deriving path contract
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/262b"; sha256sum --strict -c SHA256SUMS)
+          test -s "$RUNNER_TEMP/262b/linkage.json"
+      - name: Install host build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential flex bison clang lld llvm gcc-mingw-w64-x86-64 pkg-config patchelf
+      - name: Acquire upstream Wine 11.0 release source and record provenance
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/wine-source" "$RUNNER_TEMP/report" "$RUNNER_TEMP/wine-host" "$RUNNER_TEMP/wine-android"
+          git -C "$RUNNER_TEMP/wine-source" init
+          git -C "$RUNNER_TEMP/wine-source" fetch --depth=1 https://github.com/wine-mirror/wine.git refs/tags/wine-11.0
+          git -C "$RUNNER_TEMP/wine-source" checkout --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/wine-source" rev-parse HEAD | tee "$RUNNER_TEMP/report/wine-source-commit.txt"
+          test "$(cat "$RUNNER_TEMP/report/wine-source-commit.txt")" = db11d0fe6a169c457e23d007e20404643d067aa8
+          cat "$RUNNER_TEMP/wine-source/VERSION" | tee "$RUNNER_TEMP/report/wine-version.txt"
+          grep -q 'version 11.0' "$RUNNER_TEMP/report/wine-version.txt"
+          test -f "$RUNNER_TEMP/wine-source/configure"
+      - name: Apply scoped Android PE mapping candidate and preserve diff
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/review-pe-loader-259c.py "$RUNNER_TEMP/wine-source"
+          git -C "$RUNNER_TEMP/wine-source" diff --check
+          test "$(git -C "$RUNNER_TEMP/wine-source" diff --name-only)" = dlls/ntdll/unix/virtual.c
+          git -C "$RUNNER_TEMP/wine-source" diff > "$RUNNER_TEMP/report/259c-candidate.patch"
+          test -s "$RUNNER_TEMP/report/259c-candidate.patch"
+          cp .github/scripts/review-pe-loader-259c.py "$RUNNER_TEMP/report/"
+          python3 .github/scripts/review-pe-runtime-260a.py "$RUNNER_TEMP/wine-source"
+          git -C "$RUNNER_TEMP/wine-source" diff --check
+          test "$(git -C "$RUNNER_TEMP/wine-source" diff --name-only | LC_ALL=C sort | paste -sd,)" = dlls/ntdll/unix/virtual.c,loader/main.c
+          git -C "$RUNNER_TEMP/wine-source" diff > "$RUNNER_TEMP/report/260a-complete.patch"
+          cp .github/scripts/review-pe-runtime-260a.py "$RUNNER_TEMP/report/"
+          python3 .github/scripts/review-android-path-contract-262c.py "$RUNNER_TEMP/wine-source" "$RUNNER_TEMP/262b/linkage.json"
+          git -C "$RUNNER_TEMP/wine-source" diff --check
+          test "$(git -C "$RUNNER_TEMP/wine-source" diff --name-only | LC_ALL=C sort | paste -sd,)" = dlls/ntdll/unix/loader.c,dlls/ntdll/unix/virtual.c,loader/main.c
+          git -C "$RUNNER_TEMP/wine-source" diff > "$RUNNER_TEMP/report/262c-complete.patch"
+          cp .github/scripts/review-android-path-contract-262c.py "$RUNNER_TEMP/report/"
+      - name: Verify Android NDK ARM64 compilation baseline
+        run: |
+          set -euo pipefail
+          version=27.2.12479018
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk" && test -d "$sdk" || { echo "Android SDK missing"; exit 1; }
+          ndk="$sdk/ndk/$version"
+          compiler_rel=toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang
+          # Prefer the requested NDK; otherwise use an already installed, usable SDK NDK.
+          if [ ! -x "$ndk/$compiler_rel" ]; then
+            echo "Requested NDK $version unavailable; inspecting preinstalled NDKs."
+            if [ -d "$sdk/ndk" ]; then
+              while IFS= read -r candidate; do
+                if [ -x "$candidate/$compiler_rel" ] && [ -s "$candidate/source.properties" ]; then
+                  ndk="$candidate"
+                  break
+                fi
+              done < <(find "$sdk/ndk" -mindepth 1 -maxdepth 1 -type d | sort -Vr)
+            fi
+          fi
+          # Install only if no usable preinstalled NDK exists, using an absolute SDK tool path.
+          if [ ! -x "$ndk/$compiler_rel" ]; then
+            manager="$(command -v sdkmanager || true)"
+            if [ -z "$manager" ] && [ -d "$sdk/cmdline-tools" ]; then
+              manager="$(find "$sdk/cmdline-tools" -type f -path "*/bin/sdkmanager" | sort -V | tail -1)"
+            fi
+            test -n "$manager" && test -x "$manager" || { echo "No usable preinstalled NDK or sdkmanager found under $sdk"; exit 127; }
+            "$manager" --sdk_root="$sdk" "ndk;$version"
+            ndk="$sdk/ndk/$version"
+          fi
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$bin/aarch64-linux-android28-clang"
+          test -s "$ndk/source.properties"
+          printf "Requested NDK: %s\nSelected NDK: %s\n" "$version" "$(basename "$ndk")" | tee "$RUNNER_TEMP/report/ndk-selection.txt"
+          "$bin/aarch64-linux-android28-clang" --version | tee "$RUNNER_TEMP/report/ndk-compiler-version.txt"
+          echo "WINE_NDK_BIN=$bin" >> "$GITHUB_ENV"
+          cat "$ndk/source.properties" | tee "$RUNNER_TEMP/report/ndk-version.txt"
+          printf '#include <unistd.h>\nint main(void){return sysconf(_SC_PAGESIZE)>0?0:1;}\n' > "$RUNNER_TEMP/ndk-probe.c"
+          "$bin/aarch64-linux-android28-clang" "$RUNNER_TEMP/ndk-probe.c" -o "$RUNNER_TEMP/ndk-probe"
+          readelf -W -h -l -d "$RUNNER_TEMP/ndk-probe" | tee "$RUNNER_TEMP/report/ndk-probe-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/ndk-probe-elf.txt"
+          grep -q '/system/bin/linker64' "$RUNNER_TEMP/report/ndk-probe-elf.txt"
+          echo PLAYFORGE_ANDROID_NDK_ABI_OK
+      - name: Build upstream Wine host tools
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wine-host"
+          "$RUNNER_TEMP/wine-source/configure" --enable-win64 --disable-tests --without-x --without-freetype 2>&1 | tee "$RUNNER_TEMP/report/host-configure.log"
+          make -j2 __tooldeps__ 2>&1 | tee "$RUNNER_TEMP/report/host-tools.log"
+          test -x tools/makedep
+          test -x tools/winebuild/winebuild
+          echo PLAYFORGE_WINE_HOST_TOOLS_OK
+      - name: Configure Wine for Android ARM64 Bionic
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wine-android"
+          export CC="$WINE_NDK_BIN/aarch64-linux-android28-clang"
+          export CXX="$WINE_NDK_BIN/aarch64-linux-android28-clang++"
+          export AR="$WINE_NDK_BIN/llvm-ar"
+          export RANLIB="$WINE_NDK_BIN/llvm-ranlib"
+          export STRIP="$WINE_NDK_BIN/llvm-strip"
+          # Scoped compile-only candidate. No Android policy changes or device execution.
+          "$RUNNER_TEMP/wine-source/configure" --host=aarch64-linux-android \
+            --with-wine-tools="$RUNNER_TEMP/wine-host" --enable-archs=aarch64 \
+            --with-mingw=clang --disable-tests --without-x --without-freetype \
+            2>&1 | tee "$RUNNER_TEMP/report/android-configure.log"
+          echo PLAYFORGE_WINE_ANDROID_CONFIGURE_OK
+      - name: Compile upstream preloader with original configure flags
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wine-android"
+          d="$RUNNER_TEMP/report"
+          grep -E '^(WINEPRELOADER_LDFLAGS|WINELOADER_PROGRAMS)[[:space:]]*=' Makefile | tee "$d/preloader-config-flags.txt"
+          grep -n '^#define HAVE_WINE_PRELOADER' include/config.h | tee -a "$d/preloader-config-flags.txt"
+          make -j2 loader/wine-preloader 2>&1 | tee "$d/preloader-original-build.log"
+          test -s loader/wine-preloader
+          stat -c 'logical_bytes=%s allocated_blocks=%b block_bytes=%B' loader/wine-preloader | tee "$d/preloader-original-stat.txt"
+          readelf -W -h -l -S -d -r loader/wine-preloader > "$d/preloader-original-elf.txt"
+          sha256sum loader/wine-preloader | tee "$d/preloader-original.sha256"
+      - name: Directly link compact static PIE from original objects
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wine-android"
+          d="$RUNNER_TEMP/report"
+          # Preserve the original evidence. Only test a normal toolchain link
+          # mode; the preloader C code, reservation logic and app gate stay intact.
+          mv loader/wine-preloader loader/wine-preloader.original
+          rc=0
+          sha256sum loader/preloader.o loader/preloader_mac.o > "$d/preloader-object.sha256"
+          compiler="$WINE_NDK_BIN/aarch64-linux-android28-clang"
+          args=(-nostartfiles -nodefaultlibs -static-pie -Wl,-z,max-page-size=16384,-z,noexecstack -Wl,-e,_start -o loader/wine-preloader loader/preloader.o loader/preloader_mac.o)
+          printf '%q ' "$compiler" "${args[@]}" | tee "$d/preloader-direct-command.txt"
+          printf '\n' | tee -a "$d/preloader-direct-command.txt"
+          "$compiler" -### "${args[@]}" > "$d/preloader-driver-trace.txt" 2>&1
+          cat "$d/preloader-driver-trace.txt"
+          ! grep -q -- '0x7d400000' "$d/preloader-driver-trace.txt"
+          "$compiler" "${args[@]}" > "$d/preloader-pie-build.log" 2>&1 || rc=$?
+          sha256sum -c "$d/preloader-object.sha256"
+          cat "$d/preloader-pie-build.log"
+          printf 'PF262D_STATIC_PIE_LINK_EXIT=%s\n' "$rc" | tee "$d/preloader-pie-status.txt"
+          if [ "$rc" -eq 0 ] && [ -s loader/wine-preloader ]; then
+            stat -c 'logical_bytes=%s allocated_blocks=%b block_bytes=%B' loader/wine-preloader | tee "$d/preloader-pie-stat.txt"
+            readelf -W -h -l -S -d -r loader/wine-preloader > "$d/preloader-pie-elf.txt"
+            sha256sum loader/wine-preloader | tee "$d/preloader-pie.sha256"
+          fi
+      - name: Compare ELF layout and retain only small reviewed candidates
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/wine-android" "$RUNNER_TEMP/report" <<'PY'
+          import hashlib,json,pathlib,struct,sys,shutil,subprocess,re
+          root,report=map(pathlib.Path,sys.argv[1:])
+          def inspect(p):
+              st=p.stat()
+              with p.open("rb") as f:
+                  h=f.read(64)
+                  assert h[:6]==b"\x7fELF\x02\x01" and struct.unpack_from("<H",h,18)[0]==183
+                  typ=struct.unpack_from("<H",h,16)[0]
+                  entry,phoff=struct.unpack_from("<QQ",h,24)
+                  entsize,count=struct.unpack_from("<HH",h,54)
+                  assert entsize==56 and 0<count<128
+                  f.seek(phoff)
+                  ph=[struct.unpack("<IIQQQQQQ",f.read(56)) for _ in range(count)]
+              loads=[]
+              for t,flags,off,va,pa,filesz,memsz,align in ph:
+                  if t!=1: continue
+                  loads.append(dict(offset=off,vaddr=va,file_bytes=filesz,memory_bytes=memsz,flags=flags,alignment=align))
+              assert loads
+              gaps=[]
+              end=0
+              for p0 in sorted(loads,key=lambda r:r["offset"]):
+                  gaps.append(max(0,p0["offset"]-end))
+                  end=max(end,p0["offset"]+p0["file_bytes"])
+              problems=[]
+              if any(x["flags"]&3==3 for x in loads): problems.append("WRITABLE_EXECUTABLE_LOAD")
+              if any(t==0x6474e551 and flags&1 for t,flags,*_ in ph): problems.append("EXECUTABLE_STACK")
+              if any(t==3 for t,*_ in ph): problems.append("UNEXPECTED_INTERPRETER")
+              if any(x["offset"]+x["file_bytes"]>st.st_size or x["file_bytes"]>x["memory_bytes"] for x in loads): problems.append("SEGMENT_BOUNDS")
+              if any(x["alignment"]<4096 or (x["offset"]-x["vaddr"])%max(1,x["alignment"]) for x in loads): problems.append("SEGMENT_ALIGNMENT")
+              if not any(x["flags"]&1 and x["vaddr"]<=entry<x["vaddr"]+x["memory_bytes"] for x in loads): problems.append("ENTRY_OUTSIDE_EXEC_LOAD")
+              return dict(file_bytes=st.st_size,allocated_bytes=st.st_blocks*512,elf_type=typ,entry=entry,load_segments=loads,largest_file_gap=max(gaps),problems=problems)
+          result={"original":inspect(root/"loader/wine-preloader.original"),"scope":"Static ELF and linker comparison only. No Android execution or reservation validation."}
+          p=root/"loader/wine-preloader"
+          rc=int((report/"preloader-pie-status.txt").read_text().strip().split("=")[1])
+          result["static_pie_link_exit"]=rc
+          if rc==0 and p.is_file():
+              result["static_pie"]=inspect(p)
+              c=result["static_pie"]
+              c["sha256"]=hashlib.sha256(p.read_bytes()).hexdigest() if c["file_bytes"]<=16*1024*1024 else None
+              original_sha=(report/"preloader-original.sha256").read_text().split()[0]
+              c["different_from_original"]=bool(c["sha256"] and c["sha256"]!=original_sha)
+              rel=subprocess.check_output(["readelf","-W","-r",str(p)],text=True)
+              dyn=subprocess.check_output(["readelf","-W","-d",str(p)],text=True)
+              # Freestanding entry has no general-purpose relocation runtime.
+              # Reject any dynamic dependencies or relocations conservatively.
+              c["relocations_present"]=bool(re.search(r"\bR_AARCH64_",rel))
+              c["needed_present"]="(NEEDED)" in dyn
+              c["dynamic_relocation_tags"]=bool(re.search(r"\((?:RELA?|RELR|JMPREL|TEXTREL|ANDROID_REL[A]?)\)",dyn))
+              if c["elf_type"]==3 and c["file_bytes"]<=16*1024*1024 and not c["problems"] and c["different_from_original"] and not c["relocations_present"] and not c["needed_present"] and not c["dynamic_relocation_tags"]:
+                  shutil.copyfile(p,report/"preloader-static-pie.unexecuted")
+                  (report/"preloader-static-pie.unexecuted").chmod(0o600)
+                  print("PF262D2_COMPACT_STATIC_PIE_METADATA_OK")
+              else:
+                  print("PF262D2_COMPACT_STATIC_PIE_NOT_APPROVED")
+          (report/"preloader-comparison.json").write_text(json.dumps(result,indent=2)+"\n")
+          print(json.dumps(result,indent=2))
+          print("PF262D2_DIRECT_LINK_REVIEW_COMPLETE")
+          PY
+          git -C "$RUNNER_TEMP/wine-source" diff --name-only | tee "$RUNNER_TEMP/report/source-modifications.txt"
+          ! grep -q '^loader/preloader.c$' "$RUNNER_TEMP/report/source-modifications.txt"
+          printf '%s\n' 'No APK or runtime execution; no preloader reservation code, Android security policy or application gate changes. Static PIE linker success, if any, is not Android compatibility.' > "$RUNNER_TEMP/report/SCOPE.txt"
+      - name: Preserve diagnostic logs including failed configure
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/report"
+          for variant in host android; do
+            path="$RUNNER_TEMP/wine-$variant/config.log"
+            if [ -f "$path" ]; then cp "$path" "$RUNNER_TEMP/report/$variant-config.log"; fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: research-262d2-preloader-direct-link-report
+          path: ${{ runner.temp }}/report/
+          retention-days: 14

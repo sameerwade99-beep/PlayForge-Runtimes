@@ -75,8 +75,14 @@ for row in rows:
     if lib:
         assert leaf(row).endswith(".so")
         args.extend(["--set-soname",p.name])
+    # Preserve the strictest original PT_LOAD alignment during metadata growth.
+    page_size=max(x["align"] for x in before_loads)
+    assert page_size>=4096 and page_size & (page_size-1)==0
+    print("PF262B2_PATCH_PAGE_SIZE",p.name,page_size,flush=True)
     if args:
-        subprocess.run(["patchelf","--page-size","4096",*args,str(p)],check=True)
+        subprocess.run(["patchelf","--page-size",str(page_size),*args,str(p)],check=True)
+    (reports/(p.name+".before.txt")).write_text(before)
+    (reports/(p.name+".after.txt")).write_text(call("readelf","-W","-h","-l","-d",str(p)))
     after,after_loads=check_elf(p)
     expected=[mapping.get(n,n) for n in deps]
     assert sorted(needed(p))==sorted(expected),p.name
@@ -87,6 +93,7 @@ for row in rows:
         assert "/system/bin/linker64" in after
         assert sha(p)==sha(old),"Unexpected loader/server mutation"
     assert min(x["align"] for x in after_loads)>=min(x["align"] for x in before_loads),p.name
+    assert max(x["align"] for x in after_loads)>=page_size,p.name
     p.chmod(0o600)
     (reports/(p.name+".before.txt")).write_text(before)
     (reports/(p.name+".after.txt")).write_text(after)

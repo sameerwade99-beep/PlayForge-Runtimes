@@ -1,0 +1,230 @@
+name: Research 256A - controlled VirGL capability comparison
+on:
+  push:
+    branches: [research-256a-virgl-capability-ab]
+    paths: ['.github/workflows/research-256a-virgl-capability-ab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    steps:
+      - name: Retrieve exact Wine 11 fixture with bounded download retries
+        timeout-minutes: 18
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/report" "$RUNNER_TEMP/wine-fixture"
+          zip="$RUNNER_TEMP/wine-fixture-170.zip"
+          api="https://api.github.com/repos/sameerwade99-beep/PlayForge-Runtimes/actions/artifacts/16065120557/zip"
+          expected=e50010dc92e617e6b5614cc999fc331822c65d2a7aaa31fc910d9fdad8136569
+          bytes=1470471246
+          gh api repos/sameerwade99-beep/PlayForge-Runtimes/actions/artifacts/16065120557 > "$RUNNER_TEMP/report/249-fixture-artifact.json"
+          jq -e --arg digest "sha256:$expected" --argjson bytes "$bytes" '.id==16065120557 and .name=="wine11-170-android-raw-fixture" and .expired==false and .digest==$digest and .size_in_bytes==$bytes and .workflow_run.id==47829364769' "$RUNNER_TEMP/report/249-fixture-artifact.json"
+          ok=0
+          for attempt in 1 2 3; do
+            echo "Wine fixture download attempt $attempt of 3"
+            rm -f -- "$zip"
+            if curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 300 --speed-limit 32768 --speed-time 45 --max-filesize "$bytes" --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' --output "$zip" "$api" &&
+               test "$(stat -c %s "$zip")" = "$bytes" &&
+               echo "$expected  $zip" | sha256sum -c -; then
+              ok=1
+              break
+            fi
+            echo "::warning::Download attempt $attempt did not pass size and hash verification"
+            sleep 5
+          done
+          test "$ok" = 1
+          unzip -q "$zip" -d "$RUNNER_TEMP/wine-fixture"
+          (cd "$RUNNER_TEMP/wine-fixture"; sha256sum -c BUNDLE_SHA256SUMS)
+          rm -- "$zip"
+          echo PLAYFORGE_249_WINE_FIXTURE_DOWNLOAD_VERIFIED
+      - name: Install host build tools and record package versions
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build meson pkg-config python3-venv python3-mako libglib2.0-dev libpixman-1-dev zlib1g-dev libfdt-dev libffi-dev libepoxy-dev libegl1-mesa-dev libgbm-dev libvirglrenderer-dev libsdl2-dev libdrm-dev mesa-utils libgl1-mesa-dri xvfb xauth zstd curl xz-utils e2fsprogs
+          dpkg-query -W libvirglrenderer-dev libepoxy-dev libgl1-mesa-dri | tee "$RUNNER_TEMP/report/host-packages.tsv"
+      - name: Retrieve exact 255C portable guest and 252A corresponding source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=sameerwade99-beep/PlayForge-Runtimes
+          fetch() {
+            local run="$1" commit="$2" id="$3" bytes="$4" hash="$5" dest="$6"
+            mkdir -p "$dest"
+            gh api "repos/$repo/actions/runs/$run" > "$dest/run.json"
+            jq -e --arg c "$commit" '.head_sha==$c and .conclusion=="success"' "$dest/run.json"
+            gh api "repos/$repo/actions/artifacts/$id" > "$dest/artifact.json"
+            jq -e --argjson i "$id" --argjson r "$run" --argjson b "$bytes" --arg h "sha256:$hash" '.id==$i and .workflow_run.id==$r and .size_in_bytes==$b and .digest==$h and .expired==false' "$dest/artifact.json"
+            curl -fL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 20 --max-time 300 --max-filesize "$bytes" -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$repo/actions/artifacts/$id/zip" -o "$dest.zip"
+            test "$(stat -c %s "$dest.zip")" = "$bytes"
+            echo "$hash  $dest.zip" | sha256sum -c -
+            unzip -q "$dest.zip" -d "$dest"
+            (cd "$dest"; sha256sum --strict -c SHA256SUMS)
+            rm "$dest.zip"
+          }
+          fetch 49119101516 585bebabf1e110d05099d9548e59c69cce1ff845 16678043832 17370522 474b290cc83a979de8b99b9f6a88499463ce8fdc4df968f907e1ab23a4fb4993 "$RUNNER_TEMP/pf255c"
+          fetch 49096694077 2c57ca2fa842c3ef2cf4dbe01b116bb6abf51466 16668708322 179866870 2ffb387cc8c82f391252c9e38a39e5a152142dffaf8b9c07fbe78f9f18481dd2 "$RUNNER_TEMP/pf252a"
+          p="$RUNNER_TEMP/pf255c"
+          echo "39cfc0005589ead3c04a438525152b06067ee0dcf178053a4e74d30ec2c21c1e  $p/gui187-bootstrap.cpio.gz" | sha256sum -c -
+          echo "1098d6c1ffe5069f7869f1b825ee662fd75895e60d5c28863985a46dc4e1a634  $p/250c-d3d11-rgba.bin" | sha256sum -c -
+          jq -e '.feature_level=="10_1" and .shader_model=="4_1" and .android_gpu_acceleration_verified==false' "$p/255c-portable-manifest.json"
+          mkdir -p "$RUNNER_TEMP/pf256src"
+          tar -xJf "$RUNNER_TEMP/pf252a/corresponding-source.tar.xz" -C "$RUNNER_TEMP/pf256src" graphics250d/src/virglrenderer-1.0.0
+          cp "$RUNNER_TEMP/pf252a/252a-dual-source.patch" "$RUNNER_TEMP/report/"
+          cp "$p/255c-portable-manifest.json" "$RUNNER_TEMP/report/"
+      - name: Build two same-source host renderer variants with only the 252A suppression changed
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/pf256src/graphics250d/src/virglrenderer-1.0.0"
+          cp -a "$src" "$RUNNER_TEMP/pf256-control"
+          cp -a "$src" "$RUNNER_TEMP/pf256-masked"
+          python3 - "$RUNNER_TEMP/pf256-masked/src/vrend_renderer.c" <<'PY'
+          import pathlib,re,sys
+          p=pathlib.Path(sys.argv[1]);s=p.read_text()
+          s,n=re.subn(r'#ifdef __ANDROID__(?=\s+if \(feature_id == feat_dual_src_blend\))','#if 1',s)
+          assert n==2,n
+          p.write_text(s)
+          PY
+          diff -u "$RUNNER_TEMP/pf256-control/src/vrend_renderer.c" "$RUNNER_TEMP/pf256-masked/src/vrend_renderer.c" > "$RUNNER_TEMP/report/256a-only-variable.patch" || test "$?" = 1
+          for mode in control masked; do
+            meson setup "$RUNNER_TEMP/virgl-$mode-build" "$RUNNER_TEMP/pf256-$mode" --prefix "$RUNNER_TEMP/virgl-$mode" --libdir lib --buildtype release -Dplatforms=egl -Ddrm=disabled -Dvenus=false -Dvideo=false -Dtests=false > "$RUNNER_TEMP/report/256a-$mode-configure.log" 2>&1 || { cat "$RUNNER_TEMP/report/256a-$mode-configure.log"; exit 1; }
+            ninja -C "$RUNNER_TEMP/virgl-$mode-build" -j2 install > "$RUNNER_TEMP/report/256a-$mode-build.log" 2>&1 || { tail -100 "$RUNNER_TEMP/report/256a-$mode-build.log"; exit 1; }
+            test -e "$RUNNER_TEMP/virgl-$mode/lib/libvirglrenderer.so.1"
+            sha256sum "$RUNNER_TEMP/virgl-$mode/lib/libvirglrenderer.so.1" > "$RUNNER_TEMP/report/256a-$mode-library.sha256"
+          done
+          ! cmp -s "$RUNNER_TEMP/virgl-control/lib/libvirglrenderer.so.1" "$RUNNER_TEMP/virgl-masked/lib/libvirglrenderer.so.1"
+          strings "$RUNNER_TEMP/virgl-masked/lib/libvirglrenderer.so.1" | grep -F PF252A_DUAL_SRC_BLEND_DISABLED > "$RUNNER_TEMP/report/256a-masked-marker.txt"
+      - name: Acquire pinned upstream QEMU source
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 https://download.qemu.org/qemu-11.1.4.tar.xz -o qemu-11.1.4.tar.xz
+          echo '2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458  qemu-11.1.4.tar.xz' | sha256sum -c -
+          test "$(stat -c %s qemu-11.1.4.tar.xz)" = 141844288
+          tar -xJf qemu-11.1.4.tar.xz
+          test "$(cat qemu-11.1.4/VERSION)" = 11.1.4
+          printf '%s\n' 'QEMU 11.1.4 fixed research baseline, not a production release' 'https://download.qemu.org/qemu-11.1.4.tar.xz' '2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458' 'https://dev.freshports.org/emulators/qemu/' > report/source.txt
+      - name: Configure native ARM64 TCG with matching coroutine settings
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/qemu-build"
+          cd "$RUNNER_TEMP/qemu-build"
+          "$RUNNER_TEMP/qemu-11.1.4/configure" \
+            --target-list=x86_64-softmmu --enable-tcg --disable-tcg-interpreter \
+            --disable-kvm --with-coroutine=sigaltstack --disable-coroutine-pool --disable-docs --disable-gtk --enable-sdl --enable-opengl --enable-virglrenderer \
+            --disable-vnc --disable-slirp --disable-werror \
+            2>&1 | tee "$RUNNER_TEMP/report/configure.log"
+          if grep -Eq '^#define CONFIG_(TCG_INTERPRETER|KVM|COROUTINE_POOL)( 1)?$' config-host.h; then
+            echo 'Unexpected acceleration or coroutine configuration'
+            exit 1
+          fi
+          cp config-host.h "$RUNNER_TEMP/report/config-host.h"
+          echo PLAYFORGE_NATIVE_TCG_CONFIG_OK
+      - name: Build ARM64 native TCG host emulator
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-build"
+          ninja -j2 qemu-system-x86_64 > "$RUNNER_TEMP/report/build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/build.log"; exit 1; }
+          if grep -F 'tcg/tci.c' compile_commands.json >/dev/null; then exit 1; fi
+          grep -F 'tcg/tcg.c' compile_commands.json >/dev/null
+          grep -F 'coroutine-sigaltstack.c' compile_commands.json >/dev/null
+          readelf -W -h -l -d qemu-system-x86_64 > "$RUNNER_TEMP/report/host-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/host-elf.txt"
+          ./qemu-system-x86_64 --version | tee "$RUNNER_TEMP/report/version.txt"
+          grep -E '^QEMU emulator version 11\.1\.4([[:space:]]|$)' "$RUNNER_TEMP/report/version.txt"
+          sha256sum qemu-system-x86_64 | tee "$RUNNER_TEMP/report/host.sha256"
+          ./qemu-system-x86_64 -device help > "$RUNNER_TEMP/report/qemu-devices.txt"
+          grep -F 'virtio-vga-gl' "$RUNNER_TEMP/report/qemu-devices.txt"
+          echo PLAYFORGE_NATIVE_TCG_ARM64_BUILD_OK
+      - name: Compare identical Wine guest and disk across stock control and masked renderer
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/wine-fixture"
+          report="$RUNNER_TEMP/report"
+          guest="$RUNNER_TEMP/pf255c"
+          qemu="$RUNNER_TEMP/qemu-build/qemu-system-x86_64"
+          (cd "$fixture"; sha256sum -c BUNDLE_SHA256SUMS)
+          echo "2e080b53d4af88a96215221e9a987735730ae9dbc558cb6df6432252bc36fa85  $fixture/wine-root.ext4.gz" | sha256sum -c -
+          export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe SDL_VIDEODRIVER=x11
+          xvfb-run -a glxinfo -B | tee "$report/256a-host-gl.txt"
+          grep -iq llvmpipe "$report/256a-host-gl.txt"
+          for mode in control masked; do
+            disk="$RUNNER_TEMP/256a-$mode.ext4"
+            gzip -dc "$fixture/wine-root.ext4.gz" | dd of="$disk" bs=4M conv=sparse status=none
+            test "$(stat -c %s "$disk")" = 8589934592
+            echo "467c81100a15d1ecbb103d47f9b2b9e945a76108f9b9a653d160ad039098ab6b  $disk" | sha256sum -c -
+            libs="$RUNNER_TEMP/virgl-$mode/lib"
+            LD_LIBRARY_PATH="$libs" ldd "$qemu" | tee "$report/256a-$mode-linkage.txt"
+            grep -F "$libs/libvirglrenderer.so.1" "$report/256a-$mode-linkage.txt"
+            log="$report/256a-$mode-guest.log"
+            rc=0
+            timeout -k 10 900 xvfb-run -a -s '-screen 0 1024x768x24 +extension GLX' env LD_LIBRARY_PATH="$libs" "$qemu" \
+              -no-user-config -L "$RUNNER_TEMP/qemu-11.1.4/pc-bios" -bios "$fixture/firmware/bios-256k.bin" \
+              -machine pc -accel tcg,thread=single -cpu max,vendor=GenuineIntel,family=6,model=60,stepping=3 -smp 1 -m 4096 \
+              -nodefaults -device virtio-vga-gl -display sdl,gl=es -monitor none -serial stdio -nic none -no-reboot \
+              -global apic.vapic=off -kernel "$fixture/bzImage" -initrd "$guest/gui187-bootstrap.cpio.gz" \
+              -drive "file=$disk,format=raw,if=ide" -append "console=ttyS0 rdinit=/init panic=1" > "$log" 2>&1 || rc=$?
+            printf '%s\n' "$rc" > "$report/256a-$mode-exit.txt"
+            grep -E 'Max (core|compat|GLES)|OpenGL (renderer|version)|PF255_FEATURE_REQUEST|PF255B_FEATURE|PF252A_DUAL|PF249_FAILED|PLAYFORGE_VM_WINE_FAILED|GL_RENDERER:' "$log" | tail -100 || true
+            if grep -Fxq PF254_WINE_GUEST_COMPLETE "$log" || grep -Fq PF254_WINE_GUEST_COMPLETE "$log"; then
+              debugfs -R "dump /home/pfprobe/pf250c/d3d11-rgba.bin $report/256a-$mode-disk-rgba.bin" "$disk" || true
+            fi
+            rm -- "$disk"
+          done
+          (cd "$fixture"; sha256sum -c BUNDLE_SHA256SUMS)
+      - name: Independently classify A/B results without treating a failed draw as success
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/report" "$RUNNER_TEMP/pf255c" <<'PY'
+          import base64,hashlib,json,pathlib,re,sys
+          p,g=map(pathlib.Path,sys.argv[1:])
+          ref=(g/"250c-d3d11-rgba.bin").read_bytes()
+          assert len(ref)==16384
+          results={}
+          required=["PLAYFORGE_VM_ROOT_DISK_MOUNT_OK","PLAYFORGE_VM_WINE_VERSION_OK","PLAYFORGE_VM_WINE_PREFIX_OK","PLAYFORGE_VM_PE64_ARITHMETIC_OK","PF249_D3D11_GUEST_READBACK_OK","PF250C_DRM_MODULES_LOADED","PF250C_DRM_READY","PF250C_GLX_VIRGL_OK","PF255B_FEATURE_10_1_CONFIRMED","PF250C_WINE_VIRGL_DRAW_OK","PF254_WINE_RGBA_BEGIN","PF254_WINE_RGBA_END","PF254_WINE_GUEST_COMPLETE","PLAYFORGE_VM_WINE_FIXED_TESTS_OK"]
+          for mode in ("control","masked"):
+              text=(p/f"256a-{mode}-guest.log").read_text(errors="replace")
+              text=re.sub(r"\x1b\[\?25[lh]","",text)
+              lines=[re.sub(r"^(PLAYFORGE_VM_[A-Z0-9_]+)\[\s*\d+\.\d+\]\s+[^\r\n]*$",r"\1",x.strip()) for x in text.splitlines()]
+              features=re.findall(r"^PF255_FEATURE_REQUEST=([0-9a-f]{4}) HRESULT=0x([0-9a-f]{8}) RETURNED=([0-9a-f]{4})$",text,re.M|re.I)
+              # splitlines handles CRLF; retry on the normalized serial stream.
+              if len(features)!=6:
+                  features=re.findall(r"^PF255_FEATURE_REQUEST=([0-9a-f]{4}) HRESULT=0x([0-9a-f]{8}) RETURNED=([0-9a-f]{4})$","\n".join(lines),re.M|re.I)
+              raw=b""
+              if lines.count("PF254_WINE_RGBA_BEGIN")==lines.count("PF254_WINE_RGBA_END")==1:
+                  i,j=lines.index("PF254_WINE_RGBA_BEGIN"),lines.index("PF254_WINE_RGBA_END")
+                  try:
+                      payload=lines[i+1:j]
+                      if 1<len(payload)<400 and all(re.fullmatch(r"[A-Za-z0-9+/=]{1,76}",x) for x in payload):
+                          raw=base64.b64decode("".join(payload),validate=True)
+                  except ValueError: pass
+              disk=p/f"256a-{mode}-disk-rgba.bin"
+              ordered=all(lines.count(x)==1 for x in required) and [lines.index(x) for x in required]==sorted(lines.index(x) for x in required)
+              renderers=[x for x in lines if "trace:d3d:" in x and "GL_RENDERER:" in x]
+              rc=int((p/f"256a-{mode}-exit.txt").read_text())
+              ok=rc==0 and ordered and raw==ref and disk.is_file() and disk.read_bytes()==ref and len(features)==6 and bool(renderers) and all("virgl" in x.lower() for x in renderers) and "reboot: Power down" in text and "PLAYFORGE_VM_WINE_FAILED" not in text
+              results[mode]={"exit":rc,"features":features,"desktop_gl":[x for x in lines if x.startswith(("Max core profile version:","Max compat profile version:","OpenGL version string:","OpenGL ES profile version string:"))],"mask_marker":"PF252A_DUAL_SRC_BLEND_DISABLED" in text,"ordered_proof":ordered,"exact_pixels":raw==ref,"draw_ok":ok,"rgba_sha256":hashlib.sha256(raw).hexdigest(),"failure_lines":[x for x in lines if "PF249_FAILED" in x or "PLAYFORGE_VM_WINE_FAILED" in x][-8:]}
+          result={"scope":"Controlled host software-rendered A/B, not Android GPU proof","android_gpu_acceleration_verified":False,"results":results}
+          (p/"256a-comparison.json").write_text(json.dumps(result,indent=2)+"\n")
+          print("PLAYFORGE_256A_AB_RESULT",json.dumps(result),flush=True)
+          assert results["control"]["draw_ok"],"Control did not reproduce 255B; no causal conclusion"
+          assert not results["control"]["mask_marker"] and results["masked"]["mask_marker"],"Mask was not independently observed"
+          assert len(results["masked"]["features"])==6,"Masked run did not complete capability sweep"
+          print("PLAYFORGE_256A_COMPARISON_COMPLETE; masked draw success is reported separately")
+          PY
+      - name: Retain full A/B evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playforge-256a-virgl-capability-comparison
+          path: ${{ runner.temp }}/report/
+          if-no-files-found: error
+          retention-days: 14

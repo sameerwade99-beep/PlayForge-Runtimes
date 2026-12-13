@@ -1,0 +1,98 @@
+name: Research 265C - compact preloader ARM64 Linux handoff control
+on:
+  push:
+    branches: [research-265c-preloader-handoff-control]
+    paths: ['.github/workflows/research-265c-preloader-handoff-control.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  linux-control:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    steps:
+      - name: Retrieve exact reviewed compact preloader
+        uses: actions/download-artifact@v4
+        with:
+          name: research-262d2-preloader-direct-link-report
+          run-id: 49169510579
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/input
+      - name: Verify pinned preloader and compile fixed Linux handoff fixture
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/265c-report" "$RUNNER_TEMP/265c-control"
+          cd "$RUNNER_TEMP/265c-control"
+          d="$RUNNER_TEMP/265c-report"
+          src="$RUNNER_TEMP/input/preloader-static-pie.unexecuted"
+          echo "072d5b1700926cee9726831cdf94132f45952472adf0c2bd259b3d2072bf67cc  $src" | sha256sum -c -
+          test "$(stat -c %s "$src")" = 39368
+          test "$(uname -m)" = aarch64
+          getconf PAGESIZE | tee "$d/page-size.txt"
+          install -m 700 "$src" compact-preloader
+          readelf -W -h -l -d -r compact-preloader > "$d/preloader-elf.txt"
+          cat > fixture.c <<'C'
+          #include <stdio.h>
+          #include <string.h>
+          #include <stdint.h>
+          #include <stddef.h>
+          struct wine_preload_info { void *addr; size_t size; };
+          __attribute__((visibility("default"))) const struct wine_preload_info *wine_main_preload_info;
+          int main(int argc, char **argv) {
+              if(argc!=2) return 2;
+              if(!strcmp(argv[1],"direct")) {
+                  if(wine_main_preload_info) return 3;
+                  puts("PF265C_DIRECT_FIXTURE_OK");
+                  return 42;
+              }
+              if(strcmp(argv[1],"handoff")) return 4;
+              if(!wine_main_preload_info) return 5;
+              unsigned int count=0;
+              for(; count<8 && wine_main_preload_info[count].size; ++count) {
+                  printf("PF265C_RESERVATION addr=%p bytes=%zu\n",wine_main_preload_info[count].addr,wine_main_preload_info[count].size);
+              }
+              if(!count || count==8) return 6;
+              puts("PF265C_FIXED_ELF_HANDOFF_OK");
+              return 43;
+          }
+          C
+          cc -Wall -Wextra -Werror -fPIE -pie -Wl,--export-dynamic -Wl,-z,noexecstack fixture.c -o fixture
+          readelf -W -h -l -d --dyn-syms fixture > "$d/fixture-elf.txt"
+          grep -q 'wine_main_preload_info' "$d/fixture-elf.txt"
+          grep -q 'ld-linux-aarch64.so.1' "$d/fixture-elf.txt"
+          cp fixture.c "$d/"
+          sha256sum compact-preloader fixture > "$d/input.sha256"
+      - name: Compare direct and preloader entry on Linux only
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/265c-control"
+          d="$RUNNER_TEMP/265c-report"
+          ulimit -c 0
+          direct=0
+          timeout -k 2 10 env -i PATH=/usr/bin:/bin ./fixture direct > "$d/direct.log" 2>&1 || direct=$?
+          cat "$d/direct.log"
+          printf 'PF265C_DIRECT_EXIT=%s\n' "$direct" | tee "$d/results.txt"
+          test "$direct" = 42
+          grep -Fxq PF265C_DIRECT_FIXTURE_OK "$d/direct.log"
+          rc=0
+          timeout -k 2 10 env -i PATH=/usr/bin:/bin ./compact-preloader ./fixture handoff > "$d/handoff.log" 2>&1 || rc=$?
+          cat "$d/handoff.log"
+          printf 'PF265C_HANDOFF_EXIT=%s\n' "$rc" | tee -a "$d/results.txt"
+          sha256sum -c "$d/input.sha256"
+          if [ "$rc" = 43 ] && grep -Fxq PF265C_FIXED_ELF_HANDOFF_OK "$d/handoff.log"; then
+            echo PF265C_LINUX_HANDOFF_CONTROL_OK | tee -a "$d/results.txt"
+          else
+            echo PF265C_LINUX_HANDOFF_CONTROL_FAILED | tee -a "$d/results.txt"
+          fi
+          echo PF265C_ANDROID_STARTUP_UNVERIFIED | tee -a "$d/results.txt"
+          echo PF265C_WINEBOOT_NOT_AUTHORIZED | tee -a "$d/results.txt"
+          printf '%s\n' 'Bounded ARM64 Linux/glibc control only. No Android execution, no WineBoot or Windows execution, no APK modification or security policy changes. Handoff success does not establish Android Bionic linker compatibility or correctness of all reservation ranges.' > "$d/SCOPE.txt"
+          (cd "$d"; sha256sum *.txt *.log *.c *.sha256 > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: research-265c-preloader-handoff-report
+          path: ${{ runner.temp }}/265c-report/
+          if-no-files-found: warn
+          retention-days: 14

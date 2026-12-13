@@ -1,4 +1,4 @@
-name: Research 261B - fixed Windows PE execution controls
+name: Research 261B2 - synchronized Wine prefix and fixed PE controls
 on:
   push:
     branches: [research-261b-fixed-pe-control]
@@ -93,6 +93,7 @@ jobs:
           #!/usr/bin/env bash
           set -euo pipefail
           cd /report
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "PF261B2_CONTROL_FAILED exit=$rc"; for f in results.txt prefix.log registry-state.txt shutdown.log server-wait.log cmd.stdout cmd.stderr pe.stdout pe.stderr; do if [ -f "$f" ]; then echo "===== $f ====="; cat "$f"; fi; done; fi' EXIT
           sha256sum -c fixture.sha256
           export WINEPREFIX="$HOME/prefix" WINEARCH=win64
           wine --version | tee wine-version.txt
@@ -102,8 +103,29 @@ jobs:
           set -e
           printf 'PF261B_WINEBOOT_EXIT=%s\n' "$boot" | tee results.txt
           test "$boot" -eq 0
+          # WineBoot can return before the server persists registry files.
+          # Request ordinary Wine shutdown, then wait for the server to finish.
+          set +e
+          timeout -k 5 60 wineboot --shutdown > shutdown.log 2>&1
+          shutdown=$?
+          timeout -k 5 60 wineserver -w > server-wait.log 2>&1
+          server=$?
+          set -e
+          printf 'PF261B2_SHUTDOWN_EXIT=%s\nPF261B2_SERVER_WAIT_EXIT=%s\n' "$shutdown" "$server" | tee -a results.txt
+          {
+            for f in system.reg user.reg userdef.reg drive_c/windows/system32/cmd.exe; do
+              if [ -s "$WINEPREFIX/$f" ]; then
+                stat -c '%n %s bytes' "$WINEPREFIX/$f"
+              else
+                printf 'MISSING_OR_EMPTY %s\n' "$f"
+              fi
+            done
+          } | tee registry-state.txt
+          test "$shutdown" -eq 0
+          test "$server" -eq 0
           test -s "$WINEPREFIX/system.reg"
           test -s "$WINEPREFIX/user.reg"
+          test -s "$WINEPREFIX/drive_c/windows/system32/cmd.exe"
           echo PF261B_PREFIX_CREATED | tee -a results.txt
           set +e
           timeout -k 5 60 wine cmd /d /c 'echo PF261B_WINDOWS_CMD_OK' > cmd.stdout 2>cmd.stderr
@@ -121,7 +143,8 @@ jobs:
           tr -d '\r' < pe.stdout | grep -Fxq PF261B_FIXED_PE_OK
           sha256sum -c fixture.sha256
           echo PF261B_NATIVE_LINUX_WINDOWS_CONTROL_OK | tee -a results.txt
-          timeout 15 wineserver -w || wineserver -k
+          timeout -k 5 30 wineboot --shutdown >> shutdown.log 2>&1
+          timeout -k 5 30 wineserver -w >> server-wait.log 2>&1
           SH
           docker run --rm --network none --user "$(id -u):$(id -g)" \
             -e HOME=/tmp/pfhome -v "$d:/report" pf261b-control bash -euc '
@@ -139,7 +162,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: pf261b-native-control-${{ matrix.arch }}
+          name: pf261b2-native-control-${{ matrix.arch }}
           path: ${{ runner.temp }}/261b-report/
           if-no-files-found: error
           retention-days: 14

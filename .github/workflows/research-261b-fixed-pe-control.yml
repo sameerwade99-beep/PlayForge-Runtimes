@@ -1,0 +1,145 @@
+name: Research 261B - fixed Windows PE execution controls
+on:
+  push:
+    branches: [research-261b-fixed-pe-control]
+    paths: ['.github/workflows/research-261b-fixed-pe-control.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-control:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            uname: aarch64
+            target: aarch64-pc-windows-msvc
+            machine: arm64
+            pe: '0xaa64'
+          - runner: ubuntu-24.04
+            arch: amd64
+            uname: x86_64
+            target: x86_64-pc-windows-msvc
+            machine: x64
+            pe: '0x8664'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - name: Build independent native Linux Wine control environment
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = ${{ matrix.uname }}
+          d="$RUNNER_TEMP/261b-build"
+          mkdir -p "$d" "$RUNNER_TEMP/261b-report"
+          cat > "$d/Dockerfile" <<'DOCKER'
+          FROM debian:13-slim
+          RUN apt-get update && apt-get install -y --no-install-recommends wine wine64 xvfb xauth clang lld python3-pefile ca-certificates && rm -rf /var/lib/apt/lists/*
+          DOCKER
+          docker build --pull -t pf261b-control "$d"
+          docker image inspect pf261b-control --format '{{.Id}} {{.Architecture}}' | tee "$RUNNER_TEMP/261b-report/container.txt"
+      - name: Prepare fixed PE source, compile and validate exact metadata
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/261b-report"
+          cat > "$d/fixed-console.c" <<'C'
+          typedef void *HANDLE;
+          __declspec(dllimport) HANDLE GetStdHandle(unsigned long);
+          __declspec(dllimport) int WriteFile(HANDLE,const void*,unsigned long,unsigned long*,void*);
+          __declspec(dllimport) __declspec(noreturn) void ExitProcess(unsigned int);
+          void mainCRTStartup(void)
+          {
+              static const char msg[] = "PF261B_FIXED_PE_OK\r\n";
+              unsigned long written = 0;
+              if (!WriteFile(GetStdHandle((unsigned long)-11), msg, sizeof(msg)-1, &written, 0)
+                  || written != sizeof(msg)-1) ExitProcess(3);
+              ExitProcess(42);
+          }
+          C
+          cat > "$d/kernel32.def" <<'DEF'
+          LIBRARY kernel32.dll
+          EXPORTS
+          GetStdHandle
+          WriteFile
+          ExitProcess
+          DEF
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -v "$d:/report" -w /report pf261b-control bash -euc '
+              dpkg-query -W wine wine64 libwine clang lld > packages.txt
+              lld-link /lib /def:kernel32.def /machine:${{ matrix.machine }} /out:kernel32.lib
+              clang --target=${{ matrix.target }} -ffreestanding -fno-stack-protector -Wall -Wextra -Werror -c fixed-console.c -o fixed-console.obj
+              lld-link /entry:mainCRTStartup /subsystem:console /machine:${{ matrix.machine }} /nodefaultlib /nxcompat /dynamicbase /out:fixed-console.exe fixed-console.obj kernel32.lib
+              python3 - << "PY"
+          import pefile,json
+          p=pefile.PE("fixed-console.exe")
+          assert p.FILE_HEADER.Machine == ${{ matrix.pe }}
+          assert p.OPTIONAL_HEADER.Magic == 0x20b
+          assert p.OPTIONAL_HEADER.DllCharacteristics & 0x100
+          imports={x.dll.decode().lower(): sorted(y.name.decode() for y in x.imports) for x in p.DIRECTORY_ENTRY_IMPORT}
+          assert imports=={"kernel32.dll":["ExitProcess","GetStdHandle","WriteFile"]},imports
+          for s in p.sections:
+              assert not (s.Characteristics & 0x80000000 and s.Characteristics & 0x20000000)
+          print(json.dumps({"machine":hex(p.FILE_HEADER.Machine),"imports":imports,"entry":p.OPTIONAL_HEADER.AddressOfEntryPoint}))
+          PY
+              sha256sum fixed-console.exe fixed-console.c > fixture.sha256
+            ' | tee "$d/fixture-build.log"
+      - name: Run fresh prefix, Windows CMD and fixed PE under native Wine
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/261b-report"
+          cat > "$d/run-control.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd /report
+          sha256sum -c fixture.sha256
+          export WINEPREFIX="$HOME/prefix" WINEARCH=win64
+          wine --version | tee wine-version.txt
+          set +e
+          timeout -k 5 120 wineboot --init > prefix.log 2>&1
+          boot=$?
+          set -e
+          printf 'PF261B_WINEBOOT_EXIT=%s\n' "$boot" | tee results.txt
+          test "$boot" -eq 0
+          test -s "$WINEPREFIX/system.reg"
+          test -s "$WINEPREFIX/user.reg"
+          echo PF261B_PREFIX_CREATED | tee -a results.txt
+          set +e
+          timeout -k 5 60 wine cmd /d /c 'echo PF261B_WINDOWS_CMD_OK' > cmd.stdout 2>cmd.stderr
+          cmd=$?
+          set -e
+          printf 'PF261B_CMD_EXIT=%s\n' "$cmd" | tee -a results.txt
+          test "$cmd" -eq 0
+          tr -d '\r' < cmd.stdout | grep -Fxq PF261B_WINDOWS_CMD_OK
+          set +e
+          timeout -k 5 60 wine /report/fixed-console.exe > pe.stdout 2>pe.stderr
+          pe=$?
+          set -e
+          printf 'PF261B_FIXED_PE_EXIT=%s\n' "$pe" | tee -a results.txt
+          test "$pe" -eq 42
+          tr -d '\r' < pe.stdout | grep -Fxq PF261B_FIXED_PE_OK
+          sha256sum -c fixture.sha256
+          echo PF261B_NATIVE_LINUX_WINDOWS_CONTROL_OK | tee -a results.txt
+          timeout 15 wineserver -w || wineserver -k
+          SH
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp/pfhome -v "$d:/report" pf261b-control bash -euc '
+              mkdir -p "$HOME"
+              xvfb-run -a bash /report/run-control.sh
+            '
+      - name: Retain complete logs and state scope
+        if: always()
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/261b-report"
+          mkdir -p "$d"
+          printf '%s\n' 'Native Linux control using Debian distribution Wine; NOT the Android Bionic candidate. No PlayForge APK, no device execution, no security policy changes, no Box64 or GPU proof.' > "$d/SCOPE.txt"
+          (cd "$d"; find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pf261b-native-control-${{ matrix.arch }}
+          path: ${{ runner.temp }}/261b-report/
+          if-no-files-found: error
+          retention-days: 14

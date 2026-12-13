@@ -1,4 +1,4 @@
-name: Research 251C - Android QEMU VirGL callback-only EGL
+name: Research 252A - Android VirGL conservative dual-source blend capability
 on:
   push:
     branches: [research-251-android-qemu-virgl]
@@ -792,6 +792,37 @@ jobs:
           export PKG_CONFIG_PATH=
           export PKG_CONFIG_LIBDIR="$d/prefix/lib/pkgconfig:$d/empty-pc"
           src="$d/src/virglrenderer-1.0.0"
+          cp "$src/src/vrend_renderer.c" "$RUNNER_TEMP/report/252a-vrend-renderer-original.c"
+          python3 - "$src/src/vrend_renderer.c" <<'PY'
+          import sys,re
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          s=p.read_text()
+          # This library is a dedicated Android GLES research candidate.
+          # Do not advertise or select dual-source blending until validated
+          # against the Android host driver; do not modify shader outputs.
+          pat=r'(static\s+inline\s+bool\s+has_feature\s*\(\s*enum\s+features_id\s+feature_id\s*\)\s*\{)'
+          s,n=re.subn(pat,lambda m:m.group(1)+'''
+          #ifdef __ANDROID__
+             if (feature_id == feat_dual_src_blend)
+                return false;
+          #endif
+          ''',s)
+          assert n==1,n
+          pat=r'(static\s+inline\s+void\s+set_feature\s*\(\s*enum\s+features_id\s+feature_id\s*\)\s*\{)'
+          s,n=re.subn(pat,lambda m:m.group(1)+'''
+          #ifdef __ANDROID__
+             if (feature_id == feat_dual_src_blend) {
+                fprintf(stderr, "PF252A_DUAL_SRC_BLEND_DISABLED\\n");
+                return;
+             }
+          #endif
+          ''',s)
+          assert n==1,n
+          p.write_text(s)
+          PY
+          diff -u "$RUNNER_TEMP/report/252a-vrend-renderer-original.c" "$src/src/vrend_renderer.c" > "$RUNNER_TEMP/report/252a-dual-source.patch" || test "$?" = 1
+          test -s "$RUNNER_TEMP/report/252a-dual-source.patch"
           cp "$src/meson_options.txt" "$RUNNER_TEMP/report/virgl-meson-options.txt"
           cp "$src/meson.build" "$RUNNER_TEMP/report/virgl-meson.build"
           meson setup "$d/virgl-build" "$src" --cross-file "$d/cross.ini" --prefix "$d/prefix" --libdir lib --buildtype release -Dplatforms=egl -Ddrm=disabled -Dvenus=false -Dvideo=false -Dtests=false 2>&1 | tee "$RUNNER_TEMP/report/virgl-configure.log"
@@ -800,6 +831,7 @@ jobs:
           ninja -C "$d/virgl-build" install > "$RUNNER_TEMP/report/virgl-install.log" 2>&1
           pkg-config --modversion virglrenderer | tee "$RUNNER_TEMP/report/virgl-version.txt"
           test -e "$d/prefix/lib/libvirglrenderer.so"
+          strings "$d/prefix/lib/libvirglrenderer.so" | grep -F PF252A_DUAL_SRC_BLEND_DISABLED > "$RUNNER_TEMP/report/252a-renderer-marker.txt"
           echo PLAYFORGE_250D_ANDROID_VIRGL_BUILD_OK
       - name: Build Android Pixman and patch explicit GLES pbuffer display
         run: |
@@ -913,6 +945,15 @@ jobs:
               }
               fprintf(stderr, "PF251_ANDROID_QEMU_RENDERER=%s\nPF251_ANDROID_QEMU_GL_VERSION=%s\n",
                       (const char *)renderer, (const char *)version);
+              GLint draw_buffers = 0, attachments = 0, dual_buffers = 0;
+              glGetIntegerv(GL_MAX_DRAW_BUFFERS, &draw_buffers);
+              glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS, &attachments);
+              bool dual_ext = epoxy_has_gl_extension("GL_EXT_blend_func_extended");
+              if (dual_ext) {
+                  glGetIntegerv(GL_MAX_DUAL_SOURCE_DRAW_BUFFERS_EXT, &dual_buffers);
+              }
+              fprintf(stderr, "PF252A_ANDROID_GL_LIMITS draw_buffers=%d color_attachments=%d dual_ext=%d dual_buffers=%d\n",
+                      draw_buffers, attachments, dual_ext, dual_buffers);
               glClearColor(0, 1, 0, 1);
               glClear(GL_COLOR_BUFFER_BIT);
               glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
@@ -1136,16 +1177,17 @@ jobs:
               assert set(info["needed"])<=allowed,(name,info["needed"])
           (p/"manifest.json").write_text(json.dumps({"scope":"Android cross-build only; not executed on Android; guest rendering and scanout unverified", "files":manifest},indent=2)+"\n")
           PY
-          cp report/251-*.patch report/251-renderer-marker.txt report/source-archives.sha256 report/source-versions.txt candidate/
+          cp report/251-*.patch report/251-renderer-marker.txt report/252a-dual-source.patch report/252a-renderer-marker.txt report/source-archives.sha256 report/source-versions.txt candidate/
           cp "$GITHUB_WORKSPACE/.github/workflows/research-251a-android-qemu-virgl.yml" candidate/build-recipe.yml
           tar --exclude=.git -cJf candidate/corresponding-source.tar.xz qemu-11.1.4 libffi glib-source graphics250d/src
           (cd candidate; find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
           echo PLAYFORGE_251A_ANDROID_QEMU_VIRGL_BUILD_OK
           echo PLAYFORGE_251C_ANDROID_CALLBACK_ENGINE_BUILD_OK
+          echo PLAYFORGE_252A_ANDROID_SHADER_COMPAT_BUILD_OK
       - name: Retain research candidate and source
         uses: actions/upload-artifact@v4
         with:
-          name: playforge-251c-android-qemu-virgl-candidate
+          name: playforge-252a-android-qemu-virgl-candidate
           path: ${{ runner.temp }}/candidate/
           if-no-files-found: error
           retention-days: 14
@@ -1153,6 +1195,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: playforge-251c-android-qemu-virgl-report
+          name: playforge-252a-android-qemu-virgl-report
           path: ${{ runner.temp }}/report/
           retention-days: 14

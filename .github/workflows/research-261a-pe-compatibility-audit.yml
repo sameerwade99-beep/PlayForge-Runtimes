@@ -1,0 +1,63 @@
+name: Research 261A - static PE compatibility audit
+on:
+  push:
+    branches: [research-261a-pe-compatibility-audit]
+    paths: ['.github/workflows/research-261a-pe-compatibility-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: research-261a-pe-compatibility-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f49d4842ceb4ea45540665a8e8a7a4be2d4661b1
+          persist-credentials: false
+      - name: Retrieve original pinned ARM64 data
+        uses: actions/download-artifact@v4
+        with:
+          name: wine11-android-arm64-prefix-data-inert
+          run-id: 47521013333
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/original
+      - name: Retrieve reviewed 260A candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: research-260a-isolated-runtime-candidate
+          run-id: 49160759398
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate
+      - name: Check exact artifact contents
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/original"
+          echo '67ea92a3d56351bf72110adf8cd06033c012d6cd31ed534f58eba9cd80656e9d  wine11-android-arm64-prefix-data.zip' | sha256sum -c -
+          cd "$RUNNER_TEMP/candidate"
+          sha256sum --strict -c SHA256SUMS
+          test -s manifest.json
+      - name: Install PE metadata parser
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-pefile
+      - name: Audit candidate section metadata and core dependency closure
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/261a-report"
+          /usr/bin/python3 .github/scripts/audit-pe-261a.py "$RUNNER_TEMP/original/wine11-android-arm64-prefix-data.zip" "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/261a-report" | tee "$RUNNER_TEMP/261a-report/audit.log"
+          cp .github/scripts/audit-pe-261a.py "$RUNNER_TEMP/261a-report/"
+          grep -Fxq PF261A_STATIC_AUDIT_COMPLETE "$RUNNER_TEMP/261a-report/audit.log"
+          (cd "$RUNNER_TEMP/261a-report"; sha256sum *.json *.tsv *.log *.py > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - name: Retain findings (including rejected images)
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: research-261a-static-pe-audit-report
+          path: ${{ runner.temp }}/261a-report/
+          if-no-files-found: error
+          retention-days: 14

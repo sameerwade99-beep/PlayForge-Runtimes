@@ -1,0 +1,180 @@
+name: Research 257C - Android Venus without desktop EGL winsys
+on:
+  push:
+    branches: [research-257a-android-venus-preflight]
+    paths: ['.github/workflows/research-257c-android-venus-headless.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  venus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare NDK and isolated Android cross-toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends meson ninja-build pkg-config dpkg-dev binutils chrpath python3-mako python3-packaging
+          mkdir -p "$RUNNER_TEMP/report" "$RUNNER_TEMP/graphics250d"/{src,prefix,empty-pc}
+          ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$bin/aarch64-linux-android34-clang"
+          cat "$ndk/source.properties" | tee "$RUNNER_TEMP/report/ndk.txt"
+          echo "PF250D_NDK=$bin" >> "$GITHUB_ENV"
+          d="$RUNNER_TEMP/graphics250d"
+          cat > "$d/cross.ini" <<CROSS
+          [binaries]
+          c = '$bin/aarch64-linux-android34-clang'
+          cpp = '$bin/aarch64-linux-android34-clang++'
+          ar = '$bin/llvm-ar'
+          strip = '$bin/llvm-strip'
+          pkg-config = '/usr/bin/pkg-config'
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8-a'
+          endian = 'little'
+          [properties]
+          needs_exe_wrapper = true
+          pkg_config_libdir = ['$d/prefix/lib/pkgconfig', '$d/empty-pc']
+          [built-in options]
+          c_link_args = ['-Wl,-z,max-page-size=16384']
+          cpp_link_args = ['-Wl,-z,max-page-size=16384']
+          CROSS
+          cp "$d/cross.ini" "$RUNNER_TEMP/report/"
+      - name: Retrieve signed Ubuntu source packages and record exact source digests
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/graphics250d"
+          mkdir -p "$d/lists/partial"
+          cat > "$d/sources.list" <<'LIST'
+          deb-src [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main universe
+          LIST
+          opts=(-o "Dir::Etc::sourcelist=$d/sources.list" -o Dir::Etc::sourceparts=- -o "Dir::State::lists=$d/lists" -o Acquire::Retries=2)
+          sudo apt-get "${opts[@]}" update
+          cd "$d/src"
+          apt-get "${opts[@]}" source --download-only libepoxy=1.5.10-1build1 virglrenderer=1.0.0-1ubuntu2 pixman libdrm=2.4.120-2build1
+          sha256sum *.dsc *.tar.* > "$RUNNER_TEMP/report/source-archives.sha256"
+          for p in *.dsc; do dpkg-source -x "$p"; done
+          grep -hE '^(Source|Version):' *.dsc | tee "$RUNNER_TEMP/report/source-versions.txt"
+          test -d virglrenderer-1.0.0
+      - name: Cross-build Android libepoxy with EGL but without X11 or GLX
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/graphics250d"
+          export PKG_CONFIG_PATH=
+          export PKG_CONFIG_LIBDIR="$d/prefix/lib/pkgconfig:$d/empty-pc"
+          epoxy=$(find "$d/src" -mindepth 1 -maxdepth 1 -type d -name 'libepoxy-*' -print -quit)
+          test -n "$epoxy"
+          meson setup "$d/epoxy-build" "$epoxy" --cross-file "$d/cross.ini" --prefix "$d/prefix" --libdir lib --buildtype release -Dglx=no -Degl=yes -Dx11=false -Dtests=false 2>&1 | tee "$RUNNER_TEMP/report/epoxy-configure.log"
+          ninja -C "$d/epoxy-build" -j2 > "$RUNNER_TEMP/report/epoxy-build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/epoxy-build.log"; exit 1; }
+          ninja -C "$d/epoxy-build" install > "$RUNNER_TEMP/report/epoxy-install.log" 2>&1
+          pkg-config --modversion epoxy
+          test "$(pkg-config --variable=epoxy_has_egl epoxy)" = 1
+          test "$(pkg-config --variable=epoxy_has_glx epoxy)" = 0
+          echo PLAYFORGE_250D_ANDROID_EPOXY_BUILD_OK
+      - name: Audit the Android NDK Vulkan loader and headers without host library fallback
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/graphics250d"
+          bin="$PF250D_NDK"
+          sysroot="$(dirname "$bin")/sysroot"
+          test -f "$sysroot/usr/include/vulkan/vulkan_core.h"
+          test -f "$sysroot/usr/lib/aarch64-linux-android/34/libvulkan.so"
+          printf '#include <vulkan/vulkan.h>\nint main(void){return vkCreateInstance(0,0,0);}\n' > "$d/link-vulkan.c"
+          "$bin/aarch64-linux-android34-clang" -Wl,-z,max-page-size=16384 "$d/link-vulkan.c" -lvulkan -o "$d/link-vulkan"
+          "$bin/llvm-readelf" -h -d -l "$d/link-vulkan" | tee "$RUNNER_TEMP/report/257a-ndk-vulkan-elf.txt"
+          grep -F 'libvulkan.so' "$RUNNER_TEMP/report/257a-ndk-vulkan-elf.txt"
+          grep -E '^#define VK_HEADER_VERSION(_COMPLETE)? ' "$sysroot/usr/include/vulkan/vulkan_core.h" | tee "$RUNNER_TEMP/report/257a-vulkan-headers.txt"
+          python3 - "$sysroot" "$d/prefix/lib/pkgconfig/vulkan.pc" <<'PY'
+          import pathlib,re,sys
+          root=pathlib.Path(sys.argv[1])
+          h=(root/"usr/include/vulkan/vulkan_core.h").read_text()
+          patch=re.search(r"^#define VK_HEADER_VERSION\s+(\d+)\s*$",h,re.M)
+          ver=re.search(r"^#define VK_HEADER_VERSION_COMPLETE\s+VK_MAKE_API_VERSION\(\s*\d+,\s*(\d+),\s*(\d+),\s*VK_HEADER_VERSION\s*\)",h,re.M)
+          assert patch and ver,"Cannot establish actual NDK Vulkan header version"
+          version=".".join((*ver.groups(),patch.group(1)))
+          p=pathlib.Path(sys.argv[2])
+          p.write_text(f"Name: Android Vulkan loader\nDescription: NDK public API 34 loader and headers\nVersion: {version}\nLibs: -lvulkan\nCflags:\n")
+          print("PLAYFORGE_257A_NDK_VULKAN_LINK_OK",version)
+          PY
+          PKG_CONFIG_LIBDIR="$d/prefix/lib/pkgconfig:$d/empty-pc" PKG_CONFIG_PATH= pkg-config --modversion vulkan
+      - name: Cross-build real libdrm core for Android ARM64
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/graphics250d"
+          src="$d/src/libdrm-2.4.120"
+          test -d "$src"
+          export PKG_CONFIG_PATH=
+          export PKG_CONFIG_LIBDIR="$d/prefix/lib/pkgconfig:$d/empty-pc"
+          cp "$src/meson_options.txt" "$RUNNER_TEMP/report/257b-libdrm-options.txt"
+          meson setup "$d/libdrm-build" "$src" --cross-file "$d/cross.ini" --prefix "$d/prefix" --libdir lib --buildtype release \
+            -Ddefault_library=static -Db_staticpic=true -Dauto_features=disabled -Dtests=false -Dinstall-test-programs=false -Dudev=false \
+            2>&1 | tee "$RUNNER_TEMP/report/257b-libdrm-configure.log"
+          ninja -C "$d/libdrm-build" -j2 2>&1 | tee "$RUNNER_TEMP/report/257b-libdrm-build.log"
+          ninja -C "$d/libdrm-build" install 2>&1 | tee "$RUNNER_TEMP/report/257b-libdrm-install.log"
+          test "$(pkg-config --modversion libdrm)" = 2.4.120
+          test "$(pkg-config --variable=libdir libdrm)" = "$d/prefix/lib"
+          test -f "$d/prefix/lib/libdrm.a"
+          "$PF250D_NDK/llvm-readelf" -h "$d/prefix/lib/libdrm.a" > "$RUNNER_TEMP/report/257b-libdrm-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/257b-libdrm-elf.txt"
+          sha256sum "$d/prefix/lib/libdrm.a" > "$RUNNER_TEMP/report/257b-libdrm.sha256"
+          printf '#include <xf86drm.h>\nint main(void){drmVersionPtr v=drmGetVersion(-1); if(v)drmFreeVersion(v);return 0;}\n' > "$d/link-drm.c"
+          "$PF250D_NDK/aarch64-linux-android34-clang" -Wl,-z,max-page-size=16384 $(pkg-config --cflags libdrm) "$d/link-drm.c" $(pkg-config --static --libs libdrm) -o "$d/link-drm"
+          "$PF250D_NDK/llvm-readelf" -h -d "$d/link-drm" > "$RUNNER_TEMP/report/257b-libdrm-link.txt"
+          ! grep -E 'NEEDED.*(libdrm|libc\.so\.6|ld-linux)' "$RUNNER_TEMP/report/257b-libdrm-link.txt"
+          echo PLAYFORGE_257B_ANDROID_LIBDRM_LINK_OK
+      - name: Attempt headless Venus renderer cross-build without internal EGL or GBM winsys
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/graphics250d"
+          src="$d/src/virglrenderer-1.0.0"
+          export PKG_CONFIG_PATH=
+          export PKG_CONFIG_LIBDIR="$d/prefix/lib/pkgconfig:$d/empty-pc"
+          cp "$src/meson_options.txt" "$RUNNER_TEMP/report/257a-virgl-options.txt"
+          cp "$src/meson.build" "$RUNNER_TEMP/report/257a-virgl-meson.txt"
+          grep -nE 'gbm|with_venus|render_server|platforms|with_egl|with_glx' "$src/meson.build" | tee "$RUNNER_TEMP/report/257c-build-dependency-map.txt"
+          grep -nE 'gbm|platforms|venus|render-server' "$src/meson_options.txt" | tee "$RUNNER_TEMP/report/257c-option-map.txt"
+          printf '%s\n' 'No forced extensions, no disabled shader checks, no substituted host Vulkan libraries.' 'Headless Venus cross-build feasibility only; internal EGL/GBM winsys not selected. Not device or guest execution.' > "$RUNNER_TEMP/report/257a-scope.txt"
+          meson setup "$d/venus-build" "$src" --cross-file "$d/cross.ini" --prefix "$d/prefix" --libdir lib --buildtype release '-Dplatforms=[]' -Ddrm=disabled -Dvenus=true -Dvideo=false -Dtests=false 2>&1 | tee "$RUNNER_TEMP/report/257a-venus-configure.log"
+          meson configure "$d/venus-build" > "$RUNNER_TEMP/report/257a-venus-options.log"
+          cp "$d/venus-build/config.h" "$RUNNER_TEMP/report/257c-config.h"
+          grep -Eq '^#define ENABLE_VENUS 1' "$d/venus-build/config.h"
+          ! grep -Eq '^#define HAVE_(GBM|EPOXY_EGL_H|EPOXY_GLX_H) 1' "$d/venus-build/config.h"
+          ninja -C "$d/venus-build" -j2 2>&1 | tee "$RUNNER_TEMP/report/257a-venus-build.log"
+          ninja -C "$d/venus-build" install 2>&1 | tee "$RUNNER_TEMP/report/257a-venus-install.log"
+          lib="$(readlink -f "$d/prefix/lib/libvirglrenderer.so")"
+          test -f "$lib"
+          "$PF250D_NDK/llvm-readelf" -h -l -d -Ws "$lib" > "$RUNNER_TEMP/report/257a-venus-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/257a-venus-elf.txt"
+          grep -Eq 'vkr_|venus' "$RUNNER_TEMP/report/257a-venus-elf.txt"
+          ! grep -E 'NEEDED.*(libdrm|libgbm|libc\.so\.6|libGLX|libX11|ld-linux)' "$RUNNER_TEMP/report/257a-venus-elf.txt"
+          sha256sum "$lib" > "$RUNNER_TEMP/report/257a-venus-library.sha256"
+          mkdir -p "$RUNNER_TEMP/venus-candidate"
+          cp -L "$lib" "$RUNNER_TEMP/venus-candidate/libvirglrenderer.so"
+          cp -L "$d/prefix/lib/libepoxy.so" "$RUNNER_TEMP/venus-candidate/libepoxy.so"
+          cp "$RUNNER_TEMP/report/"{source-archives.sha256,source-versions.txt,257a-scope.txt,257a-venus-library.sha256,257b-libdrm.sha256,257b-libdrm-link.txt} "$RUNNER_TEMP/venus-candidate/"
+          cp "$GITHUB_WORKSPACE/.github/workflows/research-257c-android-venus-headless.yml" "$RUNNER_TEMP/venus-candidate/build-recipe.yml"
+          tar -C "$d/src" -cJf "$RUNNER_TEMP/venus-candidate/corresponding-source.tar.xz" virglrenderer-1.0.0 libdrm-2.4.120
+          (cd "$RUNNER_TEMP/venus-candidate"; find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+          echo PLAYFORGE_257C_ANDROID_VENUS_HEADLESS_CROSSBUILD_OK
+      - name: Retain renderer candidate only if build passes
+        uses: actions/upload-artifact@v4
+        with:
+          name: playforge-257c-venus-crossbuild-candidate
+          path: ${{ runner.temp }}/venus-candidate/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain complete feasibility evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playforge-257c-venus-preflight-report
+          path: ${{ runner.temp }}/report/
+          if-no-files-found: error
+          retention-days: 14

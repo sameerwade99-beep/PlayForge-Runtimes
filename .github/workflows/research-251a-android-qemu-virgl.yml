@@ -852,6 +852,8 @@ jobs:
               return s.replace(a,b)
           p=Path("ui/egl-headless.c")
           s=p.read_text()
+          assert "extern int display_opengl;" in Path("include/system/system.h").read_text()
+          s=one(s,'#include "ui/egl-context.h"','#include "ui/egl-context.h"\n#ifdef __ANDROID__\n#include "system/system.h"\n#endif')
           s=one(s,"static GPtrArray *egl_dpys;",r"""static GPtrArray *egl_dpys;
           #ifdef __ANDROID__
           static EGLSurface pf251_surface = EGL_NO_SURFACE;
@@ -1022,6 +1024,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/qemu-android-build"
+          ninja -j2 libsystem.a.p/ui_egl-headless.c.o > "$RUNNER_TEMP/report/251-egl-compile.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/251-egl-compile.log"; exit 1; }
+          echo PLAYFORGE_251A_ANDROID_EGL_COMPILE_OK
           ninja -j2 qemu-system-x86_64 > "$RUNNER_TEMP/report/qemu-build.log" 2>&1 || { tail -n 120 "$RUNNER_TEMP/report/qemu-build.log"; exit 1; }
           grep -F 'tcg/tcg.c' compile_commands.json >/dev/null
           grep -F 'egl-headless.c' compile_commands.json >/dev/null

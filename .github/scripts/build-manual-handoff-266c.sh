@@ -36,8 +36,8 @@ android {
         applicationId 'org.playforge.research.bionic266b'
         minSdk 31
         targetSdk 35
-        versionCode 2
-        versionName '266C-research'
+        versionCode 3
+        versionName '266D-research'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -56,7 +56,7 @@ dependencies {
 EOF
 cat > "$root/app/src/main/AndroidManifest.xml" <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <application android:label="PlayForge Research 266C" android:allowBackup="false" android:extractNativeLibs="true">
+  <application android:label="PlayForge Research 266D" android:allowBackup="false" android:extractNativeLibs="true">
     <activity android:name=".ResearchActivity" android:exported="true">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
@@ -98,9 +98,22 @@ public final class ResearchActivity extends Activity {
         report.setTypeface(android.graphics.Typeface.MONOSPACE);
         ScrollView scroll=new ScrollView(this);
         scroll.addView(report);
-        view.addView(start);
-        view.addView(copy);
-        view.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        final float density=getResources().getDisplayMetrics().density;
+        final int buttonHeight=Math.round(56*density);
+        final int margin=Math.round(8*density);
+        start.setTextColor(android.graphics.Color.BLACK);
+        copy.setTextColor(android.graphics.Color.BLACK);
+        start.setBackgroundColor(0xffdbeafe);
+        copy.setBackgroundColor(0xffdbeafe);
+        start.setAllCaps(false);
+        copy.setAllCaps(false);
+        LinearLayout.LayoutParams startParams=new LinearLayout.LayoutParams(-1,buttonHeight);
+        startParams.bottomMargin=margin;
+        LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(-1,buttonHeight);
+        copyParams.bottomMargin=margin;
+        view.addView(start,startParams);
+        view.addView(copy,copyParams);
+        view.addView(scroll,new LinearLayout.LayoutParams(-1,0,1f));
         setContentView(view);
         report.setText("Manual research test only. No WineBoot, ntdll or PE execution.");
         copy.setOnClickListener(v->{

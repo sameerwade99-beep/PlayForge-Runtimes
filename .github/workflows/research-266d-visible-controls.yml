@@ -1,4 +1,4 @@
-name: Research 266D - visible manual diagnostic controls
+name: Research 266E - system inset safe controls
 on:
   push:
     branches: [research-266d-visible-controls]
@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 91fedd8bf3f1b6e1a6546ba23facca1a064bf0c8
+          ref: bf2acc33ee4816f48143854e804df533fe9f8bc9
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
@@ -43,21 +43,21 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: research-266d-manual-handoff-apks
+          name: research-266e-manual-handoff-apks
           path: ${{ runner.temp }}/266c-report/
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: research-266d-manual-app-only
+          name: research-266e-manual-app-only
           path: ${{ runner.temp }}/266c-report/isolated-app.apk
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: research-266d-build-diagnostics
+          name: research-266e-build-diagnostics
           path: ${{ runner.temp }}/266c-report/gradle.log
           if-no-files-found: warn
           retention-days: 14

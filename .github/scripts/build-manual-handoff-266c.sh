@@ -13,8 +13,8 @@ ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -Vr | head
 "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang" -std=c11 -Wall -Wextra -Werror -fPIE -pie -Wl,-z,noexecstack,-z,max-page-size=16384 .github/fixtures/handoff-supervisor-266c.c -o "$root/app/src/main/jniLibs/arm64-v8a/libpf266c_supervisor.so"
 cp .github/fixtures/handoff-supervisor-266c.c "$out/"
 cat > "$root/settings.gradle" <<'EOF'
-pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+pluginManagement { repositories { google(); maven { url = uri('https://repo1.maven.org/maven2/') }; gradlePluginPortal() } }
+dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); maven { url = uri('https://repo1.maven.org/maven2/') } } }
 rootProject.name = 'PlayForgeIsolatedResearch266B'
 include ':app'
 EOF

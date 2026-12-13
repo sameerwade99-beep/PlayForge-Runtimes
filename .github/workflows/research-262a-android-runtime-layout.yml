@@ -1,0 +1,64 @@
+name: Research 262A - split Android runtime layout
+on:
+  push:
+    branches: [research-262a-android-runtime-layout]
+    paths: ['.github/workflows/research-262a-android-runtime-layout.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  assemble:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2ef5542b6dfea843503ee61dd1bf6b7ff56ed0fc
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine11-android-arm64-headless-unexecuted-candidate
+          run-id: 47515754827
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/original-native
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine11-android-arm64-prefix-data-inert
+          run-id: 47521013333
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/original-data
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine11-android-native-prefix-data-report
+          run-id: 47521013333
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/inventory
+      - uses: actions/download-artifact@v4
+        with:
+          name: research-260a-isolated-runtime-candidate
+          run-id: 49160759398
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate
+      - name: Verify pinned source archives
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/original-native"; echo '7427919fbb84da12ac238777ad53670464ff722940625c87c9165cd6e5cf8c1d  wine11-android-arm64-headless-candidate.tar.gz' | sha256sum -c -)
+          (cd "$RUNNER_TEMP/original-data"; echo '67ea92a3d56351bf72110adf8cd06033c012d6cd31ed534f58eba9cd80656e9d  wine11-android-arm64-prefix-data.zip' | sha256sum -c -)
+          (cd "$RUNNER_TEMP/candidate"; sha256sum --strict -c SHA256SUMS)
+      - name: Assemble verified separated runtime layout and report unresolved paths
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/assemble-android-layout-262a.py \
+            "$RUNNER_TEMP/original-data/wine11-android-arm64-prefix-data.zip" \
+            "$RUNNER_TEMP/original-native/wine11-android-arm64-headless-candidate.tar.gz" \
+            "$RUNNER_TEMP/inventory/native-elf-inventory.json" \
+            "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/262a-layout"
+          cp .github/scripts/assemble-android-layout-262a.py "$RUNNER_TEMP/262a-layout/report/"
+          (cd "$RUNNER_TEMP/262a-layout"; find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: research-262a-split-layout-candidate
+          path: ${{ runner.temp }}/262a-layout/
+          if-no-files-found: error
+          retention-days: 14

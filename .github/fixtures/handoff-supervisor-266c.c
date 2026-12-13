@@ -1,0 +1,59 @@
+/* Fixed diagnostic supervisor, no arbitrary arguments or Wine initialization. */
+#define _POSIX_C_SOURCE 200809L
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/wait.h>
+#include <signal.h>
+#include <time.h>
+#include <errno.h>
+#include <limits.h>
+
+int main(int argc,char **argv) {
+    setvbuf(stdout,NULL,_IONBF,0);
+    if(argc!=2 || (strcmp(argv[1],"direct") && strcmp(argv[1],"handoff"))) return 2;
+    char dir[4096], fixture[4096], pre[4096];
+    ssize_t n=readlink("/proc/self/exe",dir,sizeof(dir)-1);
+    if(n<=0 || n>=(ssize_t)sizeof(dir)-1) return 3;
+    dir[n]=0;
+    char *slash=strrchr(dir,'/');
+    if(!slash) return 3;
+    *slash=0;
+    if(snprintf(fixture,sizeof(fixture),"%s/libpf266b_fixture.so",dir)>=(int)sizeof(fixture) ||
+       snprintf(pre,sizeof(pre),"%s/libpf266b_preloader.so",dir)>=(int)sizeof(pre)) return 3;
+    int direct=!strcmp(argv[1],"direct");
+    printf("PF266C_CHILD_START=%s\n",argv[1]);
+    pid_t pid=fork();
+    if(pid<0) { perror("fork"); return 4; }
+    if(!pid) {
+        if(direct) execl(fixture,fixture,"direct",(char *)NULL);
+        else execl(pre,pre,fixture,"handoff",(char *)NULL);
+        int e=errno;
+        fprintf(stderr,"PF266C_EXEC_FAILED errno=%d %s\n",e,strerror(e));
+        _exit(125);
+    }
+    int status=0, timed_out=0;
+    const struct timespec tick={0,100000000};
+    pid_t got=0;
+    for(int i=0;i<120;i++) {
+        got=waitpid(pid,&status,WNOHANG);
+        if(got==pid) break;
+        if(got<0 && errno!=EINTR) { perror("waitpid"); return 5; }
+        nanosleep(&tick,NULL);
+    }
+    if(got!=pid) {
+        timed_out=1;
+        kill(pid,SIGKILL);
+        do { got=waitpid(pid,&status,0); } while(got<0 && errno==EINTR);
+        if(got!=pid) return 5;
+    }
+    printf("PF266C_TIMEOUT=%d\n",timed_out);
+    if(WIFSIGNALED(status)) {
+        printf("PF266C_SIGNAL=%d\n",WTERMSIG(status));
+        return 6;
+    }
+    if(!WIFEXITED(status)) return 7;
+    printf("PF266C_EXIT=%d EXPECTED=%d\n",WEXITSTATUS(status),direct?42:43);
+    return !timed_out && WEXITSTATUS(status)==(direct?42:43)?0:8;
+}

@@ -1,4 +1,4 @@
-name: Research 262B - Android native linkage normalization
+name: Research 262B2 - preserve ELF segment alignment
 on:
   push:
     branches: [research-262b-native-linkage]
@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: e3679201ed6308eaaf73f802009ba7dfb53cba81
+          ref: 314b22d491a7211daec4167b8e2e3e47bf54934b
           persist-credentials: false
       - name: Retrieve exact 262A research package
         uses: actions/download-artifact@v4

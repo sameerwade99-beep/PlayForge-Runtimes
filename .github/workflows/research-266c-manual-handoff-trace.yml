@@ -1,0 +1,63 @@
+name: Research 266C - manual ARM64 handoff trace
+on:
+  push:
+    branches: [research-266c-manual-handoff-trace]
+    paths: ['.github/workflows/research-266c-manual-handoff-trace.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d8843c5afc314d27c3051947edccb8ad17af4ed9
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - uses: actions/download-artifact@v4
+        with:
+          name: research-266a-bionic-fixture-report
+          run-id: 49179046268
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/fixture266a
+      - uses: actions/download-artifact@v4
+        with:
+          name: research-262d2-preloader-direct-link-report
+          run-id: 49169510579
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/preloader266b
+      - name: Verify installed Android SDK and build research APK pair
+        run: |
+          set -euo pipefail
+          test -s "$ANDROID_HOME/platforms/android-35/android.jar"
+          bash .github/scripts/build-manual-handoff-266c.sh
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: research-266c-manual-handoff-apks
+          path: ${{ runner.temp }}/266c-report/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: research-266c-manual-app-only
+          path: ${{ runner.temp }}/266c-report/isolated-app.apk
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: research-266c-build-diagnostics
+          path: ${{ runner.temp }}/266c-report/gradle.log
+          if-no-files-found: warn
+          retention-days: 14

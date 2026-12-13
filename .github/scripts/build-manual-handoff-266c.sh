@@ -36,8 +36,8 @@ android {
         applicationId 'org.playforge.research.bionic266b'
         minSdk 31
         targetSdk 35
-        versionCode 3
-        versionName '266D-research'
+        versionCode 4
+        versionName '266E-research'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -56,7 +56,7 @@ dependencies {
 EOF
 cat > "$root/app/src/main/AndroidManifest.xml" <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <application android:label="PlayForge Research 266D" android:allowBackup="false" android:extractNativeLibs="true">
+  <application android:label="PlayForge Research 266E" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
     <activity android:name=".ResearchActivity" android:exported="true">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
@@ -88,7 +88,15 @@ public final class ResearchActivity extends Activity {
         super.onCreate(state);
         LinearLayout view=new LinearLayout(this);
         view.setOrientation(LinearLayout.VERTICAL);
-        view.setPadding(24,24,24,24);
+        final int insetPadding=Math.round(16*getResources().getDisplayMetrics().density);
+        getWindow().setDecorFitsSystemWindows(false);
+        view.setOnApplyWindowInsetsListener((v,insets)->{
+            android.graphics.Insets bars=insets.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+            v.setPadding(bars.left+insetPadding,bars.top+insetPadding,bars.right+insetPadding,bars.bottom+insetPadding);
+            return insets;
+        });
+        view.setPadding(insetPadding,insetPadding,insetPadding,insetPadding);
+        view.setBackgroundColor(0xfff5f7fb);
         start=new Button(this);
         start.setText("Run fixed Android handoff test");
         Button copy=new Button(this);
@@ -111,10 +119,18 @@ public final class ResearchActivity extends Activity {
         startParams.bottomMargin=margin;
         LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(-1,buttonHeight);
         copyParams.bottomMargin=margin;
+        TextView heading=new TextView(this);
+        heading.setText("PlayForge Research 266E");
+        heading.setTextSize(22);
+        heading.setTextColor(0xff172033);
+        heading.setPadding(0,0,0,margin);
+        view.addView(heading,new LinearLayout.LayoutParams(-1,-2));
+        report.setTextColor(0xff172033);
+        view.addView(scroll,new LinearLayout.LayoutParams(-1,0,1f));
         view.addView(start,startParams);
         view.addView(copy,copyParams);
-        view.addView(scroll,new LinearLayout.LayoutParams(-1,0,1f));
         setContentView(view);
+        view.requestApplyInsets();
         report.setText("Manual research test only. No WineBoot, ntdll or PE execution.");
         copy.setOnClickListener(v->{
             android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);

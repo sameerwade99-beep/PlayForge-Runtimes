@@ -809,11 +809,39 @@ jobs:
           export PKG_CONFIG_LIBDIR="$d/prefix/lib/pkgconfig:$d/empty-pc"
           pixman=$(find "$d/src" -mindepth 1 -maxdepth 1 -type d -name 'pixman-*' -print -quit)
           test -n "$pixman"
-          meson setup "$d/pixman-build" "$pixman" --cross-file "$d/cross.ini" --prefix "$d/prefix" --libdir lib --buildtype release -Ddefault_library=static 2>&1 | tee "$RUNNER_TEMP/report/pixman-configure.log"
+          test "$(basename "$pixman")" = pixman-0.42.2
+          cp "$pixman/meson_options.txt" "$RUNNER_TEMP/report/pixman-meson-options.txt"
+          # Disable only incompatible legacy A64 assembly and upstream demo/test OpenMP.
+          # The generic Pixman implementation and all PlayForge verification gates remain enabled.
+          meson setup "$d/pixman-build" "$pixman" --cross-file "$d/cross.ini" --prefix "$d/prefix" --libdir lib --buildtype release -Ddefault_library=static -Da64-neon=disabled -Dopenmp=disabled -Dtests=disabled 2>&1 | tee "$RUNNER_TEMP/report/pixman-configure.log"
+          meson configure "$d/pixman-build" > "$RUNNER_TEMP/report/pixman-effective-options.txt"
+          ! grep -F pixman-arma64-neon-asm.S "$d/pixman-build/compile_commands.json"
           ninja -C "$d/pixman-build" -j2 > "$RUNNER_TEMP/report/pixman-build.log" 2>&1 || { tail -n 80 "$RUNNER_TEMP/report/pixman-build.log"; exit 1; }
           ninja -C "$d/pixman-build" install
           pkg-config --modversion pixman-1
           test -s "$d/prefix/lib/libpixman-1.a"
+          cat > "$d/pixman-link-probe.c" <<'C'
+          #include <pixman.h>
+          #include <stdint.h>
+          int main(void) {
+              uint32_t src[1] = { 0xff00ff00 }, dst[1] = { 0 };
+              pixman_image_t *a = pixman_image_create_bits(PIXMAN_a8r8g8b8, 1, 1, src, 4);
+              pixman_image_t *b = pixman_image_create_bits(PIXMAN_a8r8g8b8, 1, 1, dst, 4);
+              if (!a || !b) return 1;
+              pixman_image_composite32(PIXMAN_OP_SRC, a, 0, b, 0, 0, 0, 0, 0, 0, 1, 1);
+              pixman_image_unref(a);
+              pixman_image_unref(b);
+              return dst[0] != src[0];
+          }
+          C
+          "$FFI_NDK_BIN/aarch64-linux-android34-clang" -O2 -Wall -Wextra -Werror -fPIE -pie -Wl,-z,max-page-size=16384 "$d/pixman-link-probe.c" $(pkg-config --static --cflags --libs pixman-1) -o "$d/pixman-link-probe"
+          "$FFI_NDK_BIN/llvm-readelf" -h -l -d "$d/pixman-link-probe" > "$RUNNER_TEMP/report/pixman-link-probe.elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/pixman-link-probe.elf.txt"
+          grep -F /system/bin/linker64 "$RUNNER_TEMP/report/pixman-link-probe.elf.txt"
+          ! grep -Eq 'libomp|libc\.so\.6|ld-linux' "$RUNNER_TEMP/report/pixman-link-probe.elf.txt"
+          sha256sum "$d/prefix/lib/libpixman-1.a" "$d/pixman-link-probe" > "$RUNNER_TEMP/report/pixman.sha256"
+          cp "$d/pixman-link-probe.c" "$RUNNER_TEMP/report/"
+          echo PLAYFORGE_251A_PIXMAN_GENERIC_LINK_OK
           cd "$RUNNER_TEMP/qemu-11.1.4"
           cp ui/egl-headless.c "$RUNNER_TEMP/report/251-egl-headless-original.c"
           cp hw/display/virtio-gpu-virgl.c "$RUNNER_TEMP/report/251-virtio-virgl-original.c"

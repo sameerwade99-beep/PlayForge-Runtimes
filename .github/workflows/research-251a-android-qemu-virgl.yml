@@ -1,4 +1,4 @@
-name: Research 251A - Android QEMU VirtIO GPU VirGL EGL pbuffer
+name: Research 251C - Android QEMU VirGL callback-only EGL
 on:
   push:
     branches: [research-251-android-qemu-virgl]
@@ -957,6 +957,18 @@ jobs:
           p.write_text(s)
           p=Path("hw/display/virtio-gpu-virgl.c")
           s=p.read_text()
+          # Android renderer is built without the internal EGL/GBM winsys.
+          # Keep QEMU-owned EGL callbacks and the original v3 fence callbacks.
+          # Do not advertise the optional v4 external EGL display interface.
+          cond="#if VIRGL_RENDERER_CALLBACKS_VERSION >= 4"
+          assert s.count(cond)==2, s.count(cond)
+          s=s.replace(cond,cond+" && !defined(__ANDROID__)")
+          virgl=Path("../graphics250d/src/virglrenderer-1.0.0/src")
+          for name in ("virglrenderer.c","vrend_winsys.c"):
+              src=virgl/name
+              if src.is_file():
+                  import os
+                  Path(os.environ["RUNNER_TEMP"],"report","251c-"+name).write_bytes(src.read_bytes())
           anchor="    ret = virgl_renderer_init(g, flags, &virtio_gpu_3d_cbs);"
           s=one(s,anchor,r"""#ifdef __ANDROID__
               if (qemu_egl_mode != DISPLAY_GL_MODE_ES) {
@@ -964,8 +976,12 @@ jobs:
                   return -EINVAL;
               }
               flags |= VIRGL_RENDERER_USE_GLES;
+              fprintf(stderr, "PF251C_VIRGL_CALLBACK_INIT version=%d flags=0x%x\n", virtio_gpu_3d_cbs.version, flags);
           #endif
-              ret = virgl_renderer_init(g, flags, &virtio_gpu_3d_cbs);""")
+              ret = virgl_renderer_init(g, flags, &virtio_gpu_3d_cbs);
+          #ifdef __ANDROID__
+              fprintf(stderr, "PF251C_VIRGL_CALLBACK_INIT_RESULT=%d\n", ret);
+          #endif""")
           p.write_text(s)
           PY
           diff -u "$RUNNER_TEMP/report/251-egl-headless-original.c" ui/egl-headless.c > "$RUNNER_TEMP/report/251-egl-headless.patch" || test "$?" = 1
@@ -1033,6 +1049,7 @@ jobs:
           grep -F 'virtio-vga-gl.c' compile_commands.json >/dev/null
           strings qemu-system-x86_64 | grep -F PF251_ANDROID_QEMU_EGL_PIXEL_OK > "$RUNNER_TEMP/report/251-renderer-marker.txt"
           strings qemu-system-x86_64 | grep -F PF251_ANDROID_VIRGL_REQUIRES_GLES >> "$RUNNER_TEMP/report/251-renderer-marker.txt"
+          strings qemu-system-x86_64 | grep -F PF251C_VIRGL_CALLBACK_INIT_RESULT >> "$RUNNER_TEMP/report/251-renderer-marker.txt"
           strings qemu-system-x86_64 | grep -F 'PLAYFORGE_CONTEXT_OWNERSHIP_REJECTED' > "$RUNNER_TEMP/report/provenance-marker.txt"
           strings qemu-system-x86_64 | grep -F 'PLAYFORGE_CONTEXT_PROVENANCE' >> "$RUNNER_TEMP/report/provenance-marker.txt"
           strings qemu-system-x86_64 | grep -F 'PLAYFORGE_177_REJECT_STACK' > "$RUNNER_TEMP/report/trace-177-markers.txt"
@@ -1124,10 +1141,11 @@ jobs:
           tar --exclude=.git -cJf candidate/corresponding-source.tar.xz qemu-11.1.4 libffi glib-source graphics250d/src
           (cd candidate; find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
           echo PLAYFORGE_251A_ANDROID_QEMU_VIRGL_BUILD_OK
+          echo PLAYFORGE_251C_ANDROID_CALLBACK_ENGINE_BUILD_OK
       - name: Retain research candidate and source
         uses: actions/upload-artifact@v4
         with:
-          name: playforge-251a-android-qemu-virgl-candidate
+          name: playforge-251c-android-qemu-virgl-candidate
           path: ${{ runner.temp }}/candidate/
           if-no-files-found: error
           retention-days: 14
@@ -1135,6 +1153,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: playforge-251a-android-qemu-virgl-report
+          name: playforge-251c-android-qemu-virgl-report
           path: ${{ runner.temp }}/report/
           retention-days: 14

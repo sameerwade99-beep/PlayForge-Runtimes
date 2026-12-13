@@ -114,6 +114,7 @@ public final class HandoffTest {
         Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
         assertEquals("org.playforge.research.bionic266b",context.getPackageName());
         assertTrue(android.os.Process.is64Bit());
+        assertEquals("aarch64",android.system.Os.uname().machine);
         assertTrue(Arrays.asList(Build.SUPPORTED_64_BIT_ABIS).contains("arm64-v8a"));
         File lib=new File(context.getApplicationInfo().nativeLibraryDir).getCanonicalFile();
         File fixture=new File(lib,"libpf266b_fixture.so");

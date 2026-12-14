@@ -148,7 +148,7 @@ done:
 
 int main(int argc,char **argv) {
     setvbuf(stdout,NULL,_IONBF,0);
-    if(argc!=2 || (strcmp(argv[1],"direct") && strcmp(argv[1],"handoff") && strcmp(argv[1],"ntdll") && strcmp(argv[1],"wine-version") && strcmp(argv[1],"wine-handoff") && strcmp(argv[1],"server-version") && strcmp(argv[1],"server-foreground") && strcmp(argv[1],"wine-map"))) return 2;
+    if(argc!=2 || (strcmp(argv[1],"direct") && strcmp(argv[1],"handoff") && strcmp(argv[1],"ntdll") && strcmp(argv[1],"wine-version") && strcmp(argv[1],"wine-handoff") && strcmp(argv[1],"server-version") && strcmp(argv[1],"server-foreground") && strcmp(argv[1],"wine-map") && strcmp(argv[1],"wine-startup"))) return 2;
     char dir[4096], fixture[4096], pre[4096], probe[4096], loader[4096], server[4096], socket_path[4096], map_loader[4096];
     ssize_t n=readlink("/proc/self/exe",dir,sizeof(dir)-1);
     if(n<=0 || n>=(ssize_t)sizeof(dir)-1) return 3;
@@ -162,7 +162,8 @@ int main(int argc,char **argv) {
     int direct=!strcmp(argv[1],"direct"), ntdll=!strcmp(argv[1],"ntdll");
     if(snprintf(loader,sizeof(loader),"%s/libplayforge_wine260.so",dir)>=(int)sizeof(loader)) return 3;
     int version=!strcmp(argv[1],"wine-version"), wine_handoff=!strcmp(argv[1],"wine-handoff");
-    int map_mode=!strcmp(argv[1],"wine-map");
+    int startup_mode=!strcmp(argv[1],"wine-startup");
+    int map_mode=startup_mode || !strcmp(argv[1],"wine-map");
     int server_version=!strcmp(argv[1],"server-version"), server_foreground=map_mode || !strcmp(argv[1],"server-foreground");
     if(snprintf(map_loader,sizeof(map_loader),"%s/libpf273a_wine.so",dir)>=(int)sizeof(map_loader)) return 3;
     if(snprintf(server,sizeof(server),"%s/libplayforge_native_wineserver.so",dir)>=(int)sizeof(server)) return 3;
@@ -218,7 +219,7 @@ int main(int argc,char **argv) {
             if(client==0) {
                 if(map_mode) {
                     puts("PF273A_REAL_WINE_CHILD_START");
-                    execl(map_loader,map_loader,"--pf273a-map-check",(char *)NULL);
+                    execl(map_loader,map_loader,startup_mode?"--pf289a-startup-check":"--pf273a-map-check",(char *)NULL);
                     perror("PF273A_EXEC_FAILED"); _exit(125);
                 }
                 signal(SIGPIPE,SIG_IGN);

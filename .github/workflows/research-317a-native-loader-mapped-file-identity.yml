@@ -364,7 +364,8 @@ jobs:
           assert expected!=old_cert
           assert cert(out/"isolated-app.apk.signing.txt")==cert(out/"isolated-test.apk.signing.txt")==[expected]
           assert package(out/"isolated-app.apk.badging.txt")==("org.playforge.research.bionic266b.pf317a","63")
-          assert package(out/"isolated-test.apk.badging.txt")[0]=="org.playforge.research.bionic266b.pf317a.test"
+          test_name=re.search(r"(?m)^package: name='([^']+)'", (out/"isolated-test.apk.badging.txt").read_text())
+          assert test_name and test_name.group(1)=="org.playforge.research.bionic266b.pf317a.test", "PF317A_TEST_PACKAGE_MISMATCH"
           print("PF317A_SIDE_BY_SIDE_IDENTITY_AND_SIGNING_OK")
           (out/"signing-mode.txt").write_text("DISPOSABLE RESEARCH ONLY; NOT AN UPDATE OF 316A\npackage=org.playforge.research.bionic266b.pf317a\ncertificate_sha256="+expected+"\nNo old app removal or data migration. Future builds need separate identifiers or a protected persistent signing key.\n")
           PY

@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 3a335136f9ccac65e25a96fe3fc0e31ea4fbd57a
+          ref: ef80ee3386ab6f8c7c737dfe98228d4a6d2ad546
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
@@ -242,6 +242,8 @@ jobs:
         if: failure()
         with:
           name: research-278a-build-diagnostics
-          path: ${{ runner.temp }}/266c-report/
+          path: |
+            ${{ runner.temp }}/266c-report/
+            ${{ runner.temp }}/report/
           if-no-files-found: warn
           retention-days: 14

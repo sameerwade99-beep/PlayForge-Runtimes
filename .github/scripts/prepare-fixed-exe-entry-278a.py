@@ -37,7 +37,7 @@ s=s.replace(anchor,r'''static void pf278a_exe_probe(void)
     status=NtMapViewOfSection(mapping,NtCurrentProcess(),&module,0,0,NULL,&size,ViewShare,0,PAGE_EXECUTE_READ);
     NtClose(mapping);
     fprintf(stderr,"PF278A_EXE_MAP_STATUS=%08x\n",(unsigned int)status);
-    if(status || !module || size<4096) fatal_error("PF278A fixed image mapping not verified\n");
+    if((status!=STATUS_SUCCESS && status!=STATUS_IMAGE_NOT_AT_BASE) || !module || size<4096) fatal_error("PF278A fixed image mapping not verified\n");
     if(((IMAGE_DOS_HEADER *)module)->e_magic!=IMAGE_DOS_SIGNATURE)
         fatal_error("PF278A missing DOS header\n");
     off=((IMAGE_DOS_HEADER *)module)->e_lfanew;
@@ -46,7 +46,8 @@ s=s.replace(anchor,r'''static void pf278a_exe_probe(void)
     if(nt->Signature!=IMAGE_NT_SIGNATURE || nt->FileHeader.Machine!=IMAGE_FILE_MACHINE_ARM64 ||
        (nt->FileHeader.Characteristics&IMAGE_FILE_DLL) ||
        nt->OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
-       nt->OptionalHeader.ImageBase!=(ULONG_PTR)module ||
+       (nt->FileHeader.Characteristics&IMAGE_FILE_RELOCS_STRIPPED) ||
+       (nt->OptionalHeader.DllCharacteristics&0x140)!=0x140 ||
        nt->OptionalHeader.SizeOfImage>size || nt->OptionalHeader.NumberOfRvaAndSizes<16 ||
        nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].Size ||
        nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS].Size ||
@@ -71,6 +72,7 @@ s=s.replace(anchor,r'''static void pf278a_exe_probe(void)
     if(!rx || memcmp((void *)entry,expected_code,sizeof(expected_code)))
         fatal_error("PF278A entry bytes or existing RX permissions not verified\n");
     fprintf(stderr,"PF278A_EXE_ENTRY_RX_AND_BYTES_OK\n");
+    fprintf(stderr,"PF278A_POSITION_INDEPENDENT_ENTRY_VERIFIED\n");
     entry_func=(void *)entry;
     fprintf(stderr,"PF278A_FIXED_EXE_ENTRY_BEGIN\n");
     __asm__ volatile("mov %0,x18":"=r"(x18_before));

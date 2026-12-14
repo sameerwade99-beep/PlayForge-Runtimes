@@ -12,13 +12,77 @@
 #include <poll.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <sys/syscall.h>
 #include <signal.h>
 #include <time.h>
 #include <errno.h>
 #include <limits.h>
 
-/* Receive only the initial documented Wine server protocol greeting.
- * Never submit a request or start a Windows process. */
+/* Fixed Wine 11 protocol 930 init_first_thread transaction in a private child.
+ * No Windows image, arbitrary request, or executable memory mapping. */
+static int send_pipe_fd(int sock,int fd) {
+    struct { uint32_t tid; int32_t fd; } data={0,fd};
+    struct iovec vec={&data,sizeof(data)};
+    union { struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(int))]; } control;
+    memset(&control,0,sizeof(control));
+    struct msghdr msg={0};
+    msg.msg_iov=&vec;
+    msg.msg_iovlen=1;
+    msg.msg_control=control.bytes;
+    msg.msg_controllen=sizeof(control.bytes);
+    struct cmsghdr *c=CMSG_FIRSTHDR(&msg);
+    c->cmsg_level=SOL_SOCKET;
+    c->cmsg_type=SCM_RIGHTS;
+    c->cmsg_len=CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(c),&fd,sizeof(fd));
+    return sendmsg(sock,&msg,MSG_NOSIGNAL)==(ssize_t)sizeof(data);
+}
+
+static int read_exact(int fd,void *buf,size_t size) {
+    unsigned char *p=buf;
+    while(size) {
+        struct pollfd poll_fd={fd,POLLIN,0};
+        if(poll(&poll_fd,1,2000)<=0 || !(poll_fd.revents&POLLIN)) return 0;
+        ssize_t n=read(fd,p,size);
+        if(n<=0) return 0;
+        p+=n; size-=(size_t)n;
+    }
+    return 1;
+}
+
+static int first_thread(int sock,int request_fd) {
+    int reply[2]={-1,-1},wake[2]={-1,-1},ok=0;
+    uint32_t req[16]={0},res[16]={0};
+    uint16_t machines[16]={0};
+    if(pipe2(reply,O_CLOEXEC) || pipe2(wake,O_CLOEXEC)) goto done;
+    if(!send_pipe_fd(sock,reply[1]) || !send_pipe_fd(sock,wake[1])) goto done;
+    puts("PF271A_REPLY_WAIT_PIPES_SENT");
+    /* Wine 11 protocol: generic request 64 bytes, init_first_thread opcode 5. */
+    req[0]=5;
+    req[2]=sizeof(machines);
+    req[3]=(uint32_t)getpid();
+    req[4]=(uint32_t)syscall(SYS_gettid);
+    req[5]=0;
+    req[6]=(uint32_t)reply[1];
+    req[7]=(uint32_t)wake[1];
+    if(write(request_fd,req,sizeof(req))!=(ssize_t)sizeof(req)) goto done;
+    puts("PF271A_INIT_FIRST_THREAD_SENT");
+    if(!read_exact(reply[0],res,sizeof(res))) { puts("PF271A_REPLY_READ_FAILED"); goto done; }
+    printf("PF271A_REPLY_STATUS=%08x PID=%u TID=%u DATA_BYTES=%u\n",res[0],res[2],res[3],res[1]);
+    if(res[0] || !res[2] || !res[3] || !res[1] || res[1]>sizeof(machines) || res[1]%2) goto done;
+    if(!read_exact(reply[0],machines,res[1])) goto done;
+    for(size_t i=0;i<res[1]/2;i++) printf("PF271A_MACHINE=%04x\n",(unsigned)machines[i]);
+    if(machines[0]!=0xaa64) goto done;
+    puts("PF271A_ARM64_MACHINE_CONFIRMED");
+    puts("PF271A_INIT_FIRST_THREAD_REPLY_OK");
+    ok=1;
+done:
+    for(int i=0;i<2;i++) {
+        if(reply[i]>=0) close(reply[i]);
+        if(wake[i]>=0) close(wake[i]);
+    }
+    return ok;
+}
 static int protocol_greeting(const char *path,pid_t child) {
     char dir[4096];
     if(strlen(path)>=sizeof(dir)) return 0;
@@ -28,7 +92,7 @@ static int protocol_greeting(const char *path,pid_t child) {
     *slash=0;
     int cwd=open(".",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
     if(cwd<0) return 0;
-    int sock=-1,ok=0,received=0;
+    int sock=-1,ok=0,received=0,request_fd=-1;
     if(chdir(dir)) goto done;
     struct sockaddr_un addr={0};
     addr.sun_family=AF_UNIX;
@@ -64,17 +128,18 @@ static int protocol_greeting(const char *path,pid_t child) {
             memcpy(&fd,(char *)CMSG_DATA(c)+i*sizeof(int),sizeof(fd));
             struct stat st;
             if(fstat(fd,&st) || !S_ISFIFO(st.st_mode) || (fcntl(fd,F_GETFL)&O_ACCMODE)!=O_WRONLY) valid=0;
-            close(fd);
+            if(request_fd<0) request_fd=fd; else close(fd);
             received++;
         }
     }
     printf("PF270A_PROTOCOL_VERSION=%u EXPECTED=930\n",version);
     if(n==(ssize_t)sizeof(version) && !(msg.msg_flags&(MSG_CTRUNC|MSG_TRUNC)) && valid && received==1 && version==930) {
         puts("PF270A_REQUEST_PIPE_RECEIVED");
-        puts("PF270A_GREETING_OK_NO_REQUEST_SENT");
-        ok=1;
+        puts("PF271A_GREETING_OK");
+        ok=first_thread(sock,request_fd);
     } else puts("PF270A_GREETING_INVALID");
 done:
+    if(request_fd>=0) close(request_fd);
     if(sock>=0) close(sock);
     if(fchdir(cwd)) ok=0;
     close(cwd);
@@ -147,7 +212,19 @@ int main(int argc,char **argv) {
         if(got<0 && errno!=EINTR) { perror("waitpid"); return 5; }
         if(server_foreground && got==0 && socket_seen && !greeting_attempted && i-observed_tick>=15) {
             greeting_attempted=1;
-            greeting_ok=protocol_greeting(socket_path,pid);
+            pid_t client=fork();
+            if(client==0) {
+                signal(SIGPIPE,SIG_IGN);
+                alarm(5);
+                _exit(protocol_greeting(socket_path,pid)?0:1);
+            }
+            if(client>0) {
+                int cs=0;
+                pid_t reaped;
+                do { reaped=waitpid(client,&cs,0); } while(reaped<0 && errno==EINTR);
+                greeting_ok=reaped==client && WIFEXITED(cs) && WEXITSTATUS(cs)==0;
+                puts(greeting_ok?"PF271A_CLIENT_EXIT_OK":"PF271A_CLIENT_FAILED");
+            }
         }
         if(server_foreground && got==0 && greeting_attempted && !stop_requested && i-observed_tick>=25) {
             struct stat st;

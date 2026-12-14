@@ -1,8 +1,8 @@
-name: Research 321A - side-by-side complete section protection
+name: Research 322A - side-by-side relocation and restore
 on:
   push:
-    branches: [research-321a-side-by-side-complete-protection]
-    paths: ['.github/workflows/research-317a-native-loader-mapped-file-identity.yml', '.github/scripts/prepare-loader-mapped-file-identity-317a.py', '.github/scripts/prepare-loader-mapped-file-batch-318a.py', '.github/scripts/prepare-loader-image-protect-319a.py', '.github/scripts/prepare-loader-image-protect-batch-320a.py', '.github/scripts/prepare-loader-image-protect-complete-321a.py', '.github/scripts/build-manual-handoff-266c.sh']
+    branches: [research-322a-side-by-side-relocation-restore]
+    paths: ['.github/workflows/research-317a-native-loader-mapped-file-identity.yml', '.github/scripts/prepare-loader-mapped-file-identity-317a.py', '.github/scripts/prepare-loader-mapped-file-batch-318a.py', '.github/scripts/prepare-loader-image-protect-319a.py', '.github/scripts/prepare-loader-image-protect-batch-320a.py', '.github/scripts/prepare-loader-image-protect-complete-321a.py', '.github/scripts/prepare-loader-relocation-restore-322a.py', '.github/scripts/build-manual-handoff-266c.sh']
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,12 +30,12 @@ jobs:
           keydir="$HOME/.android"
           mkdir -p "$keydir"
           test ! -e "$keydir/debug.keystore" || rm -f "$keydir/debug.keystore"
-          keytool -genkeypair -noprompt -keystore "$keydir/debug.keystore" -storetype JKS -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 365 -dname "CN=PlayForge 321A Isolated Diagnostic"
+          keytool -genkeypair -noprompt -keystore "$keydir/debug.keystore" -storetype JKS -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 365 -dname "CN=PlayForge 322A Isolated Diagnostic"
           cert=$(keytool -exportcert -keystore "$keydir/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
           [[ "$cert" =~ ^[0-9a-f]{64}$ ]]
           test "$cert" != 0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204
-          printf '%s\n' "ANDROID_USER_HOME=$keydir" "PF321A_DIAGNOSTIC_CERT=$cert" >> "$GITHUB_ENV"
-          echo PF321A_DISPOSABLE_DIAGNOSTIC_CERT_READY
+          printf '%s\n' "ANDROID_USER_HOME=$keydir" "PF322A_DIAGNOSTIC_CERT=$cert" >> "$GITHUB_ENV"
+          echo PF322A_DISPOSABLE_DIAGNOSTIC_CERT_READY
       - uses: actions/download-artifact@v4
         with:
           name: research-266a-bionic-fixture-report
@@ -188,6 +188,8 @@ jobs:
           python3 .github/scripts/prepare-loader-image-protect-batch-320a.py "$d"
           python3 -m py_compile .github/scripts/prepare-loader-image-protect-complete-321a.py
           python3 .github/scripts/prepare-loader-image-protect-complete-321a.py "$d"
+          python3 -m py_compile .github/scripts/prepare-loader-relocation-restore-322a.py
+          python3 .github/scripts/prepare-loader-relocation-restore-322a.py "$d"
           grep -F '#include "winioctl.h"' "$d/dlls/ntdll/unix/signal_arm64.c"
           grep -F 'C_ASSERT(sizeof(FILE_FS_DEVICE_INFORMATION)==8)' "$d/dlls/ntdll/unix/signal_arm64.c"
           git -C "$d" diff --check
@@ -349,6 +351,7 @@ jobs:
           assert "PF319A_NATIVE_PROTECT_SERVICE_MATCH_OK" in symbols and "PF319A_PROTECT_REQUEST" in symbols and "PF319A_OWNED_FIRST_SECTION_OK" in symbols and "PF319A_NATIVE_PROTECT_STATUS=" in symbols and "PF319A_NATIVE_RW_NX_READBACK_OK" in symbols and "PF319A_GUEST_OUTPUT_READBACK_OK" in symbols and "PF319A_HOST_X18_UNCHANGED" in symbols and "PF319A_RETURN_TO_PE" in symbols and "PF319A_NEXT_PE_BOUNDARY" in symbols and "PF319A_FIXED_PROTECT_RETURN_OK" in symbols
           assert "PF320A_NATIVE_PROTECT_SERVICE_MATCH_OK" in symbols and "PF320A_PROTECT_REQUEST" in symbols and "PF320A_OWNED_NEXT_SECTION_OK" in symbols and "PF320A_NATIVE_PROTECT_STATUS" in symbols and "PF320A_NATIVE_RW_NX_READBACK_OK" in symbols and "PF320A_GUEST_OUTPUT_READBACK_OK" in symbols and "PF320A_HOST_X18_UNCHANGED" in symbols and "PF320A_RETURN_TO_PE" in symbols and "PF320A_NEXT_PE_BOUNDARY" in symbols and "PF320A_FIXED_PROTECT_BATCH_OK" in symbols and "PF320A_ALL_SECTIONS_WRITABLE_OK" in symbols and "PF320A_PROTECT_BUDGET_REACHED" in symbols and "PF320A_NEXT_DISTINCT_SERVICE_OBSERVED" in symbols
           assert "PF321A_NATIVE_PROTECT_SERVICE_MATCH_OK" in symbols and "PF321A_PROTECT_REQUEST" in symbols and "PF321A_OWNED_NEXT_SECTION_OK" in symbols and "PF321A_NATIVE_PROTECT_STATUS" in symbols and "PF321A_NATIVE_RW_NX_READBACK_OK" in symbols and "PF321A_GUEST_OUTPUT_READBACK_OK" in symbols and "PF321A_HOST_X18_UNCHANGED" in symbols and "PF321A_RETURN_TO_PE" in symbols and "PF321A_NEXT_PE_BOUNDARY" in symbols and "PF321A_SECTION_LEDGER_OK" in symbols and "PF321A_ALL_SECTIONS_WRITABLE_OK" in symbols and "PF321A_FIXED_PROTECT_COMPLETE_OK" in symbols
+          assert "PF322A_RELOCATION_SNAPSHOT_OK" in symbols and "PF322A_NATIVE_DIR64_READBACK_OK" in symbols and "PF322A_NATIVE_RESTORE_SERVICE_MATCH_OK" in symbols and "PF322A_RESTORE_REQUEST" in symbols and "PF322A_OWNED_RESTORE_RANGE_OK" in symbols and "PF322A_NATIVE_RESTORE_STATUS" in symbols and "PF322A_ORIGINAL_PROTECTION_READBACK_OK" in symbols and "PF322A_GUEST_OUTPUT_READBACK_OK" in symbols and "PF322A_HOST_X18_UNCHANGED" in symbols and "PF322A_RETURN_TO_PE" in symbols and "PF322A_NEXT_PE_BOUNDARY" in symbols and "PF322A_FINAL_PROTECTION_LEDGER_OK" in symbols and "PF322A_FIXED_RELOCATION_RESTORE_OK" in symbols
           PY
           bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-exe-278a.sh" "$d"
           bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-import-279a.sh" "$d"
@@ -371,35 +374,35 @@ jobs:
           def package(p):
               m=re.search(r"package: name='([^']+)' versionCode='([^']+)'",p.read_text())
               return m.groups() if m else None
-          expected=os.environ["PF321A_DIAGNOSTIC_CERT"]
+          expected=os.environ["PF322A_DIAGNOSTIC_CERT"]
           old_cert="0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204"
           assert expected!=old_cert
           assert cert(out/"isolated-app.apk.signing.txt")==cert(out/"isolated-test.apk.signing.txt")==[expected]
-          assert package(out/"isolated-app.apk.badging.txt")==("org.playforge.research.bionic266b.pf321a","67")
+          assert package(out/"isolated-app.apk.badging.txt")==("org.playforge.research.bionic266b.pf322a","68")
           test_name=re.search(r"(?m)^package: name='([^']+)'", (out/"isolated-test.apk.badging.txt").read_text())
-          assert test_name and test_name.group(1)=="org.playforge.research.bionic266b.pf321a.test", "PF321A_TEST_PACKAGE_MISMATCH"
-          print("PF321A_SIDE_BY_SIDE_IDENTITY_AND_SIGNING_OK")
-          (out/"signing-mode.txt").write_text("DISPOSABLE RESEARCH ONLY; NOT AN UPDATE OF EARLIER RESEARCH PACKAGES\npackage=org.playforge.research.bionic266b.pf321a\ncertificate_sha256="+expected+"\nNo old app removal or data migration. Future builds need separate identifiers or a protected persistent signing key.\n")
+          assert test_name and test_name.group(1)=="org.playforge.research.bionic266b.pf322a.test", "PF322A_TEST_PACKAGE_MISMATCH"
+          print("PF322A_SIDE_BY_SIDE_IDENTITY_AND_SIGNING_OK")
+          (out/"signing-mode.txt").write_text("DISPOSABLE RESEARCH ONLY; NOT AN UPDATE OF EARLIER RESEARCH PACKAGES\npackage=org.playforge.research.bionic266b.pf322a\ncertificate_sha256="+expected+"\nNo old app removal or data migration. Future builds need separate identifiers or a protected persistent signing key.\n")
           PY
           (cd "$RUNNER_TEMP/266c-report"; sha256sum *.apk *.txt > SHA256SUMS; sha256sum --strict -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: research-321a-side-by-side-manual-handoff-apks
+          name: research-322a-side-by-side-manual-handoff-apks
           path: ${{ runner.temp }}/266c-report/
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: research-321a-side-by-side-manual-app-only
+          name: research-322a-side-by-side-manual-app-only
           path: ${{ runner.temp }}/266c-report/isolated-app.apk
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: research-321a-side-by-side-build-diagnostics
+          name: research-322a-side-by-side-build-diagnostics
           path: |
             ${{ runner.temp }}/266c-report/
             ${{ runner.temp }}/report/

@@ -228,8 +228,8 @@ android {
         applicationId 'org.playforge.research.bionic266b'
         minSdk 31
         targetSdk 35
-        versionCode 21
-        versionName '280A-research'
+        versionCode 22
+        versionName '281A-research'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -248,7 +248,7 @@ dependencies {
 EOF
 cat > "$root/app/src/main/AndroidManifest.xml" <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <application android:label="PlayForge Research 280A" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
+  <application android:label="PlayForge Research 281A" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
     <activity android:name=".ResearchActivity" android:exported="true">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
@@ -293,9 +293,14 @@ public final class ResearchActivity extends Activity {
         view.setPadding(insetPadding,insetPadding,insetPadding,insetPadding);
         view.setBackgroundColor(0xfff5f7fb);
         start=new Button(this);
-        start.setText("Run fixed Windows EXE service checks");
+        start.setText("Run core DLL dependency checks");
         Button copy=new Button(this);
-        copy.setText("Copy report");
+        copy.setText("Copy full report");
+        Button summary=new Button(this);
+        summary.setText("Copy short result");
+        summary.setAllCaps(false);
+        summary.setTextColor(android.graphics.Color.BLACK);
+        summary.setBackgroundColor(0xffdbeafe);
         report=new TextView(this);
         report.setTextIsSelectable(true);
         report.setTypeface(android.graphics.Typeface.MONOSPACE);
@@ -315,7 +320,7 @@ public final class ResearchActivity extends Activity {
         LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(-1,buttonHeight);
         copyParams.bottomMargin=margin;
         TextView heading=new TextView(this);
-        heading.setText("PlayForge Research 280A");
+        heading.setText("PlayForge Research 281A");
         heading.setTextSize(22);
         heading.setTextColor(0xff172033);
         heading.setPadding(0,0,0,margin);
@@ -324,12 +329,29 @@ public final class ResearchActivity extends Activity {
         view.addView(scroll,new LinearLayout.LayoutParams(-1,0,1f));
         view.addView(start,startParams);
         view.addView(copy,copyParams);
+        view.addView(summary,new LinearLayout.LayoutParams(-1,buttonHeight));
         setContentView(view);
         view.requestApplyInsets();
-        report.setText("Manual research: fixed two-import ARM64 EXE and read-only process query inside diagnostic process. No normal Windows process startup or WineBoot.");
+        report.setText("Manual research: verified fixed core DLL maps and named dependency targets. No DLL entry calls, IAT writes for the new DLLs, normal Windows process startup or WineBoot.");
         copy.setOnClickListener(v->{
             android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(ClipData.newPlainText("266C report",report.getText()));
+        });
+        summary.setOnClickListener(v->{
+            String full=report.getText().toString();
+            StringBuilder shortResult=new StringBuilder("PlayForge Research 281A — short result\n");
+            for(String line:full.split("\\r?\\n")) {
+                if(line.startsWith("PF281A_") || line.startsWith("PF266C_STOP=") ||
+                   line.startsWith("PF273A_STOP=") || line.startsWith("PF266C_ERROR=") ||
+                   line.startsWith("PF280A_FIXED_EXE_SERVICES_VERIFIED") ||
+                   line.startsWith("PF273A_WINE_CHILD_EXIT") ||
+                   line.startsWith("PF268A_FULL_WINE_INITIALIZATION=") ||
+                   line.startsWith("PF266C_WINEBOOT_NOT_AUTHORIZED"))
+                    shortResult.append(line).append('\n');
+            }
+            shortResult.append("\nLast report lines:\n").append(full.substring(Math.max(0,full.length()-1800)));
+            android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+            clipboard.setPrimaryClip(ClipData.newPlainText("281A summary",shortResult.toString()));
         });
         start.setOnClickListener(v->{
             start.setEnabled(false);
@@ -430,6 +452,7 @@ public final class ResearchActivity extends Activity {
         append("PF278A_FIXED_EXE_ENTRY_VERIFIED");
         append("PF279A_FIXED_EXE_IMPORT_VERIFIED");
         append("PF280A_FIXED_EXE_SERVICES_VERIFIED");
+        append("PF281A_FIXED_CORE_DEPENDENCIES_VERIFIED");
     }
     private String hashBytes(byte[] data) throws Exception {
         StringBuilder hex=new StringBuilder();
@@ -535,7 +558,7 @@ public final class ResearchActivity extends Activity {
             boolean version=mode.equals("wine-version") || mode.equals("wine-handoff") || mode.equals("server-version");
             boolean proof=version ? java.util.regex.Pattern.compile("(?im)^wine[- ]11\\.0(?:[-.][^\\r\\n ]+)?\\r?$").matcher(output).find() && output.contains("PF266C_EXIT=0 EXPECTED=0") : mode.equals("server-foreground") ? output.contains("PF269A_SERVER_SOCKET_CLEANED") && output.contains("PF269B_NLS_DIR_SELECTED") && output.contains("PF270A_OWNED_SERVER_CONNECTED") && output.contains("PF270A_PROTOCOL_VERSION=930 EXPECTED=930") && output.contains("PF270A_REQUEST_PIPE_RECEIVED") && output.contains("PF271A_GREETING_OK") && output.contains("PF271A_REPLY_WAIT_PIPES_SENT") && output.contains("PF271A_INIT_FIRST_THREAD_SENT") && output.contains("PF271A_REPLY_STATUS=00000000") && output.contains("PF271A_ARM64_MACHINE_CONFIRMED") && output.contains("PF271A_INIT_FIRST_THREAD_REPLY_OK") && output.contains("PF271A_CLIENT_EXIT_OK") && output.contains("PF270A_SERVER_CLEAN_EXIT_OK") && output.contains("PF266C_TIMEOUT=0") : mode.equals("ntdll") || output.contains("PF266A_AUXV_BASIC_OK");
             if(expectMissingCore && mode.equals("wine-version")) return done && process.exitValue()==8 && output.contains(marker) && output.contains(coreDataRoot.getCanonicalPath()+"/aarch64-windows/ntdll.dll") && output.contains("PF266C_EXIT=1 EXPECTED=0") && output.contains("PF266C_TIMEOUT=0");
-            if(mode.equals("wine-map")) proof=output.contains("PF273A_VIRTUAL_INIT_OK") && output.contains("PF273A_NATIVE_SERVER_INIT_OK") && output.contains("PF273A_APISET_READONLY_MAP_OK") && output.contains("PF273A_NTDLL_PE_MAP_OK") && output.contains("PF274A_RELOC_STATUS=00000000") && output.contains("PF274A_RELOC_PROTECTIONS_RESTORED") && output.contains("PF274A_DIR64_READBACK_OK") && output.contains("PF274A_EXPORT_LOOKUP_OK_NOT_CALLED") && output.contains("PF275A_EXPORT_RX_VERIFIED") && output.contains("PF275A_RESULTS same=8 partial=3 empty=0") && output.contains("PF275A_FIXED_EXPORT_CALL_OK") && output.contains("PF276A_REQUIRED_EXPORTS_OK count=12") && output.contains("PF276A_EXISTING_RW_NX_SLOTS_OK count=3") && output.contains("PF276A_STANDARD_LINKAGE_READBACK_OK count=3") && output.contains("PF276A_NATIVE_PROCESS_QUERY_STATUS=00000000") && output.contains("PF276A_NATIVE_PROCESS_ID_MATCH_OK") && output.contains("PF276A_FIXED_SERVICE_LINK_OK") && output.contains("PF277A_FIXED_STUB_AND_SERVICE_ID_OK") && output.contains("PF277A_ORIGINAL_DISPATCHER_RESTORED") && output.contains("PF277A_HOST_X18_UNCHANGED") && output.contains("PF277A_PE_QUERY_STATUS=00000000 length=48 hits=1") && output.contains("PF277A_PE_PROCESS_ID_MATCH_OK") && output.contains("PF277A_FIXED_PE_QUERY_BRIDGE_OK") && (output.contains("PF278A_EXE_MAP_STATUS=00000000") || output.contains("PF278A_EXE_MAP_STATUS=40000003")) && output.contains("PF278A_POSITION_INDEPENDENT_ENTRY_VERIFIED") && output.contains("PF278A_FIXED_EXE_HEADERS_OK_NO_IMPORTS") && output.contains("PF278A_EXE_ENTRY_RX_AND_BYTES_OK") && output.contains("PF278A_EXE_ENTRY_RESULT=42 EXPECTED=42") && output.contains("PF278A_HOST_X18_UNCHANGED") && output.contains("PF278A_FIXED_EXE_ENTRY_OK") && (output.contains("PF279A_EXE_MAP_STATUS=00000000") || output.contains("PF279A_EXE_MAP_STATUS=40000003")) && output.contains("PF279A_FIXED_IMPORT_TABLE_OK count=1") && output.contains("PF279A_IAT_RW_NX_OK") && output.contains("PF279A_IAT_BIND_READBACK_OK RtlCompareMemory") && output.contains("PF279A_IMPORTED_EXE_RESULT=42 EXPECTED=42") && output.contains("PF279A_HOST_X18_UNCHANGED") && output.contains("PF279A_FIXED_IMPORTED_EXE_OK") && (output.contains("PF280A_EXE_MAP_STATUS=00000000") || output.contains("PF280A_EXE_MAP_STATUS=40000003")) && output.contains("PF280A_FIXED_IMPORT_TABLE_OK count=2") && output.contains("PF280A_IAT_BIND_READBACK_OK count=2") && output.contains("PF280A_ORIGINAL_DISPATCHER_RESTORED") && output.contains("PF280A_HOST_X18_UNCHANGED") && output.contains("PF280A_EXE_RESULT=42 EXPECTED=42 length=48 hits=1") && output.contains("PF280A_PROCESS_ID_MATCH_OK") && output.contains("PF280A_FIXED_EXE_SERVICES_OK") && output.contains("PF278A_STOP_BEFORE_NORMAL_PROCESS_START_AND_WINEBOOT") && output.contains("PF273A_WINE_CHILD_EXIT_OK") && output.contains("PF270A_SERVER_CLEAN_EXIT_OK") && output.contains("PF266C_TIMEOUT=0");
+            if(mode.equals("wine-map")) proof=output.contains("PF273A_VIRTUAL_INIT_OK") && output.contains("PF273A_NATIVE_SERVER_INIT_OK") && output.contains("PF273A_APISET_READONLY_MAP_OK") && output.contains("PF273A_NTDLL_PE_MAP_OK") && output.contains("PF274A_RELOC_STATUS=00000000") && output.contains("PF274A_RELOC_PROTECTIONS_RESTORED") && output.contains("PF274A_DIR64_READBACK_OK") && output.contains("PF274A_EXPORT_LOOKUP_OK_NOT_CALLED") && output.contains("PF275A_EXPORT_RX_VERIFIED") && output.contains("PF275A_RESULTS same=8 partial=3 empty=0") && output.contains("PF275A_FIXED_EXPORT_CALL_OK") && output.contains("PF276A_REQUIRED_EXPORTS_OK count=12") && output.contains("PF276A_EXISTING_RW_NX_SLOTS_OK count=3") && output.contains("PF276A_STANDARD_LINKAGE_READBACK_OK count=3") && output.contains("PF276A_NATIVE_PROCESS_QUERY_STATUS=00000000") && output.contains("PF276A_NATIVE_PROCESS_ID_MATCH_OK") && output.contains("PF276A_FIXED_SERVICE_LINK_OK") && output.contains("PF277A_FIXED_STUB_AND_SERVICE_ID_OK") && output.contains("PF277A_ORIGINAL_DISPATCHER_RESTORED") && output.contains("PF277A_HOST_X18_UNCHANGED") && output.contains("PF277A_PE_QUERY_STATUS=00000000 length=48 hits=1") && output.contains("PF277A_PE_PROCESS_ID_MATCH_OK") && output.contains("PF277A_FIXED_PE_QUERY_BRIDGE_OK") && (output.contains("PF278A_EXE_MAP_STATUS=00000000") || output.contains("PF278A_EXE_MAP_STATUS=40000003")) && output.contains("PF278A_POSITION_INDEPENDENT_ENTRY_VERIFIED") && output.contains("PF278A_FIXED_EXE_HEADERS_OK_NO_IMPORTS") && output.contains("PF278A_EXE_ENTRY_RX_AND_BYTES_OK") && output.contains("PF278A_EXE_ENTRY_RESULT=42 EXPECTED=42") && output.contains("PF278A_HOST_X18_UNCHANGED") && output.contains("PF278A_FIXED_EXE_ENTRY_OK") && (output.contains("PF279A_EXE_MAP_STATUS=00000000") || output.contains("PF279A_EXE_MAP_STATUS=40000003")) && output.contains("PF279A_FIXED_IMPORT_TABLE_OK count=1") && output.contains("PF279A_IAT_RW_NX_OK") && output.contains("PF279A_IAT_BIND_READBACK_OK RtlCompareMemory") && output.contains("PF279A_IMPORTED_EXE_RESULT=42 EXPECTED=42") && output.contains("PF279A_HOST_X18_UNCHANGED") && output.contains("PF279A_FIXED_IMPORTED_EXE_OK") && (output.contains("PF280A_EXE_MAP_STATUS=00000000") || output.contains("PF280A_EXE_MAP_STATUS=40000003")) && output.contains("PF280A_FIXED_IMPORT_TABLE_OK count=2") && output.contains("PF280A_IAT_BIND_READBACK_OK count=2") && output.contains("PF280A_ORIGINAL_DISPATCHER_RESTORED") && output.contains("PF280A_HOST_X18_UNCHANGED") && output.contains("PF280A_EXE_RESULT=42 EXPECTED=42 length=48 hits=1") && output.contains("PF280A_PROCESS_ID_MATCH_OK") && output.contains("PF280A_FIXED_EXE_SERVICES_OK") && output.contains("PF281A_CORE_DLL_MAP_OK kernelbase.dll") && output.contains("PF281A_CORE_DLL_MAP_OK kernel32.dll") && output.contains("PF281A_DEPENDENCY_TARGET_OK kernelbase.dll -> ntdll.dll!") && output.contains("PF281A_DEPENDENCY_TARGET_OK kernel32.dll -> kernelbase.dll!") && output.contains("PF281A_CORE_DEPENDENCIES_OK count=2") && output.contains("PF281A_DLL_ENTRY_NOT_CALLED_IAT_NOT_WRITTEN") && output.contains("PF278A_STOP_BEFORE_NORMAL_PROCESS_START_AND_WINEBOOT") && output.contains("PF273A_WINE_CHILD_EXIT_OK") && output.contains("PF270A_SERVER_CLEAN_EXIT_OK") && output.contains("PF266C_TIMEOUT=0");
             return done && process.exitValue()==0 && output.contains(marker) && proof;
         } finally {
             if(process!=null && process.isAlive()) process.destroyForcibly();
@@ -648,7 +671,7 @@ PY
 cp -a "$root/app/src" "$out/source"
 cp "$root/"{settings.gradle,build.gradle,gradle.properties} "$out/"
 cp "$root/app/build.gradle" "$out/app-build.gradle"
-printf '%s\n' 'Manual isolated ARM64 diagnostic; fixed two-import EXE with verified exact bytes, existing RX code and RW NX import slots, one NTDLL comparison and one fixed read-only process query using the verified 277A bridge. No general import resolver, normal Windows process startup, general syscall support, or WineBoot. Android result remains untested.' > "$out/SCOPE.txt"
+printf '%s\n' 'Manual isolated ARM64 diagnostic; prior fixed EXE checks plus verified packaged kernelbase and kernel32 image mapping and two read-only named dependency target checks. No new DLL IAT writes, DLL entry calls, general import resolver, normal Windows process startup, or WineBoot. Android result remains untested.' > "$out/SCOPE.txt"
 (cd "$out"; sha256sum *.apk *.txt > SHA256SUMS)
 echo PF266C_MANUAL_PACKAGE_BUILT
 echo PF266C_ANDROID_RUNTIME_NOT_TESTED

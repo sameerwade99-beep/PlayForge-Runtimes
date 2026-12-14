@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: b5b8fbbc0cf4cea85d25e4ab85104d7a60196370
+          ref: 000dcb9012add0d6c3ba06bede9ffea43ca1f27d
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
@@ -117,6 +117,7 @@ jobs:
           python3 .github/scripts/prepare-server-startup-290a.py "$d"
           python3 .github/scripts/prepare-loader-context-291a.py "$d"
           python3 .github/scripts/prepare-loader-first-boundary-292a.py "$d"
+          python3 -m py_compile .github/scripts/prepare-loader-first-service-293a.py
           python3 .github/scripts/prepare-loader-first-service-293a.py "$d"
           git -C "$d" diff --check
           mkdir -p "$RUNNER_TEMP/map273a"

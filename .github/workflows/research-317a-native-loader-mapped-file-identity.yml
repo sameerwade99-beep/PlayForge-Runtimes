@@ -1,8 +1,8 @@
-name: Research 324A - side-by-side kernelbase map batch
+name: Research 325A - side-by-side kernelbase relocation
 on:
   push:
-    branches: [research-324a-side-by-side-kernelbase-map-batch]
-    paths: ['.github/workflows/research-317a-native-loader-mapped-file-identity.yml', '.github/scripts/prepare-loader-mapped-file-identity-317a.py', '.github/scripts/prepare-loader-mapped-file-batch-318a.py', '.github/scripts/prepare-loader-image-protect-319a.py', '.github/scripts/prepare-loader-image-protect-batch-320a.py', '.github/scripts/prepare-loader-image-protect-complete-321a.py', '.github/scripts/prepare-loader-relocation-restore-322a.py', '.github/scripts/prepare-loader-kernelbase-open-323a.py', '.github/scripts/prepare-loader-kernelbase-map-batch-324a.py', '.github/scripts/build-manual-handoff-266c.sh']
+    branches: [research-325a-side-by-side-kernelbase-relocation]
+    paths: ['.github/workflows/research-317a-native-loader-mapped-file-identity.yml', '.github/scripts/prepare-loader-mapped-file-identity-317a.py', '.github/scripts/prepare-loader-mapped-file-batch-318a.py', '.github/scripts/prepare-loader-image-protect-319a.py', '.github/scripts/prepare-loader-image-protect-batch-320a.py', '.github/scripts/prepare-loader-image-protect-complete-321a.py', '.github/scripts/prepare-loader-relocation-restore-322a.py', '.github/scripts/prepare-loader-kernelbase-open-323a.py', '.github/scripts/prepare-loader-kernelbase-map-batch-324a.py', '.github/scripts/prepare-loader-kernelbase-relocation-325a.py', '.github/scripts/build-manual-handoff-266c.sh']
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,12 +30,12 @@ jobs:
           keydir="$HOME/.android"
           mkdir -p "$keydir"
           test ! -e "$keydir/debug.keystore" || rm -f "$keydir/debug.keystore"
-          keytool -genkeypair -noprompt -keystore "$keydir/debug.keystore" -storetype JKS -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 365 -dname "CN=PlayForge 324A Isolated Diagnostic"
+          keytool -genkeypair -noprompt -keystore "$keydir/debug.keystore" -storetype JKS -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 365 -dname "CN=PlayForge 325A Isolated Diagnostic"
           cert=$(keytool -exportcert -keystore "$keydir/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
           [[ "$cert" =~ ^[0-9a-f]{64}$ ]]
           test "$cert" != 0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204
-          printf '%s\n' "ANDROID_USER_HOME=$keydir" "PF324A_DIAGNOSTIC_CERT=$cert" >> "$GITHUB_ENV"
-          echo PF324A_DISPOSABLE_DIAGNOSTIC_CERT_READY
+          printf '%s\n' "ANDROID_USER_HOME=$keydir" "PF325A_DIAGNOSTIC_CERT=$cert" >> "$GITHUB_ENV"
+          echo PF325A_DISPOSABLE_DIAGNOSTIC_CERT_READY
       - uses: actions/download-artifact@v4
         with:
           name: research-266a-bionic-fixture-report
@@ -194,6 +194,8 @@ jobs:
           python3 .github/scripts/prepare-loader-kernelbase-open-323a.py "$d"
           python3 -m py_compile .github/scripts/prepare-loader-kernelbase-map-batch-324a.py
           python3 .github/scripts/prepare-loader-kernelbase-map-batch-324a.py "$d"
+          python3 -m py_compile .github/scripts/prepare-loader-kernelbase-relocation-325a.py
+          python3 .github/scripts/prepare-loader-kernelbase-relocation-325a.py "$d"
           grep -F '#include "winioctl.h"' "$d/dlls/ntdll/unix/signal_arm64.c"
           grep -F 'C_ASSERT(sizeof(FILE_FS_DEVICE_INFORMATION)==8)' "$d/dlls/ntdll/unix/signal_arm64.c"
           git -C "$d" diff --check
@@ -358,6 +360,7 @@ jobs:
           assert "PF322A_RELOCATION_SNAPSHOT_OK" in symbols and "PF322A_NATIVE_DIR64_READBACK_OK" in symbols and "PF322A_NATIVE_RESTORE_SERVICE_MATCH_OK" in symbols and "PF322A_RESTORE_REQUEST" in symbols and "PF322A_OWNED_RESTORE_RANGE_OK" in symbols and "PF322A_NATIVE_RESTORE_STATUS" in symbols and "PF322A_ORIGINAL_PROTECTION_READBACK_OK" in symbols and "PF322A_GUEST_OUTPUT_READBACK_OK" in symbols and "PF322A_HOST_X18_UNCHANGED" in symbols and "PF322A_RETURN_TO_PE" in symbols and "PF322A_NEXT_PE_BOUNDARY" in symbols and "PF322A_FINAL_PROTECTION_LEDGER_OK" in symbols and "PF322A_FIXED_RELOCATION_RESTORE_OK" in symbols
           assert "PF323A_NATIVE_OPEN_SERVICE_MATCH_OK" in symbols and "PF323A_OPEN_REQUEST" in symbols and "PF323A_OPEN_PATH" in symbols and "PF323A_EXACT_KERNELBASE_READONLY_PATH_OK" in symbols and "PF323A_NATIVE_OPEN_STATUS=" in symbols and "PF323A_PINNED_FILE_SIZE_OK" in symbols and "PF323A_GUEST_HANDLE_AND_IO_READBACK_OK" in symbols and "PF323A_HOST_X18_UNCHANGED" in symbols and "PF323A_RETURN_TO_PE" in symbols and "PF323A_LIVE_KERNELBASE_HANDLE_OK" in symbols and "PF323A_NEXT_PE_BOUNDARY" in symbols and "PF323A_FIXED_KERNELBASE_OPEN_RETURN_OK" in symbols
           assert "PF324A_NATIVE_FSCTL_SERVICE_MATCH_OK" in symbols and "PF324A_NATIVE_FSCTL_STATUS" in symbols and "PF324A_NATIVE_OBJECT_ID_MATCH_OK" in symbols and "PF324A_GUEST_OBJECT_ID_AND_IO_READBACK_OK" in symbols and "PF324A_NATIVE_SECTION_SERVICE_MATCH_OK" in symbols and "PF324A_NATIVE_SECTION_STATUS" in symbols and "PF324A_NATIVE_ARM64_DLL_METADATA_OK" in symbols and "PF324A_GUEST_SECTION_HANDLE_READBACK_OK" in symbols and "PF324A_NATIVE_QUERY_SERVICE_MATCH_OK" in symbols and "PF324A_NATIVE_QUERY_STATUS" in symbols and "PF324A_GUEST_IMAGE_READBACK_OK" in symbols and "PF324A_NATIVE_CLOSE_SERVICE_MATCH_OK" in symbols and "PF324A_NATIVE_CLOSE_STATUS" in symbols and "PF324A_CLOSED_FILE_READBACK_OK" in symbols and "PF324A_SECTION_SURVIVES_FILE_CLOSE_OK" in symbols and "PF324A_NATIVE_MAP_SERVICE_MATCH_OK" in symbols and "PF324A_NATIVE_MAP_STATUS" in symbols and "PF324A_MAPPED_PE_HEADERS_OK" in symbols and "PF324A_MAPPED_ENTRY_RX_OK" in symbols and "PF324A_GUEST_MAP_OUTPUT_READBACK_OK" in symbols and "PF324A_HOST_X18_UNCHANGED" in symbols and "PF324A_RETURN_TO_PE" in symbols and "PF324A_NEXT_PE_BOUNDARY" in symbols and "PF324A_FIXED_KERNELBASE_MAP_BATCH_OK" in symbols
+          assert "PF325A_NATIVE_COMPARE_SERVICE_MATCH_OK" in symbols and "PF325A_VERIFIED_IMAGE_PAIR_OK" in symbols and "PF325A_NATIVE_SELF_STATUS" in symbols and "PF325A_NATIVE_COMPARE_STATUS" in symbols and "PF325A_NATIVE_PROTECT_SERVICE_MATCH_OK" in symbols and "PF325A_OWNED_SECTION_OK" in symbols and "PF325A_NATIVE_PROTECT_STATUS" in symbols and "PF325A_NATIVE_RW_NX_READBACK_OK" in symbols and "PF325A_WRITE_LEDGER_OK" in symbols and "PF325A_RELOCATION_SNAPSHOT_OK" in symbols and "PF325A_NATIVE_DIR64_READBACK_OK" in symbols and "PF325A_NATIVE_RESTORE_SERVICE_MATCH_OK" in symbols and "PF325A_NATIVE_RESTORE_STATUS" in symbols and "PF325A_ORIGINAL_PROTECTION_READBACK_OK" in symbols and "PF325A_GUEST_OUTPUT_READBACK_OK" in symbols and "PF325A_HOST_X18_UNCHANGED" in symbols and "PF325A_RETURN_TO_PE" in symbols and "PF325A_FINAL_PROTECTION_LEDGER_OK" in symbols and "PF325A_FIXED_KERNELBASE_RELOCATION_RESTORE_OK" in symbols and "PF325A_NEXT_PE_BOUNDARY" in symbols
           PY
           bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-exe-278a.sh" "$d"
           bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-import-279a.sh" "$d"
@@ -380,35 +383,35 @@ jobs:
           def package(p):
               m=re.search(r"package: name='([^']+)' versionCode='([^']+)'",p.read_text())
               return m.groups() if m else None
-          expected=os.environ["PF324A_DIAGNOSTIC_CERT"]
+          expected=os.environ["PF325A_DIAGNOSTIC_CERT"]
           old_cert="0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204"
           assert expected!=old_cert
           assert cert(out/"isolated-app.apk.signing.txt")==cert(out/"isolated-test.apk.signing.txt")==[expected]
-          assert package(out/"isolated-app.apk.badging.txt")==("org.playforge.research.bionic266b.pf324a","70")
+          assert package(out/"isolated-app.apk.badging.txt")==("org.playforge.research.bionic266b.pf325a","71")
           test_name=re.search(r"(?m)^package: name='([^']+)'", (out/"isolated-test.apk.badging.txt").read_text())
-          assert test_name and test_name.group(1)=="org.playforge.research.bionic266b.pf324a.test", "PF324A_TEST_PACKAGE_MISMATCH"
-          print("PF324A_SIDE_BY_SIDE_IDENTITY_AND_SIGNING_OK")
-          (out/"signing-mode.txt").write_text("DISPOSABLE RESEARCH ONLY; NOT AN UPDATE OF EARLIER RESEARCH PACKAGES\npackage=org.playforge.research.bionic266b.pf324a\ncertificate_sha256="+expected+"\nNo old app removal or data migration. Future builds need separate identifiers or a protected persistent signing key.\n")
+          assert test_name and test_name.group(1)=="org.playforge.research.bionic266b.pf325a.test", "PF325A_TEST_PACKAGE_MISMATCH"
+          print("PF325A_SIDE_BY_SIDE_IDENTITY_AND_SIGNING_OK")
+          (out/"signing-mode.txt").write_text("DISPOSABLE RESEARCH ONLY; NOT AN UPDATE OF EARLIER RESEARCH PACKAGES\npackage=org.playforge.research.bionic266b.pf325a\ncertificate_sha256="+expected+"\nNo old app removal or data migration. Future builds need separate identifiers or a protected persistent signing key.\n")
           PY
           (cd "$RUNNER_TEMP/266c-report"; sha256sum *.apk *.txt > SHA256SUMS; sha256sum --strict -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: research-324a-side-by-side-manual-handoff-apks
+          name: research-325a-side-by-side-manual-handoff-apks
           path: ${{ runner.temp }}/266c-report/
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: research-324a-side-by-side-manual-app-only
+          name: research-325a-side-by-side-manual-app-only
           path: ${{ runner.temp }}/266c-report/isolated-app.apk
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: research-324a-side-by-side-build-diagnostics
+          name: research-325a-side-by-side-build-diagnostics
           path: |
             ${{ runner.temp }}/266c-report/
             ${{ runner.temp }}/report/

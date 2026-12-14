@@ -60,8 +60,12 @@ print('PF268A_WINE_LOADER_ELF_REVIEW_OK')
 PY
 cp "$loader" "$root/app/src/main/jniLibs/arm64-v8a/libplayforge_wine260.so"
 sha256sum "$loader" > "$out/wine-loader-input.sha256"
-server="$RUNNER_TEMP/ntdll267a/candidate/libplayforge_wineserver260.so"
-echo "dc0c55d60f867edd24766cf5c4c7b7f368a61118a356875d05ce9532e23e02d7  $server" | sha256sum --strict -c -
+(cd "$RUNNER_TEMP/server269b"; sha256sum --strict -c SHA256SUMS)
+server="$RUNNER_TEMP/server269b/wineserver"
+mkdir -p "$root/app/src/main/assets/nls"
+cp "$RUNNER_TEMP/server269b/l_intl.nls" "$root/app/src/main/assets/nls/l_intl.nls"
+cp "$RUNNER_TEMP/server269b/server-nls.patch" "$out/"
+
 readelf -W -h -l -d "$server" > "$out/wineserver-elf.txt"
 python3 - "$server" "$out/wineserver-elf.txt" <<'PY'
 import pathlib,struct,sys
@@ -87,6 +91,7 @@ mkdir -p "$root/app/src/main/assets/licenses/wine"
 cp "$RUNNER_TEMP/ntdll267a/COPYING.LIB" "$root/app/src/main/assets/licenses/wine/"
 printf '%s\n' 'Wine 11.0, upstream source: https://github.com/wine-mirror/wine/tree/db11d0fe6a169c457e23d007e20404643d067aa8; candidate patch is supplied in 265B report.' > "$root/app/src/main/assets/licenses/wine/source.txt"
 cp "$RUNNER_TEMP/ntdll267a/265b-complete.patch" "$root/app/src/main/assets/licenses/wine/"
+cp "$RUNNER_TEMP/server269b/server-nls.patch" "$root/app/src/main/assets/licenses/wine/"
 ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -Vr | head -1)
 "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang" -std=c11 -Wall -Wextra -Werror -fPIE -pie -Wl,-z,noexecstack,-z,max-page-size=16384 .github/fixtures/handoff-supervisor-266c.c -o "$root/app/src/main/jniLibs/arm64-v8a/libpf266c_supervisor.so"
 cp .github/fixtures/handoff-supervisor-266c.c "$out/"
@@ -155,8 +160,8 @@ android {
         applicationId 'org.playforge.research.bionic266b'
         minSdk 31
         targetSdk 35
-        versionCode 7
-        versionName '269A-research'
+        versionCode 8
+        versionName '269B-research'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -175,7 +180,7 @@ dependencies {
 EOF
 cat > "$root/app/src/main/AndroidManifest.xml" <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <application android:label="PlayForge Research 269A" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
+  <application android:label="PlayForge Research 269B" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
     <activity android:name=".ResearchActivity" android:exported="true">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
@@ -239,7 +244,7 @@ public final class ResearchActivity extends Activity {
         LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(-1,buttonHeight);
         copyParams.bottomMargin=margin;
         TextView heading=new TextView(this);
-        heading.setText("PlayForge Research 269A");
+        heading.setText("PlayForge Research 269B");
         heading.setTextSize(22);
         heading.setTextColor(0xff172033);
         heading.setPadding(0,0,0,margin);
@@ -290,7 +295,7 @@ public final class ResearchActivity extends Activity {
             if(name.equals("libpf266b_preloader.so") && !hex.toString().equals("072d5b1700926cee9726831cdf94132f45952472adf0c2bd259b3d2072bf67cc")) throw new IOException("Preloader hash mismatch");
             if(name.equals("libplayforge_ntdll260.so") && !hex.toString().equals("PF267A_PINNED_SHA")) throw new IOException("NTDLL hash mismatch");
             if(name.equals("libplayforge_wine260.so") && !hex.toString().equals("PF268A_LOADER_PINNED_SHA")) throw new IOException("Wine loader hash mismatch");
-            if(name.equals("libplayforge_native_wineserver.so") && !hex.toString().equals("dc0c55d60f867edd24766cf5c4c7b7f368a61118a356875d05ce9532e23e02d7")) throw new IOException("WineServer hash mismatch");
+            if(name.equals("libplayforge_native_wineserver.so") && !hex.toString().equals("PF269B_SERVER_PIN")) throw new IOException("WineServer hash mismatch");
             append("PF266C_FILE "+name+" SHA256="+hex);
         }
         File supervisor=new File(lib,names[2]);
@@ -315,6 +320,7 @@ public final class ResearchActivity extends Activity {
         append("PF269A_STAGE=SERVER_FOREGROUND");
         if(!runFixed(supervisor,"server-foreground","PF269A_SERVER_SOCKET_OBSERVED")) { append("PF269A_STOP=SERVER_FOREGROUND"); return; }
         append("PF269A_FIXED_SERVER_LIFECYCLE_OK");
+        append("PF269B_FIXED_SERVER_NLS_OK");
     }
     private boolean runFixed(File executable,String mode,String marker) throws Exception {
         File log=File.createTempFile("pf266c-", ".log",getCacheDir());
@@ -328,7 +334,24 @@ public final class ResearchActivity extends Activity {
             b.environment().put("USER","playforge-research");
             File prefix=mode.equals("server-foreground") ? Files.createTempDirectory(getCacheDir().toPath(),"pf269a-").toFile().getCanonicalFile() : new File(getCacheDir(),"pf268a-unused-prefix").getCanonicalFile();
             b.environment().put("WINEPREFIX",prefix.getCanonicalPath());
-            if(mode.equals("server-foreground")) append("PF269A_PRIVATE_PREFIX_CREATED");
+            if(mode.equals("server-foreground")) {
+                append("PF269A_PRIVATE_PREFIX_CREATED");
+                File nls=new File(prefix,"nls");
+                if(!nls.mkdir()) throw new IOException("NLS directory creation failed");
+                android.system.Os.chmod(nls.getPath(),0700);
+                File table=new File(nls,"l_intl.nls");
+                try(InputStream in=getAssets().open("nls/l_intl.nls"); OutputStream out=new FileOutputStream(table)) {
+                    byte[] buf=new byte[65536]; int n;
+                    while((n=in.read(buf))!=-1) out.write(buf,0,n);
+                }
+                android.system.Os.chmod(table.getPath(),0600);
+                byte[] digest=MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(table.toPath()));
+                StringBuilder hex=new StringBuilder();
+                for(byte x:digest) hex.append(String.format(java.util.Locale.ROOT,"%02x",x&255));
+                if(!hex.toString().equals("PF269B_NLS_PIN")) throw new IOException("NLS hash mismatch");
+                append("PF269B_NLS_DATA_VERIFIED");
+                b.environment().put("PF269B_NLS_DIR",nls.getCanonicalPath());
+            }
             process=b.start();
             process.getOutputStream().close();
             boolean done=process.waitFor(20,TimeUnit.SECONDS);
@@ -338,7 +361,7 @@ public final class ResearchActivity extends Activity {
             append(output.trim());
             append("PF266C_SUPERVISOR_EXIT="+(done?process.exitValue():-1));
             boolean version=mode.equals("wine-version") || mode.equals("wine-handoff") || mode.equals("server-version");
-            boolean proof=version ? java.util.regex.Pattern.compile("(?im)^wine[- ]11\\.0(?:[-.][^\\r\\n ]+)?\\r?$").matcher(output).find() && output.contains("PF266C_EXIT=0 EXPECTED=0") : mode.equals("server-foreground") ? output.contains("PF269A_SERVER_SOCKET_CLEANED") && output.contains("PF266C_EXIT=0 EXPECTED=0") : mode.equals("ntdll") || output.contains("PF266A_AUXV_BASIC_OK");
+            boolean proof=version ? java.util.regex.Pattern.compile("(?im)^wine[- ]11\\.0(?:[-.][^\\r\\n ]+)?\\r?$").matcher(output).find() && output.contains("PF266C_EXIT=0 EXPECTED=0") : mode.equals("server-foreground") ? output.contains("PF269A_SERVER_SOCKET_CLEANED") && output.contains("PF269B_NLS_DIR_SELECTED") && output.contains("PF266C_EXIT=0 EXPECTED=0") : mode.equals("ntdll") || output.contains("PF266A_AUXV_BASIC_OK");
             return done && process.exitValue()==0 && output.contains(marker) && proof;
         } finally {
             if(process!=null && process.isAlive()) process.destroyForcibly();
@@ -413,6 +436,7 @@ public final class HandoffTest {
 EOF
 sed -i "s/PF267A_PINNED_SHA/$(sha256sum "$candidate" | cut -d" " -f1)/" "$root/app/src/main/java/org/playforge/research/bionic266b/ResearchActivity.java"
 sed -i "s/PF268A_LOADER_PINNED_SHA/$(sha256sum "$loader" | cut -d" " -f1)/" "$root/app/src/main/java/org/playforge/research/bionic266b/ResearchActivity.java"
+sed -i "s/PF269B_SERVER_PIN/$(sha256sum "$server" | cut -d" " -f1)/;s/PF269B_NLS_PIN/$(sha256sum "$RUNNER_TEMP/server269b/l_intl.nls" | cut -d" " -f1)/" "$root/app/src/main/java/org/playforge/research/bionic266b/ResearchActivity.java"
 cd "$root"
 gradle --no-daemon --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest > "$out/gradle.log" 2>&1 || { tail -100 "$out/gradle.log"; exit 1; }
 cp app/build/outputs/apk/debug/app-debug.apk "$out/isolated-app.apk"
@@ -425,6 +449,7 @@ with zipfile.ZipFile(out/"isolated-app.apk") as z:
         raw=(root/"app/src/main/jniLibs/arm64-v8a"/name).read_bytes()
         assert z.namelist().count("lib/arm64-v8a/"+name)==1
         assert z.read("lib/arm64-v8a/"+name)==raw,name
+    assert z.read("assets/nls/l_intl.nls")== (root/"app/src/main/assets/nls/l_intl.nls").read_bytes()
 print("PF266B_EXACT_NATIVE_BYTES_OK")
 PY
 tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -Vr | head -1)

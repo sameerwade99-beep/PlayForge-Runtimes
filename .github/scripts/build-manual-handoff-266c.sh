@@ -225,11 +225,11 @@ android {
     namespace 'org.playforge.research.bionic266b'
     compileSdk 35
     defaultConfig {
-        applicationId 'org.playforge.research.bionic266b.pf325a'
+        applicationId 'org.playforge.research.bionic266b.pf326a'
         minSdk 31
         targetSdk 35
-        versionCode 71
-        versionName '325A-research'
+        versionCode 72
+        versionName '326A-research'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -248,7 +248,7 @@ dependencies {
 EOF
 cat > "$root/app/src/main/AndroidManifest.xml" <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <application android:label="PlayForge 325A (Separate Test)" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
+  <application android:label="PlayForge 326A (Separate Test)" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
     <activity android:name=".ResearchActivity" android:exported="true">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
@@ -320,7 +320,7 @@ public final class ResearchActivity extends Activity {
         LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(-1,buttonHeight);
         copyParams.bottomMargin=margin;
         TextView heading=new TextView(this);
-        heading.setText("PlayForge 325A — Separate Test");
+        heading.setText("PlayForge 326A — Separate Test");
         heading.setTextSize(22);
         heading.setTextColor(0xff172033);
         heading.setPadding(0,0,0,margin);
@@ -339,14 +339,14 @@ public final class ResearchActivity extends Activity {
         });
         summary.setOnClickListener(v->{
             String full=report.getText().toString();
-            StringBuilder shortResult=new StringBuilder("PlayForge Research 325A — short result\n");
+            StringBuilder shortResult=new StringBuilder("PlayForge Research 326A — short result\n");
             for(String line:full.split("\\r?\\n")) {
-                if(line.startsWith("PF325A_") || line.startsWith("PF324A_") || line.startsWith("PF323A_") || line.startsWith("PF322A_") || line.startsWith("PF321A_") || line.startsWith("PF320A_") || line.startsWith("PF319A_") || line.startsWith("PF318A_") || line.startsWith("PF317A_") || line.startsWith("PF316A_") || line.startsWith("PF315A_") || line.startsWith("PF314A_") || line.startsWith("PF313A_") || line.startsWith("PF312B_") || line.startsWith("PF312A_") || line.contains("_VERIFIED") || line.contains("_FAILED") || line.startsWith("PF273A_WINE_CHILD_EXIT") || line.startsWith("PF266C_STOP=") || line.startsWith("PF266C_ERROR=") || line.startsWith("PF266C_SUPERVISOR_EXIT=") || line.startsWith("PF270A_SERVER_CLEAN_EXIT_OK") || line.startsWith("PF266C_TIMEOUT=") || line.startsWith("PF268A_FULL_WINE_INITIALIZATION=") || line.startsWith("PF266C_WINEBOOT_NOT_AUTHORIZED") || line.startsWith("PF278A_NORMAL_WINDOWS_PROCESS_START="))
+                if(line.startsWith("PF326A_") || line.contains("_VERIFIED") || line.contains("_FAILED") || line.startsWith("PF273A_WINE_CHILD_EXIT") || line.startsWith("PF266C_ERROR=") || line.startsWith("PF266C_SUPERVISOR_EXIT=") || line.startsWith("PF268A_FULL_WINE_INITIALIZATION=") || line.startsWith("PF278A_NORMAL_WINDOWS_PROCESS_START=") || line.startsWith("PF266C_WINEBOOT_NOT_AUTHORIZED") || line.startsWith("PF295A_STOP"))
                     shortResult.append(line).append('\n');
             }
             shortResult.append("\nLast report lines:\n").append(full.substring(Math.max(0,full.length()-1800)));
             android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
-            clipboard.setPrimaryClip(ClipData.newPlainText("325A summary",shortResult.toString()));
+            clipboard.setPrimaryClip(ClipData.newPlainText("326A summary",shortResult.toString()));
         });
         start.setOnClickListener(v->{
             start.setEnabled(false);
@@ -498,6 +498,7 @@ public final class ResearchActivity extends Activity {
         append("PF323A_FIXED_KERNELBASE_OPEN_RETURN_VERIFIED");
         append("PF324A_FIXED_KERNELBASE_MAP_BATCH_VERIFIED");
         append("PF325A_FIXED_KERNELBASE_RELOCATION_RESTORE_VERIFIED");
+        append("PF326A_FIXED_NATIVE_IAT_VERIFIED");
     }
     private String hashBytes(byte[] data) throws Exception {
         StringBuilder hex=new StringBuilder();
@@ -655,6 +656,7 @@ public final class ResearchActivity extends Activity {
             if(mode.equals("wine-startup")) proof=proof && output.contains("PF323A_NATIVE_OPEN_SERVICE_MATCH_OK") && output.contains("PF323A_OPEN_REQUEST") && output.contains("PF323A_OPEN_PATH") && output.contains("PF323A_EXACT_KERNELBASE_READONLY_PATH_OK") && output.contains("PF323A_NATIVE_OPEN_STATUS=00000000") && output.contains("PF323A_PINNED_FILE_SIZE_OK bytes=4456448") && output.contains("PF323A_GUEST_HANDLE_AND_IO_READBACK_OK") && output.contains("PF323A_HOST_X18_UNCHANGED") && output.contains("PF323A_RETURN_TO_PE") && output.contains("PF323A_LIVE_KERNELBASE_HANDLE_OK") && output.contains("PF323A_NEXT_PE_BOUNDARY kind=1") && output.contains("PF323A_FIXED_KERNELBASE_OPEN_RETURN_OK");
             if(mode.equals("wine-startup")) proof=proof && output.contains("PF324A_NATIVE_FSCTL_SERVICE_MATCH_OK") && output.contains("PF324A_NATIVE_FSCTL_STATUS=00000000") && output.contains("PF324A_NATIVE_OBJECT_ID_MATCH_OK") && output.contains("PF324A_GUEST_OBJECT_ID_AND_IO_READBACK_OK") && output.contains("PF324A_NATIVE_SECTION_SERVICE_MATCH_OK") && output.contains("PF324A_NATIVE_SECTION_STATUS=00000000") && output.contains("PF324A_NATIVE_ARM64_DLL_METADATA_OK") && output.contains("PF324A_GUEST_SECTION_HANDLE_READBACK_OK") && output.contains("PF324A_NATIVE_QUERY_SERVICE_MATCH_OK") && output.contains("PF324A_NATIVE_QUERY_STATUS=00000000") && output.contains("PF324A_GUEST_IMAGE_READBACK_OK") && output.contains("PF324A_NATIVE_CLOSE_SERVICE_MATCH_OK") && output.contains("PF324A_NATIVE_CLOSE_STATUS=00000000") && output.contains("PF324A_CLOSED_FILE_READBACK_OK") && output.contains("PF324A_SECTION_SURVIVES_FILE_CLOSE_OK") && output.contains("PF324A_NATIVE_MAP_SERVICE_MATCH_OK") && output.contains("PF324A_NATIVE_MAP_STATUS") && output.contains("PF324A_MAPPED_PE_HEADERS_OK") && output.contains("PF324A_MAPPED_ENTRY_RX_OK") && output.contains("PF324A_GUEST_MAP_OUTPUT_READBACK_OK") && output.contains("PF324A_HOST_X18_UNCHANGED") && output.contains("PF324A_RETURN_TO_PE") && output.contains("PF324A_NEXT_PE_BOUNDARY kind=1") && output.contains("PF324A_FIXED_KERNELBASE_MAP_BATCH_OK") && (output.contains("PF324A_NATIVE_MAP_STATUS=00000000") || output.contains("PF324A_NATIVE_MAP_STATUS=40000003"));
             if(mode.equals("wine-startup")) proof=proof && output.contains("PF325A_NATIVE_COMPARE_SERVICE_MATCH_OK") && output.contains("PF325A_VERIFIED_IMAGE_PAIR_OK") && output.contains("PF325A_NATIVE_SELF_STATUS") && output.contains("PF325A_NATIVE_COMPARE_STATUS") && output.contains("PF325A_NATIVE_PROTECT_SERVICE_MATCH_OK") && output.contains("PF325A_OWNED_SECTION_OK") && output.contains("PF325A_NATIVE_PROTECT_STATUS=00000000") && output.contains("PF325A_NATIVE_RW_NX_READBACK_OK") && output.contains("PF325A_WRITE_LEDGER_OK") && output.contains("PF325A_RELOCATION_SNAPSHOT_OK") && output.contains("PF325A_NATIVE_DIR64_READBACK_OK") && output.contains("PF325A_NATIVE_RESTORE_SERVICE_MATCH_OK") && output.contains("PF325A_NATIVE_RESTORE_STATUS") && output.contains("PF325A_ORIGINAL_PROTECTION_READBACK_OK") && output.contains("PF325A_GUEST_OUTPUT_READBACK_OK") && output.contains("PF325A_HOST_X18_UNCHANGED") && output.contains("PF325A_RETURN_TO_PE") && output.contains("PF325A_FINAL_PROTECTION_LEDGER_OK") && output.contains("PF325A_FIXED_KERNELBASE_RELOCATION_RESTORE_OK") && output.contains("PF325A_NEXT_PE_BOUNDARY kind=1") && output.contains("PF325A_NATIVE_SELF_STATUS index=1 status=00000000") && output.contains("PF325A_NATIVE_COMPARE_STATUS index=1 status=c00000d4") && output.contains("PF325A_NATIVE_RESTORE_STATUS index=1 status=00000000");
+            if(mode.equals("wine-startup")) proof=proof && output.contains("PF326A_NATIVE_IAT_PROTECT_SERVICE_MATCH_OK") && output.contains("PF326A_IAT_PROTECT_REQUEST") && output.contains("PF326A_IMPORT_DESCRIPTOR") && output.contains("PF326A_IAT_SNAPSHOT_OK") && output.contains("PF326A_NATIVE_PROTECT_STATUS") && output.contains("PF326A_NATIVE_IAT_READBACK_OK") && output.contains("PF326A_GUEST_OUTPUT_READBACK_OK") && output.contains("PF326A_HOST_X18_UNCHANGED") && output.contains("PF326A_RETURN_TO_PE") && output.contains("PF326A_IAT_ORIGINAL_PROTECTION_OK") && output.contains("PF326A_FIXED_NATIVE_IAT_OK") && output.contains("PF326A_NEXT_PE_BOUNDARY") && output.contains("PF326A_NATIVE_PROTECT_STATUS stage=0 status=00000000") && output.contains("PF326A_NATIVE_PROTECT_STATUS stage=1 status=00000000") && output.contains("PF326A_NEXT_PE_BOUNDARY kind=1");
             return done && process.exitValue()==0 && output.contains(marker) && proof;
         } finally {
             if(process!=null && process.isAlive()) process.destroyForcibly();
@@ -706,7 +708,7 @@ public final class HandoffTest {
     }
     @Test public void fixedBionicHandoff() throws Exception {
         Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
-        assertEquals("org.playforge.research.bionic266b.pf325a",context.getPackageName());
+        assertEquals("org.playforge.research.bionic266b.pf326a",context.getPackageName());
         assertTrue(android.os.Process.is64Bit());
         assertEquals("aarch64",android.system.Os.uname().machine);
         assertTrue(Arrays.asList(Build.SUPPORTED_64_BIT_ABIS).contains("arm64-v8a"));
@@ -754,8 +756,8 @@ for apk in "$out/"*.apk; do
   "$tools/apksigner" verify --print-certs "$apk" > "$apk.signing.txt"
   "$tools/aapt" dump badging "$apk" > "$apk.badging.txt"
 done
-grep -q "package: name='org.playforge.research.bionic266b.pf325a'" "$out/isolated-app.apk.badging.txt"
-grep -q "targetPackage='org.playforge.research.bionic266b.pf325a'" "$out/isolated-test.apk.badging.txt" || "$tools/aapt" dump xmltree "$out/isolated-test.apk" AndroidManifest.xml | grep -F 'org.playforge.research.bionic266b.pf325a'
+grep -q "package: name='org.playforge.research.bionic266b.pf326a'" "$out/isolated-app.apk.badging.txt"
+grep -q "targetPackage='org.playforge.research.bionic266b.pf326a'" "$out/isolated-test.apk.badging.txt" || "$tools/aapt" dump xmltree "$out/isolated-test.apk" AndroidManifest.xml | grep -F 'org.playforge.research.bionic266b.pf326a'
 python3 - "$out" <<'PY'
 import pathlib,re,sys
 p=pathlib.Path(sys.argv[1])
@@ -767,7 +769,7 @@ PY
 cp -a "$root/app/src" "$out/source"
 cp "$root/"{settings.gradle,build.gradle,gradle.properties} "$out/"
 cp "$root/app/build.gradle" "$out/app-build.gradle"
-printf '%s\n' 'Manual isolated ARM64 diagnostic: retain 316A and previous proofs; compare only verified image mappings using the real NtAreMappedFilesTheSame status, permit at most four additional comparisons, then complete all twelve verified kernel32 section protection requests and recheck the original protection ledger; snapshot checked DIR64 relocations, verify original PE loader relocation readback, restore twelve original protections, validate kernelbase open, object identity, image section, query, file close and mapped PE headers/entry; continue kernelbase comparisons, bounded writable section pass, independent DIR64 readback and original protection restoration; stop before subsequent unreviewed services or execution. No DLL entry call, WineBoot or normal CMD execution. Android result untested. Separate package; disposable test key; not an update of earlier research packages.' > "$out/SCOPE.txt"
+printf '%s\n' 'Manual isolated ARM64 diagnostic: retain 316A and previous proofs; compare only verified image mappings using the real NtAreMappedFilesTheSame status, permit at most four additional comparisons, then complete all twelve verified kernel32 section protection requests and recheck the original protection ledger; snapshot checked DIR64 relocations, verify original PE loader relocation readback, restore twelve original protections, validate kernelbase open, object identity, image section, query, file close and mapped PE headers/entry; continue kernelbase comparisons, bounded writable section pass, independent DIR64 readback and original protection restoration; verify first native kernelbase-to-ntdll IAT descriptor using independent export resolution and original protection restoration; stop before subsequent unreviewed services or execution. No DLL entry call, WineBoot or normal CMD execution. Android result untested. Separate package; disposable test key; not an update of earlier research packages.' > "$out/SCOPE.txt"
 (cd "$out"; sha256sum *.apk *.txt > SHA256SUMS)
 echo PF266C_MANUAL_PACKAGE_BUILT
 echo PF266C_ANDROID_RUNTIME_NOT_TESTED

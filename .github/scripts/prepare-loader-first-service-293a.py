@@ -95,8 +95,8 @@ static NTSTATUS __attribute__((used,noinline)) pf293a_first_service(const struct
 #define PF293A_FIRST_ASM \
     "adrp x10,pf292a_armed\n\t" \
     "ldr w10,[x10,:lo12:pf292a_armed]\n\t" \
-    "cmp w10,#1\n\t" \
-    "b.ne 98f\n\t" \
+    "sub w10,w10,#1\n\t" \
+    "cbnz w10,98f\n\t" \
     "mov x11,sp\n\t" \
     "ldr x10,[x18,#0x378]\n\t" \
     "mov sp,x10\n\t" \
@@ -134,9 +134,5 @@ one(r'''    fprintf(stderr,"PF292A_PE_NTDLL_ORIGIN_RX_OK\n");
     _exit(0);''')
 one("#define PF292A_BOUNDARY_ASM(kind,service,caller)\n#endif","#define PF292A_BOUNDARY_ASM(kind,service,caller)\n#define PF293A_FIRST_ASM\n#endif")
 one('                   PF292A_BOUNDARY_ASM("1","x8","x9")','                   PF293A_FIRST_ASM\n                   PF292A_BOUNDARY_ASM("1","x8","x9")')
-# Preserve guest NZCV even on the unarmed guard path; use non-flag-setting checks.
-one(r'''    "cmp w10,#1\n\t" \
-    "b.ne 98f\n\t" \''',r'''    "sub w10,w10,#1\n\t" \
-    "cbnz w10,98f\n\t" \''')
 p.write_text(s)
 print("PF293A_SOURCE_READY")

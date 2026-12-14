@@ -12,8 +12,8 @@
 
 int main(int argc,char **argv) {
     setvbuf(stdout,NULL,_IONBF,0);
-    if(argc!=2 || (strcmp(argv[1],"direct") && strcmp(argv[1],"handoff"))) return 2;
-    char dir[4096], fixture[4096], pre[4096];
+    if(argc!=2 || (strcmp(argv[1],"direct") && strcmp(argv[1],"handoff") && strcmp(argv[1],"ntdll"))) return 2;
+    char dir[4096], fixture[4096], pre[4096], probe[4096];
     ssize_t n=readlink("/proc/self/exe",dir,sizeof(dir)-1);
     if(n<=0 || n>=(ssize_t)sizeof(dir)-1) return 3;
     dir[n]=0;
@@ -22,12 +22,15 @@ int main(int argc,char **argv) {
     *slash=0;
     if(snprintf(fixture,sizeof(fixture),"%s/libpf266b_fixture.so",dir)>=(int)sizeof(fixture) ||
        snprintf(pre,sizeof(pre),"%s/libpf266b_preloader.so",dir)>=(int)sizeof(pre)) return 3;
-    int direct=!strcmp(argv[1],"direct");
+    if(snprintf(probe,sizeof(probe),"%s/libpf267a_probe.so",dir)>=(int)sizeof(probe)) return 3;
+    int direct=!strcmp(argv[1],"direct"), ntdll=!strcmp(argv[1],"ntdll");
+    int expected=direct?42:ntdll?44:43;
     printf("PF266C_CHILD_START=%s\n",argv[1]);
     pid_t pid=fork();
     if(pid<0) { perror("fork"); return 4; }
     if(!pid) {
         if(direct) execl(fixture,fixture,"direct",(char *)NULL);
+        else if(ntdll) execl(probe,probe,(char *)NULL);
         else execl(pre,pre,fixture,"handoff",(char *)NULL);
         int e=errno;
         fprintf(stderr,"PF266C_EXEC_FAILED errno=%d %s\n",e,strerror(e));
@@ -54,6 +57,6 @@ int main(int argc,char **argv) {
         return 6;
     }
     if(!WIFEXITED(status)) return 7;
-    printf("PF266C_EXIT=%d EXPECTED=%d\n",WEXITSTATUS(status),direct?42:43);
-    return !timed_out && WEXITSTATUS(status)==(direct?42:43)?0:8;
+    printf("PF266C_EXIT=%d EXPECTED=%d\n",WEXITSTATUS(status),expected);
+    return !timed_out && WEXITSTATUS(status)==(expected)?0:8;
 }

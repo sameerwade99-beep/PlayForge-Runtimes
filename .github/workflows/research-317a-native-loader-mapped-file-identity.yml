@@ -1,8 +1,8 @@
-name: Research 317A - side-by-side diagnostic
+name: Research 318A - side-by-side compare batch
 on:
   push:
-    branches: [research-317a-side-by-side-diagnostic]
-    paths: ['.github/workflows/research-317a-native-loader-mapped-file-identity.yml', '.github/scripts/prepare-loader-mapped-file-identity-317a.py', '.github/scripts/build-manual-handoff-266c.sh']
+    branches: [research-318a-side-by-side-compare-batch]
+    paths: ['.github/workflows/research-317a-native-loader-mapped-file-identity.yml', '.github/scripts/prepare-loader-mapped-file-identity-317a.py', '.github/scripts/prepare-loader-mapped-file-batch-318a.py', '.github/scripts/build-manual-handoff-266c.sh']
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,12 +30,12 @@ jobs:
           keydir="$HOME/.android"
           mkdir -p "$keydir"
           test ! -e "$keydir/debug.keystore" || rm -f "$keydir/debug.keystore"
-          keytool -genkeypair -noprompt -keystore "$keydir/debug.keystore" -storetype JKS -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 365 -dname "CN=PlayForge 317A Isolated Diagnostic"
+          keytool -genkeypair -noprompt -keystore "$keydir/debug.keystore" -storetype JKS -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 365 -dname "CN=PlayForge 318A Isolated Diagnostic"
           cert=$(keytool -exportcert -keystore "$keydir/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
           [[ "$cert" =~ ^[0-9a-f]{64}$ ]]
           test "$cert" != 0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204
-          printf '%s\n' "ANDROID_USER_HOME=$keydir" "PF317A_DIAGNOSTIC_CERT=$cert" >> "$GITHUB_ENV"
-          echo PF317A_DISPOSABLE_DIAGNOSTIC_CERT_READY
+          printf '%s\n' "ANDROID_USER_HOME=$keydir" "PF318A_DIAGNOSTIC_CERT=$cert" >> "$GITHUB_ENV"
+          echo PF318A_DISPOSABLE_DIAGNOSTIC_CERT_READY
       - uses: actions/download-artifact@v4
         with:
           name: research-266a-bionic-fixture-report
@@ -180,6 +180,8 @@ jobs:
           python3 .github/scripts/prepare-loader-kernel32-map-316a.py "$d"
           python3 -m py_compile .github/scripts/prepare-loader-mapped-file-identity-317a.py
           python3 .github/scripts/prepare-loader-mapped-file-identity-317a.py "$d"
+          python3 -m py_compile .github/scripts/prepare-loader-mapped-file-batch-318a.py
+          python3 .github/scripts/prepare-loader-mapped-file-batch-318a.py "$d"
           grep -F '#include "winioctl.h"' "$d/dlls/ntdll/unix/signal_arm64.c"
           grep -F 'C_ASSERT(sizeof(FILE_FS_DEVICE_INFORMATION)==8)' "$d/dlls/ntdll/unix/signal_arm64.c"
           git -C "$d" diff --check
@@ -337,6 +339,7 @@ jobs:
           assert "PF315A_NATIVE_QUERY_SERVICE_MATCH_OK" in symbols and "PF315A_OWNED_SECTION_AND_OUTPUT_OK" in symbols and "PF315A_NATIVE_QUERY_STATUS=" in symbols and "PF315A_NATIVE_IMAGE_METADATA_OK" in symbols and "PF315A_GUEST_IMAGE_READBACK_OK" in symbols and "PF315A_QUERY_HOST_X18_UNCHANGED" in symbols and "PF315A_QUERY_RETURN_TO_PE" in symbols and "PF315A_QUERY_NEXT_PE_BOUNDARY_OK" in symbols and "PF315A_NATIVE_CLOSE_SERVICE_MATCH_OK" in symbols and "PF315A_OWNED_FILE_IDENTITY_OK" in symbols and "PF315A_NATIVE_CLOSE_STATUS=" in symbols and "PF315A_POST_CLOSE_QUERY_STATUS=" in symbols and "PF315A_CLOSED_FILE_READBACK_OK" in symbols and "PF315A_SECTION_SURVIVES_FILE_CLOSE_OK" in symbols and "PF315A_CLOSE_HOST_X18_UNCHANGED" in symbols and "PF315A_CLOSE_RETURN_TO_PE" in symbols and "PF315A_NEXT_PE_BOUNDARY" in symbols and "PF315A_FIXED_QUERY_CLOSE_BATCH_OK" in symbols
           assert "PF316A_NATIVE_MAP_SERVICE_MATCH_OK" in symbols and "PF316A_OWNED_SECTION_AND_TEN_ARGS_OK" in symbols and "PF316A_NATIVE_MAP_STATUS=" in symbols and "PF316A_MAPPED_PE_HEADERS_OK" in symbols and "PF316A_MAPPED_ENTRY_RX_OK" in symbols and "PF316A_GUEST_MAP_OUTPUT_READBACK_OK" in symbols and "PF316A_HOST_X18_UNCHANGED" in symbols and "PF316A_RETURN_TO_PE" in symbols and "PF316A_NEXT_PE_BOUNDARY" in symbols and "PF316A_FIXED_KERNEL32_MAP_RETURN_OK" in symbols
           assert "PF317A_NATIVE_COMPARE_SERVICE_MATCH_OK" in symbols and "PF317A_COMPARE_REQUEST" in symbols and "PF317A_VERIFIED_IMAGE_PAIR_OK" in symbols and "PF317A_NATIVE_SELF_STATUS=" in symbols and "PF317A_NATIVE_COMPARE_STATUS=" in symbols and "PF317A_DISTINCT_IMAGE_STATUS_OK" in symbols and "PF317A_HOST_X18_UNCHANGED" in symbols and "PF317A_RETURN_TO_PE" in symbols and "PF317A_NEXT_PE_BOUNDARY" in symbols and "PF317A_FIXED_COMPARE_RETURN_OK" in symbols
+          assert "PF318A_NATIVE_COMPARE_SERVICE_MATCH_OK" in symbols and "PF318A_COMPARE_REQUEST" in symbols and "PF318A_VERIFIED_IMAGE_PAIR_OK" in symbols and "PF318A_NATIVE_SELF_STATUS" in symbols and "PF318A_NATIVE_COMPARE_STATUS" in symbols and "PF318A_HOST_X18_UNCHANGED" in symbols and "PF318A_RETURN_TO_PE" in symbols and "PF318A_NEXT_PE_BOUNDARY" in symbols and "PF318A_FIXED_COMPARE_BATCH_OK" in symbols and "PF318A_NEXT_DISTINCT_SERVICE_OBSERVED" in symbols and "PF318A_COMPARE_BUDGET_REACHED" in symbols
           PY
           bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-exe-278a.sh" "$d"
           bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-import-279a.sh" "$d"
@@ -359,35 +362,35 @@ jobs:
           def package(p):
               m=re.search(r"package: name='([^']+)' versionCode='([^']+)'",p.read_text())
               return m.groups() if m else None
-          expected=os.environ["PF317A_DIAGNOSTIC_CERT"]
+          expected=os.environ["PF318A_DIAGNOSTIC_CERT"]
           old_cert="0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204"
           assert expected!=old_cert
           assert cert(out/"isolated-app.apk.signing.txt")==cert(out/"isolated-test.apk.signing.txt")==[expected]
-          assert package(out/"isolated-app.apk.badging.txt")==("org.playforge.research.bionic266b.pf317a","63")
+          assert package(out/"isolated-app.apk.badging.txt")==("org.playforge.research.bionic266b.pf318a","64")
           test_name=re.search(r"(?m)^package: name='([^']+)'", (out/"isolated-test.apk.badging.txt").read_text())
-          assert test_name and test_name.group(1)=="org.playforge.research.bionic266b.pf317a.test", "PF317A_TEST_PACKAGE_MISMATCH"
-          print("PF317A_SIDE_BY_SIDE_IDENTITY_AND_SIGNING_OK")
-          (out/"signing-mode.txt").write_text("DISPOSABLE RESEARCH ONLY; NOT AN UPDATE OF 316A\npackage=org.playforge.research.bionic266b.pf317a\ncertificate_sha256="+expected+"\nNo old app removal or data migration. Future builds need separate identifiers or a protected persistent signing key.\n")
+          assert test_name and test_name.group(1)=="org.playforge.research.bionic266b.pf318a.test", "PF318A_TEST_PACKAGE_MISMATCH"
+          print("PF318A_SIDE_BY_SIDE_IDENTITY_AND_SIGNING_OK")
+          (out/"signing-mode.txt").write_text("DISPOSABLE RESEARCH ONLY; NOT AN UPDATE OF 316A OR 317A\npackage=org.playforge.research.bionic266b.pf318a\ncertificate_sha256="+expected+"\nNo old app removal or data migration. Future builds need separate identifiers or a protected persistent signing key.\n")
           PY
           (cd "$RUNNER_TEMP/266c-report"; sha256sum *.apk *.txt > SHA256SUMS; sha256sum --strict -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: research-317a-side-by-side-manual-handoff-apks
+          name: research-318a-side-by-side-manual-handoff-apks
           path: ${{ runner.temp }}/266c-report/
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: research-317a-side-by-side-manual-app-only
+          name: research-318a-side-by-side-manual-app-only
           path: ${{ runner.temp }}/266c-report/isolated-app.apk
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: research-317a-side-by-side-build-diagnostics
+          name: research-318a-side-by-side-build-diagnostics
           path: |
             ${{ runner.temp }}/266c-report/
             ${{ runner.temp }}/report/

@@ -1,8 +1,8 @@
-name: Research 327A - unified native diagnostics
+name: Research 328A - unified section close and IAT
 on:
   push:
-    branches: [research-327a-unified-native-diagnostics]
-    paths: ['.github/workflows/research-317a-native-loader-mapped-file-identity.yml', '.github/scripts/prepare-loader-mapped-file-identity-317a.py', '.github/scripts/prepare-loader-mapped-file-batch-318a.py', '.github/scripts/prepare-loader-image-protect-319a.py', '.github/scripts/prepare-loader-image-protect-batch-320a.py', '.github/scripts/prepare-loader-image-protect-complete-321a.py', '.github/scripts/prepare-loader-relocation-restore-322a.py', '.github/scripts/prepare-loader-kernelbase-open-323a.py', '.github/scripts/prepare-loader-kernelbase-map-batch-324a.py', '.github/scripts/prepare-loader-kernelbase-relocation-325a.py', '.github/scripts/prepare-loader-native-iat-326a.py', '.github/scripts/prepare-loader-unified-327a.py', '.github/scripts/build-manual-handoff-266c.sh']
+    branches: [research-328a-unified-section-close-iat]
+    paths: ['.github/workflows/research-317a-native-loader-mapped-file-identity.yml', '.github/scripts/prepare-loader-mapped-file-identity-317a.py', '.github/scripts/prepare-loader-mapped-file-batch-318a.py', '.github/scripts/prepare-loader-image-protect-319a.py', '.github/scripts/prepare-loader-image-protect-batch-320a.py', '.github/scripts/prepare-loader-image-protect-complete-321a.py', '.github/scripts/prepare-loader-relocation-restore-322a.py', '.github/scripts/prepare-loader-kernelbase-open-323a.py', '.github/scripts/prepare-loader-kernelbase-map-batch-324a.py', '.github/scripts/prepare-loader-kernelbase-relocation-325a.py', '.github/scripts/prepare-loader-native-iat-326a.py', '.github/scripts/prepare-loader-unified-327a.py', '.github/scripts/prepare-loader-section-close-iat-328a.py', '.github/scripts/build-manual-handoff-266c.sh']
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,12 +30,12 @@ jobs:
           keydir="$HOME/.android"
           mkdir -p "$keydir"
           test ! -e "$keydir/debug.keystore" || rm -f "$keydir/debug.keystore"
-          keytool -genkeypair -noprompt -keystore "$keydir/debug.keystore" -storetype JKS -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 365 -dname "CN=PlayForge 327A Isolated Diagnostic"
+          keytool -genkeypair -noprompt -keystore "$keydir/debug.keystore" -storetype JKS -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 365 -dname "CN=PlayForge 328A Isolated Diagnostic"
           cert=$(keytool -exportcert -keystore "$keydir/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
           [[ "$cert" =~ ^[0-9a-f]{64}$ ]]
           test "$cert" != 0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204
-          printf '%s\n' "ANDROID_USER_HOME=$keydir" "PF327A_DIAGNOSTIC_CERT=$cert" >> "$GITHUB_ENV"
-          echo PF327A_DISPOSABLE_DIAGNOSTIC_CERT_READY
+          printf '%s\n' "ANDROID_USER_HOME=$keydir" "PF328A_DIAGNOSTIC_CERT=$cert" >> "$GITHUB_ENV"
+          echo PF328A_DISPOSABLE_DIAGNOSTIC_CERT_READY
       - uses: actions/download-artifact@v4
         with:
           name: research-266a-bionic-fixture-report
@@ -200,6 +200,8 @@ jobs:
           python3 .github/scripts/prepare-loader-native-iat-326a.py "$d"
           python3 -m py_compile .github/scripts/prepare-loader-unified-327a.py
           python3 .github/scripts/prepare-loader-unified-327a.py "$d"
+          python3 -m py_compile .github/scripts/prepare-loader-section-close-iat-328a.py
+          python3 .github/scripts/prepare-loader-section-close-iat-328a.py "$d"
           grep -F '#include "winioctl.h"' "$d/dlls/ntdll/unix/signal_arm64.c"
           grep -F 'C_ASSERT(sizeof(FILE_FS_DEVICE_INFORMATION)==8)' "$d/dlls/ntdll/unix/signal_arm64.c"
           git -C "$d" diff --check
@@ -367,6 +369,7 @@ jobs:
           assert "PF325A_NATIVE_COMPARE_SERVICE_MATCH_OK" in symbols and "PF325A_VERIFIED_IMAGE_PAIR_OK" in symbols and "PF325A_NATIVE_SELF_STATUS" in symbols and "PF325A_NATIVE_COMPARE_STATUS" in symbols and "PF325A_NATIVE_PROTECT_SERVICE_MATCH_OK" in symbols and "PF325A_OWNED_SECTION_OK" in symbols and "PF325A_NATIVE_PROTECT_STATUS" in symbols and "PF325A_NATIVE_RW_NX_READBACK_OK" in symbols and "PF325A_WRITE_LEDGER_OK" in symbols and "PF325A_RELOCATION_SNAPSHOT_OK" in symbols and "PF325A_NATIVE_DIR64_READBACK_OK" in symbols and "PF325A_NATIVE_RESTORE_SERVICE_MATCH_OK" in symbols and "PF325A_NATIVE_RESTORE_STATUS" in symbols and "PF325A_ORIGINAL_PROTECTION_READBACK_OK" in symbols and "PF325A_GUEST_OUTPUT_READBACK_OK" in symbols and "PF325A_HOST_X18_UNCHANGED" in symbols and "PF325A_RETURN_TO_PE" in symbols and "PF325A_FINAL_PROTECTION_LEDGER_OK" in symbols and "PF325A_FIXED_KERNELBASE_RELOCATION_RESTORE_OK" in symbols and "PF325A_NEXT_PE_BOUNDARY" in symbols
           assert "PF326A_NATIVE_IAT_PROTECT_SERVICE_MATCH_OK" in symbols and "PF326A_IAT_PROTECT_REQUEST" in symbols and "PF326A_IMPORT_DESCRIPTOR" in symbols and "PF326A_IAT_SNAPSHOT_OK" in symbols and "PF326A_NATIVE_PROTECT_STATUS" in symbols and "PF326A_NATIVE_IAT_READBACK_OK" in symbols and "PF326A_GUEST_OUTPUT_READBACK_OK" in symbols and "PF326A_HOST_X18_UNCHANGED" in symbols and "PF326A_RETURN_TO_PE" in symbols and "PF326A_IAT_ORIGINAL_PROTECTION_OK" in symbols and "PF326A_FIXED_NATIVE_IAT_OK" in symbols and "PF326A_NEXT_PE_BOUNDARY" in symbols
           assert "PF327A_IAT_PAIR_OK" in symbols and "PF327A_NATIVE_FRONTIER" in symbols and "PF327A_BOUNDED_IAT_BATCH_OK" in symbols and "PF327A_UNSUPPORTED_IAT_DESCRIPTOR" in symbols
+          assert "PF328A_NATIVE_CLOSE_SERVICE_MATCH_OK" in symbols and "PF328A_OWNED_SECTION_OK" in symbols and "PF328A_NATIVE_CLOSE_STATUS" in symbols and "PF328A_POST_CLOSE_QUERY_STATUS" in symbols and "PF328A_MAPPED_IMAGE_SURVIVES_CLOSE_OK" in symbols and "PF328A_HOST_X18_UNCHANGED" in symbols and "PF328A_RETURN_TO_PE" in symbols and "PF328A_NATIVE_FRONTIER" in symbols and "PF328A_FIXED_SECTION_CLOSE_IAT_BATCH_OK" in symbols
           PY
           bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-exe-278a.sh" "$d"
           bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-import-279a.sh" "$d"
@@ -389,35 +392,35 @@ jobs:
           def package(p):
               m=re.search(r"package: name='([^']+)' versionCode='([^']+)'",p.read_text())
               return m.groups() if m else None
-          expected=os.environ["PF327A_DIAGNOSTIC_CERT"]
+          expected=os.environ["PF328A_DIAGNOSTIC_CERT"]
           old_cert="0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204"
           assert expected!=old_cert
           assert cert(out/"isolated-app.apk.signing.txt")==cert(out/"isolated-test.apk.signing.txt")==[expected]
-          assert package(out/"isolated-app.apk.badging.txt")==("org.playforge.research.bionic266b.pf327a","73")
+          assert package(out/"isolated-app.apk.badging.txt")==("org.playforge.research.bionic266b.pf328a","74")
           test_name=re.search(r"(?m)^package: name='([^']+)'", (out/"isolated-test.apk.badging.txt").read_text())
-          assert test_name and test_name.group(1)=="org.playforge.research.bionic266b.pf327a.test", "PF327A_TEST_PACKAGE_MISMATCH"
-          print("PF327A_SIDE_BY_SIDE_IDENTITY_AND_SIGNING_OK")
-          (out/"signing-mode.txt").write_text("DISPOSABLE RESEARCH ONLY; NOT AN UPDATE OF EARLIER RESEARCH PACKAGES\npackage=org.playforge.research.bionic266b.pf327a\ncertificate_sha256="+expected+"\nNo old app removal or data migration. Future builds need separate identifiers or a protected persistent signing key.\n")
+          assert test_name and test_name.group(1)=="org.playforge.research.bionic266b.pf328a.test", "PF328A_TEST_PACKAGE_MISMATCH"
+          print("PF328A_SIDE_BY_SIDE_IDENTITY_AND_SIGNING_OK")
+          (out/"signing-mode.txt").write_text("DISPOSABLE RESEARCH ONLY; NOT AN UPDATE OF EARLIER RESEARCH PACKAGES\npackage=org.playforge.research.bionic266b.pf328a\ncertificate_sha256="+expected+"\nNo old app removal or data migration. Future builds need separate identifiers or a protected persistent signing key.\n")
           PY
           (cd "$RUNNER_TEMP/266c-report"; sha256sum *.apk *.txt > SHA256SUMS; sha256sum --strict -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: research-327a-unified-manual-handoff-apks
+          name: research-328a-unified-manual-handoff-apks
           path: ${{ runner.temp }}/266c-report/
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: research-327a-unified-manual-app-only
+          name: research-328a-unified-manual-app-only
           path: ${{ runner.temp }}/266c-report/isolated-app.apk
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: research-327a-unified-build-diagnostics
+          name: research-328a-unified-build-diagnostics
           path: |
             ${{ runner.temp }}/266c-report/
             ${{ runner.temp }}/report/

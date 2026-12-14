@@ -1,0 +1,102 @@
+name: Research 272B - differential Wine data path proof
+on:
+  push:
+    branches: [research-272b-path-proof]
+    paths: ['.github/workflows/research-272b-path-proof.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9a790e5a436bb06466dccaee343c126a3964af06
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - uses: actions/download-artifact@v4
+        with:
+          name: research-266a-bionic-fixture-report
+          run-id: 49179046268
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/fixture266a
+      - uses: actions/download-artifact@v4
+        with:
+          name: research-262d2-preloader-direct-link-report
+          run-id: 49169510579
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/preloader266b
+      - uses: actions/download-artifact@v4
+        with:
+          name: research-265b-startup-source-review-report
+          run-id: 49178262235
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ntdll267a
+      - uses: actions/download-artifact@v4
+        with:
+          name: research-269b-manual-handoff-apks
+          run-id: 49184216466
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/verified269b
+      - name: Reuse exact 269B server and NLS from previous verified APK
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/verified269b"
+          (cd "$d"; sha256sum --strict -c SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/server269b"
+          python3 - "$d" "$RUNNER_TEMP/server269b" <<'PY'
+          import pathlib,zipfile,sys,hashlib
+          d,o=map(pathlib.Path,sys.argv[1:])
+          with zipfile.ZipFile(d/"isolated-app.apk") as z:
+              for src,dst in [
+                  ("lib/arm64-v8a/libplayforge_native_wineserver.so","wineserver"),
+                  ("assets/nls/l_intl.nls","l_intl.nls"),
+                  ("assets/licenses/wine/server-nls.patch","server-nls.patch")]:
+                  data=z.read(src)
+                  assert data
+                  (o/dst).write_bytes(data)
+              assert hashlib.sha256((o/"wineserver").read_bytes()).hexdigest()=="a6afc23601c28330ac4f7c11c56bb7221c4f96fced41cfe032ac4137fa91a196"
+          PY
+          (cd "$RUNNER_TEMP/server269b"; sha256sum wineserver l_intl.nls server-nls.patch > SHA256SUMS)
+          echo PF269C_EXACT_269B_SERVER_REUSED
+      - uses: actions/download-artifact@v4
+        with:
+          name: research-262b-normalized-native-candidate
+          run-id: 49168131784
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/core272a
+      - name: Verify installed Android SDK and build research APK pair
+        run: |
+          set -euo pipefail
+          test -s "$ANDROID_HOME/platforms/android-35/android.jar"
+          bash .github/scripts/build-manual-handoff-266c.sh
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: research-272b-manual-handoff-apks
+          path: ${{ runner.temp }}/266c-report/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: research-272b-manual-app-only
+          path: ${{ runner.temp }}/266c-report/isolated-app.apk
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: research-272b-build-diagnostics
+          path: ${{ runner.temp }}/266c-report/
+          if-no-files-found: warn
+          retention-days: 14

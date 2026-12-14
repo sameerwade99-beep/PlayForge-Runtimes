@@ -9,9 +9,65 @@ echo "072d5b1700926cee9726831cdf94132f45952472adf0c2bd259b3d2072bf67cc  $pre" | 
 test "$(stat -c %s "$pre")" = 39368
 cp "$RUNNER_TEMP/fixture266a/fixture.inert" "$root/app/src/main/jniLibs/arm64-v8a/libpf266b_fixture.so"
 cp "$pre" "$root/app/src/main/jniLibs/arm64-v8a/libpf266b_preloader.so"
+# Verify exact compile-only 265B artifact before staging the single native library.
+(cd "$RUNNER_TEMP/ntdll267a"; sha256sum --strict -c candidate.sha256)
+candidate="$RUNNER_TEMP/ntdll267a/candidate/libplayforge_ntdll260.so"
+test -s "$candidate"
+readelf -W -h -l -d "$candidate" > "$out/ntdll-elf.txt"
+python3 - "$candidate" "$out/ntdll-elf.txt" <<'PY'
+import pathlib,sys,re,struct
+p,t=map(pathlib.Path,sys.argv[1:])
+b=p.read_bytes()
+assert b[:6]==b'\x7fELF\x02\x01'
+assert struct.unpack_from('<HH',b,16)==(3,183)
+s=t.read_text()
+assert 'TEXTREL' not in s and 'libc.so.6' not in s and 'ld-linux-aarch64' not in s
+for line in s.splitlines():
+    f=line.split()
+    if f and f[0] in ('LOAD','GNU_STACK'):
+        flags=''.join(f[6:-1])
+        assert not ('W' in flags and 'E' in flags),line
+        if f[0]=='GNU_STACK': assert 'E' not in flags,line
+        else:
+            a=int(f[-1],16)
+            assert a>=4096 and (int(f[1],16)-int(f[2],16))%a==0,line
+print('PF267A_NTDLL_ELF_REVIEW_OK')
+PY
+cp "$candidate" "$root/app/src/main/jniLibs/arm64-v8a/libplayforge_ntdll260.so"
+sha256sum "$candidate" > "$out/ntdll-input.sha256"
 ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -Vr | head -1)
 "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang" -std=c11 -Wall -Wextra -Werror -fPIE -pie -Wl,-z,noexecstack,-z,max-page-size=16384 .github/fixtures/handoff-supervisor-266c.c -o "$root/app/src/main/jniLibs/arm64-v8a/libpf266c_supervisor.so"
 cp .github/fixtures/handoff-supervisor-266c.c "$out/"
+cat > "$out/ntdll-probe.c" <<'C'
+#include <dlfcn.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <string.h>
+int main(void) {
+    setvbuf(stdout,NULL,_IONBF,0);
+    char path[4096];
+    ssize_t n=readlink("/proc/self/exe",path,sizeof(path)-1);
+    if(n<=0 || n>=(ssize_t)sizeof(path)-1) return 2;
+    path[n]=0;
+    char *slash=strrchr(path,'/');
+    if(!slash) return 2;
+    *slash=0;
+    char lib[4096];
+    if(snprintf(lib,sizeof(lib),"%s/libplayforge_ntdll260.so",path)>=(int)sizeof(lib)) return 2;
+    puts("PF267A_DLOPEN_BEGIN");
+    void *handle=dlopen(lib,RTLD_NOW|RTLD_LOCAL);
+    if(!handle) { const char *e=dlerror(); printf("PF267A_DLOPEN_FAILED %s\n",e?e:"unknown"); return 3; }
+    puts("PF267A_DLOPEN_OK");
+    dlerror();
+    void *symbol=dlsym(handle,"__wine_main");
+    const char *error=dlerror();
+    if(error || !symbol) { printf("PF267A_SYMBOL_FAILED %s\n",error?error:"null"); return 4; }
+    puts("PF267A_WINE_MAIN_SYMBOL_OK_NOT_CALLED");
+    puts("PF267A_NTDLL_LINKER_OK");
+    return 44;
+}
+C
+"$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -fPIE -pie -Wl,-z,noexecstack,-z,max-page-size=16384 "$out/ntdll-probe.c" -ldl -o "$root/app/src/main/jniLibs/arm64-v8a/libpf267a_probe.so"
 cat > "$root/settings.gradle" <<'EOF'
 pluginManagement { repositories { google(); maven { url = uri('https://repo1.maven.org/maven2/') }; gradlePluginPortal() } }
 dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); maven { url = uri('https://repo1.maven.org/maven2/') } } }
@@ -36,15 +92,15 @@ android {
         applicationId 'org.playforge.research.bionic266b'
         minSdk 31
         targetSdk 35
-        versionCode 4
-        versionName '266E-research'
+        versionCode 5
+        versionName '267A-research'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a' }
     }
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            keepDebugSymbols += ['**/libpf266b_fixture.so','**/libpf266b_preloader.so','**/libpf266c_supervisor.so']
+            keepDebugSymbols += ['**/libpf266b_fixture.so','**/libpf266b_preloader.so','**/libpf266c_supervisor.so','**/libpf267a_probe.so','**/libplayforge_ntdll260.so']
         }
     }
 }
@@ -56,7 +112,7 @@ dependencies {
 EOF
 cat > "$root/app/src/main/AndroidManifest.xml" <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <application android:label="PlayForge Research 266E" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
+  <application android:label="PlayForge Research 267A" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
     <activity android:name=".ResearchActivity" android:exported="true">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
@@ -98,7 +154,7 @@ public final class ResearchActivity extends Activity {
         view.setPadding(insetPadding,insetPadding,insetPadding,insetPadding);
         view.setBackgroundColor(0xfff5f7fb);
         start=new Button(this);
-        start.setText("Run fixed Android handoff test");
+        start.setText("Run handoff and NTDLL linker test");
         Button copy=new Button(this);
         copy.setText("Copy report");
         report=new TextView(this);
@@ -120,7 +176,7 @@ public final class ResearchActivity extends Activity {
         LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(-1,buttonHeight);
         copyParams.bottomMargin=margin;
         TextView heading=new TextView(this);
-        heading.setText("PlayForge Research 266E");
+        heading.setText("PlayForge Research 267A");
         heading.setTextSize(22);
         heading.setTextColor(0xff172033);
         heading.setPadding(0,0,0,margin);
@@ -131,7 +187,7 @@ public final class ResearchActivity extends Activity {
         view.addView(copy,copyParams);
         setContentView(view);
         view.requestApplyInsets();
-        report.setText("Manual research test only. No WineBoot, ntdll or PE execution.");
+        report.setText("Manual research test: native handoff and NTDLL linker only. No Wine entry, WineBoot or PE execution.");
         copy.setOnClickListener(v->{
             android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(ClipData.newPlainText("266C report",report.getText()));
@@ -143,7 +199,7 @@ public final class ResearchActivity extends Activity {
                 try { runTests(); }
                 catch(Exception e) { append("PF266C_ERROR="+e); }
                 finally {
-                    append("PF266C_NTDLL=NOT_RUN");
+                    append("PF267A_WINE_MAIN=NOT_CALLED");
                     append("PF266C_PE_MAPPING=NOT_RUN");
                     append("PF266C_PE_ENTRY=NOT_RUN");
                     append("PF266C_WINEBOOT_NOT_AUTHORIZED");
@@ -157,7 +213,7 @@ public final class ResearchActivity extends Activity {
         if(!android.os.Process.is64Bit() || !"aarch64".equals(android.system.Os.uname().machine))
             throw new IOException("Native ARM64 Android required");
         File lib=new File(getApplicationInfo().nativeLibraryDir).getCanonicalFile();
-        String[] names={"libpf266b_fixture.so","libpf266b_preloader.so","libpf266c_supervisor.so"};
+        String[] names={"libpf266b_fixture.so","libpf266b_preloader.so","libpf266c_supervisor.so","libpf267a_probe.so","libplayforge_ntdll260.so"};
         for(String name:names) {
             File f=new File(lib,name);
             if(!f.isFile() || !lib.equals(f.getCanonicalFile().getParentFile())) throw new IOException("Missing "+name);
@@ -169,6 +225,7 @@ public final class ResearchActivity extends Activity {
             StringBuilder hex=new StringBuilder();
             for(byte x:sha.digest()) hex.append(String.format(java.util.Locale.ROOT,"%02x",x&255));
             if(name.equals("libpf266b_preloader.so") && !hex.toString().equals("072d5b1700926cee9726831cdf94132f45952472adf0c2bd259b3d2072bf67cc")) throw new IOException("Preloader hash mismatch");
+            if(name.equals("libplayforge_ntdll260.so") && !hex.toString().equals("PF267A_PINNED_SHA")) throw new IOException("NTDLL hash mismatch");
             append("PF266C_FILE "+name+" SHA256="+hex);
         }
         File supervisor=new File(lib,names[2]);
@@ -177,6 +234,9 @@ public final class ResearchActivity extends Activity {
         append("PF266C_STAGE=PRELOADER_HANDOFF");
         if(!runFixed(supervisor,"handoff","PF266A_BIONIC_HANDOFF_OK")) { append("PF266C_STOP=PRELOADER_HANDOFF"); return; }
         append("PF266C_FIXED_NATIVE_HANDOFF_OK");
+        append("PF267A_STAGE=NTDLL_LINKER");
+        if(!runFixed(supervisor,"ntdll","PF267A_NTDLL_LINKER_OK")) { append("PF267A_STOP=NTDLL_LINKER"); return; }
+        append("PF267A_FIXED_NTDLL_LINKER_OK");
     }
     private boolean runFixed(File executable,String mode,String marker) throws Exception {
         File log=File.createTempFile("pf266c-", ".log",getCacheDir());
@@ -194,7 +254,7 @@ public final class ResearchActivity extends Activity {
             String output=new String(Files.readAllBytes(log.toPath()),StandardCharsets.UTF_8);
             append(output.trim());
             append("PF266C_SUPERVISOR_EXIT="+(done?process.exitValue():-1));
-            return done && process.exitValue()==0 && output.contains(marker) && output.contains("PF266A_AUXV_BASIC_OK");
+            return done && process.exitValue()==0 && output.contains(marker) && (mode.equals("ntdll") || output.contains("PF266A_AUXV_BASIC_OK"));
         } finally {
             if(process!=null && process.isAlive()) process.destroyForcibly();
             log.delete();
@@ -266,6 +326,7 @@ public final class HandoffTest {
     }
 }
 EOF
+sed -i "s/PF267A_PINNED_SHA/$(sha256sum "$candidate" | cut -d" " -f1)/" "$root/app/src/main/java/org/playforge/research/bionic266b/ResearchActivity.java"
 cd "$root"
 gradle --no-daemon --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest > "$out/gradle.log" 2>&1 || { tail -100 "$out/gradle.log"; exit 1; }
 cp app/build/outputs/apk/debug/app-debug.apk "$out/isolated-app.apk"
@@ -274,7 +335,7 @@ python3 - "$root" "$out" <<'PY'
 import hashlib,pathlib,sys,zipfile
 root,out=map(pathlib.Path,sys.argv[1:])
 with zipfile.ZipFile(out/"isolated-app.apk") as z:
-    for name in ("libpf266b_fixture.so","libpf266b_preloader.so","libpf266c_supervisor.so"):
+    for name in ("libpf266b_fixture.so","libpf266b_preloader.so","libpf266c_supervisor.so","libpf267a_probe.so","libplayforge_ntdll260.so"):
         raw=(root/"app/src/main/jniLibs/arm64-v8a"/name).read_bytes()
         assert z.namelist().count("lib/arm64-v8a/"+name)==1
         assert z.read("lib/arm64-v8a/"+name)==raw,name
@@ -298,7 +359,7 @@ PY
 cp -a "$root/app/src" "$out/source"
 cp "$root/"{settings.gradle,build.gradle,gradle.properties} "$out/"
 cp "$root/app/build.gradle" "$out/app-build.gradle"
-printf '%s\n' 'Manual isolated ARM64 native handoff diagnostic with child wait status; no PlayForge update, ntdll, WineBoot or PE execution, no policy change. Android result remains untested.' > "$out/SCOPE.txt"
+printf '%s\n' 'Manual isolated ARM64 native handoff and standard Android dlopen diagnostic; no PlayForge update, no Wine entry call, WineBoot or PE execution, no policy change. Android result remains untested.' > "$out/SCOPE.txt"
 (cd "$out"; sha256sum *.apk *.txt > SHA256SUMS)
 echo PF266C_MANUAL_PACKAGE_BUILT
 echo PF266C_ANDROID_RUNTIME_NOT_TESTED

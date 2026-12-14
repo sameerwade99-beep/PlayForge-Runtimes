@@ -228,8 +228,8 @@ android {
         applicationId 'org.playforge.research.bionic266b'
         minSdk 31
         targetSdk 35
-        versionCode 57
-        versionName '312A-research'
+        versionCode 58
+        versionName '312B-research'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -248,7 +248,7 @@ dependencies {
 EOF
 cat > "$root/app/src/main/AndroidManifest.xml" <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <application android:label="PlayForge Research 312A" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
+  <application android:label="PlayForge Research 312B" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
     <activity android:name=".ResearchActivity" android:exported="true">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
@@ -320,7 +320,7 @@ public final class ResearchActivity extends Activity {
         LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(-1,buttonHeight);
         copyParams.bottomMargin=margin;
         TextView heading=new TextView(this);
-        heading.setText("PlayForge Research 312A");
+        heading.setText("PlayForge Research 312B");
         heading.setTextSize(22);
         heading.setTextColor(0xff172033);
         heading.setPadding(0,0,0,margin);
@@ -339,7 +339,7 @@ public final class ResearchActivity extends Activity {
         });
         summary.setOnClickListener(v->{
             String full=report.getText().toString();
-            StringBuilder shortResult=new StringBuilder("PlayForge Research 312A — short result\n");
+            StringBuilder shortResult=new StringBuilder("PlayForge Research 312B — short result\n");
             for(String line:full.split("\\r?\\n")) {
                 if(line.startsWith("PF312A_") || line.startsWith("PF311A_") || line.startsWith("PF310A_") || line.startsWith("PF309A_") || line.startsWith("PF308A_") || line.startsWith("PF307A_") || line.startsWith("PF306A_") || line.startsWith("PF305A_") || line.startsWith("PF304A_") || line.startsWith("PF303A_") || line.startsWith("PF302A_") || line.startsWith("PF301A_") || line.startsWith("PF300A_") || line.startsWith("PF299A_") || line.startsWith("PF298A_") || line.startsWith("PF297B_") || line.startsWith("PF297A_") || line.startsWith("PF296B_") || line.startsWith("PF296A_") || line.startsWith("PF295B_") || line.startsWith("PF295A_") || line.startsWith("PF294A_") || line.startsWith("PF293A_") || line.startsWith("PF292A_") || line.startsWith("PF291A_") || line.startsWith("PF290A_") || line.startsWith("PF289B_") || line.startsWith("PF289A_") || line.startsWith("PF288A_") || line.startsWith("PF287A_") || line.startsWith("PF286A_") || line.startsWith("PF285A_") || line.startsWith("PF284A_") || line.startsWith("PF283A_") || line.startsWith("PF282A_") || line.startsWith("PF281A_") || line.startsWith("PF266C_STOP=") ||
                    line.startsWith("PF273A_STOP=") || line.startsWith("PF266C_ERROR=") ||
@@ -351,7 +351,7 @@ public final class ResearchActivity extends Activity {
             }
             shortResult.append("\nLast report lines:\n").append(full.substring(Math.max(0,full.length()-1800)));
             android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
-            clipboard.setPrimaryClip(ClipData.newPlainText("312A summary",shortResult.toString()));
+            clipboard.setPrimaryClip(ClipData.newPlainText("312B summary",shortResult.toString()));
         });
         start.setOnClickListener(v->{
             start.setEnabled(false);
@@ -584,6 +584,23 @@ public final class ResearchActivity extends Activity {
                     throw new IOException("Private C drive mapping mismatch");
                 if(!new File(devices,"c:/windows/system32").getCanonicalFile().equals(system32.getCanonicalFile()) || !system32.isDirectory())
                     throw new IOException("Private System32 directory mapping mismatch");
+                for(String dll : new String[]{"kernel32.dll","kernelbase.dll"}) {
+                    File dllSource=new File(coreDataRoot,"aarch64-windows/"+dll).getCanonicalFile();
+                    File dllTarget=new File(system32,dll);
+                    if(!dllSource.isFile() || !dllSource.getParentFile().equals(new File(coreDataRoot,"aarch64-windows").getCanonicalFile()) ||
+                       dllSource.length()<=0 || dllSource.length()>64L*1024*1024 ||
+                       (dll.equals("kernel32.dll") && dllSource.length()!=2162688))
+                        throw new IOException("Missing exact core DLL: "+dll);
+                    byte[] expectedDll=MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(dllSource.toPath()));
+                    Files.copy(dllSource.toPath(),dllTarget.toPath());
+                    android.system.Os.chmod(dllTarget.getPath(),0400);
+                    if(!dllTarget.isFile() || dllTarget.length()!=dllSource.length() ||
+                       !MessageDigest.isEqual(expectedDll,MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(dllTarget.toPath()))) ||
+                       !new File(devices,"c:/windows/system32/"+dll).getCanonicalFile().equals(dllTarget.getCanonicalFile()))
+                        throw new IOException("Private System32 DLL copy mismatch: "+dll);
+                    append("PF312B_PRIVATE_DLL_COPY_OK "+dll+" bytes="+dllTarget.length()+" sha256="+hashBytes(Files.readAllBytes(dllTarget.toPath())));
+                }
+                append("PF312B_PRIVATE_SYSTEM32_CORE_READY");
                 append("PF297B_PRIVATE_SYSTEM32_MAPPING_OK");
                 b.directory(system32);
                 b.environment().put("WINEDLLPATH",coreDataRoot.getCanonicalPath());
@@ -733,7 +750,7 @@ PY
 cp -a "$root/app/src" "$out/source"
 cp "$root/"{settings.gradle,build.gradle,gradle.properties} "$out/"
 cp "$root/app/build.gradle" "$out/app-build.gradle"
-printf '%s\n' 'Manual isolated ARM64 diagnostic: retain 311A proofs, open only the pinned System32 kernel32.dll read-only, verify native status and file size, guest handle and IO readback, return to PE and stop at next boundary. No WineBoot or normal CMD execution. Android result untested.' > "$out/SCOPE.txt"
+printf '%s\n' 'Manual isolated ARM64 diagnostic: fix 312A missing private System32 DLLs by copying only manifest-verified kernel32.dll and kernelbase.dll, verify byte identity and DOS path, retain all 312A native read-only open proofs and stop at next PE boundary. No WineBoot or normal CMD execution. Android result untested.' > "$out/SCOPE.txt"
 (cd "$out"; sha256sum *.apk *.txt > SHA256SUMS)
 echo PF266C_MANUAL_PACKAGE_BUILT
 echo PF266C_ANDROID_RUNTIME_NOT_TESTED

@@ -23,6 +23,31 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
+      - name: Restore and verify original 316A research signing key
+        env:
+          PF316A_KEYSTORE_B64: ${{ secrets.PLAYFORGE_RESEARCH_316A_DEBUG_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PF316A_KEYSTORE_B64" ]; then
+            echo "::error::PF317A_ORIGINAL_SIGNING_KEY_REQUIRED: restore the original 316A debug keystore via repository Actions secret; no new key will be generated"
+            exit 1
+          fi
+          umask 077
+          keydir="$HOME/.android"
+          mkdir -p "$keydir"
+          tmp=$(mktemp "$keydir/pf316a.XXXXXX")
+          trap 'rm -f "$tmp"' EXIT
+          printf '%s' "$PF316A_KEYSTORE_B64" | base64 --decode > "$tmp"
+          unset PF316A_KEYSTORE_B64
+          keytool -J-Duser.language=en -J-Duser.country=US -list -v -keystore "$tmp" -storepass android -alias androiddebugkey | grep 'PrivateKeyEntry' >/dev/null
+          cert=$(keytool -exportcert -keystore "$tmp" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
+          if [ "$cert" != "0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204" ]; then
+            echo "::error::PF317A_ORIGINAL_SIGNING_CERT_MISMATCH: incompatible key, refusing build"
+            exit 1
+          fi
+          install -m 600 "$tmp" "$keydir/debug.keystore"
+          printf '%s\n' "ANDROID_USER_HOME=$keydir" >> "$GITHUB_ENV"
+          echo PF317A_ORIGINAL_316A_CERT_VERIFIED
       - uses: actions/download-artifact@v4
         with:
           name: research-266a-bionic-fixture-report
@@ -390,5 +415,11 @@ jobs:
           path: |
             ${{ runner.temp }}/266c-report/
             ${{ runner.temp }}/report/
+            !${{ runner.temp }}/266c-report/**/*.apk
+            !${{ runner.temp }}/report/**/*.apk
           if-no-files-found: warn
           retention-days: 14
+- name: Remove restored signing key
+        if: always()
+        run: rm -f "$HOME/.android/debug.keystore"
+

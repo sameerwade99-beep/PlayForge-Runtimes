@@ -1,0 +1,257 @@
+name: Research 281A - core DLL dependencies
+on:
+  push:
+    branches: [research-281a-core-dll-dependencies]
+    paths: ['.github/workflows/research-281a-core-dll-dependencies.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1688d9cd95bd5de8e3af75bd71e4daf291980a12
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - uses: actions/download-artifact@v4
+        with:
+          name: research-266a-bionic-fixture-report
+          run-id: 49179046268
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/fixture266a
+      - uses: actions/download-artifact@v4
+        with:
+          name: research-262d2-preloader-direct-link-report
+          run-id: 49169510579
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/preloader266b
+      - uses: actions/download-artifact@v4
+        with:
+          name: research-265b-startup-source-review-report
+          run-id: 49178262235
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ntdll267a
+      - uses: actions/download-artifact@v4
+        with:
+          name: research-269b-manual-handoff-apks
+          run-id: 49184216466
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/verified269b
+      - name: Reuse exact 269B server and NLS from previous verified APK
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/verified269b"
+          (cd "$d"; sha256sum --strict -c SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/server269b"
+          python3 - "$d" "$RUNNER_TEMP/server269b" <<'PY'
+          import pathlib,zipfile,sys,hashlib
+          d,o=map(pathlib.Path,sys.argv[1:])
+          with zipfile.ZipFile(d/"isolated-app.apk") as z:
+              for src,dst in [
+                  ("lib/arm64-v8a/libplayforge_native_wineserver.so","wineserver"),
+                  ("assets/nls/l_intl.nls","l_intl.nls"),
+                  ("assets/licenses/wine/server-nls.patch","server-nls.patch")]:
+                  data=z.read(src)
+                  assert data
+                  (o/dst).write_bytes(data)
+              assert hashlib.sha256((o/"wineserver").read_bytes()).hexdigest()=="a6afc23601c28330ac4f7c11c56bb7221c4f96fced41cfe032ac4137fa91a196"
+          PY
+          (cd "$RUNNER_TEMP/server269b"; sha256sum wineserver l_intl.nls server-nls.patch > SHA256SUMS)
+          echo PF269C_EXACT_269B_SERVER_REUSED
+      - uses: actions/download-artifact@v4
+        with:
+          name: research-262b-normalized-native-candidate
+          run-id: 49168131784
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/core272a
+      - name: Install host build prerequisites
+        run: |
+          apt_opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_opts[@]}" -o Acquire::Retries=3 update
+          sudo apt-get "${apt_opts[@]}" -o Acquire::Retries=3 install -y --no-install-recommends build-essential flex bison clang lld llvm gcc-mingw-w64-x86-64 pkg-config patchelf
+      - name: Acquire upstream Wine 11.0 release source and record provenance
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/wine-source" "$RUNNER_TEMP/report" "$RUNNER_TEMP/wine-host" "$RUNNER_TEMP/wine-android"
+          git -C "$RUNNER_TEMP/wine-source" init
+          git -C "$RUNNER_TEMP/wine-source" fetch --depth=1 https://github.com/wine-mirror/wine.git refs/tags/wine-11.0
+          git -C "$RUNNER_TEMP/wine-source" checkout --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/wine-source" rev-parse HEAD | tee "$RUNNER_TEMP/report/wine-source-commit.txt"
+          test "$(cat "$RUNNER_TEMP/report/wine-source-commit.txt")" = db11d0fe6a169c457e23d007e20404643d067aa8
+          cat "$RUNNER_TEMP/wine-source/VERSION" | tee "$RUNNER_TEMP/report/wine-version.txt"
+          grep -q 'version 11.0' "$RUNNER_TEMP/report/wine-version.txt"
+          test -f "$RUNNER_TEMP/wine-source/configure"
+      - name: Apply exact prior Wine patch and isolated mapping diagnostic
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/wine-source"
+          (cd "$RUNNER_TEMP/ntdll267a"; sha256sum --strict -c candidate.sha256)
+          git -C "$d" apply "$RUNNER_TEMP/ntdll267a/265b-complete.patch"
+          python3 .github/scripts/prepare-native-map-273a.py "$d"
+          python3 .github/scripts/prepare-native-relocation-274a.py "$d"
+          python3 .github/scripts/prepare-native-call-275a.py "$d"
+          python3 .github/scripts/prepare-native-service-276a.py "$d"
+          python3 .github/scripts/prepare-fixed-pe-query-277a.py "$d"
+          python3 .github/scripts/prepare-fixed-exe-entry-278a.py "$d"
+          python3 .github/scripts/prepare-fixed-import-279a.py "$d"
+          python3 .github/scripts/prepare-fixed-exe-services-280a.py "$d"
+          python3 .github/scripts/prepare-core-dll-dependencies-281a.py "$d"
+          git -C "$d" diff --check
+          mkdir -p "$RUNNER_TEMP/map273a"
+          git -C "$d" diff > "$RUNNER_TEMP/map273a/273a-complete.patch"
+          cp "$d/nls/locale.nls" "$RUNNER_TEMP/map273a/"
+          cp "$RUNNER_TEMP/server269b/l_intl.nls" "$RUNNER_TEMP/map273a/"
+      - name: Verify Android NDK ARM64 compilation baseline
+        run: |
+          set -euo pipefail
+          version=27.2.12479018
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk" && test -d "$sdk" || { echo "Android SDK missing"; exit 1; }
+          ndk="$sdk/ndk/$version"
+          compiler_rel=toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang
+          # Prefer the requested NDK; otherwise use an already installed, usable SDK NDK.
+          if [ ! -x "$ndk/$compiler_rel" ]; then
+            echo "Requested NDK $version unavailable; inspecting preinstalled NDKs."
+            if [ -d "$sdk/ndk" ]; then
+              while IFS= read -r candidate; do
+                if [ -x "$candidate/$compiler_rel" ] && [ -s "$candidate/source.properties" ]; then
+                  ndk="$candidate"
+                  break
+                fi
+              done < <(find "$sdk/ndk" -mindepth 1 -maxdepth 1 -type d | sort -Vr)
+            fi
+          fi
+          # Install only if no usable preinstalled NDK exists, using an absolute SDK tool path.
+          if [ ! -x "$ndk/$compiler_rel" ]; then
+            manager="$(command -v sdkmanager || true)"
+            if [ -z "$manager" ] && [ -d "$sdk/cmdline-tools" ]; then
+              manager="$(find "$sdk/cmdline-tools" -type f -path "*/bin/sdkmanager" | sort -V | tail -1)"
+            fi
+            test -n "$manager" && test -x "$manager" || { echo "No usable preinstalled NDK or sdkmanager found under $sdk"; exit 127; }
+            "$manager" --sdk_root="$sdk" "ndk;$version"
+            ndk="$sdk/ndk/$version"
+          fi
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$bin/aarch64-linux-android28-clang"
+          test -s "$ndk/source.properties"
+          printf "Requested NDK: %s\nSelected NDK: %s\n" "$version" "$(basename "$ndk")" | tee "$RUNNER_TEMP/report/ndk-selection.txt"
+          "$bin/aarch64-linux-android28-clang" --version | tee "$RUNNER_TEMP/report/ndk-compiler-version.txt"
+          echo "WINE_NDK_BIN=$bin" >> "$GITHUB_ENV"
+          cat "$ndk/source.properties" | tee "$RUNNER_TEMP/report/ndk-version.txt"
+          printf '#include <unistd.h>\nint main(void){return sysconf(_SC_PAGESIZE)>0?0:1;}\n' > "$RUNNER_TEMP/ndk-probe.c"
+          "$bin/aarch64-linux-android28-clang" "$RUNNER_TEMP/ndk-probe.c" -o "$RUNNER_TEMP/ndk-probe"
+          readelf -W -h -l -d "$RUNNER_TEMP/ndk-probe" | tee "$RUNNER_TEMP/report/ndk-probe-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/ndk-probe-elf.txt"
+          grep -q '/system/bin/linker64' "$RUNNER_TEMP/report/ndk-probe-elf.txt"
+          echo PLAYFORGE_ANDROID_NDK_ABI_OK
+      - name: Build upstream Wine host tools
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wine-host"
+          "$RUNNER_TEMP/wine-source/configure" --enable-win64 --disable-tests --without-x --without-freetype 2>&1 | tee "$RUNNER_TEMP/report/host-configure.log"
+          make -j2 __tooldeps__ 2>&1 | tee "$RUNNER_TEMP/report/host-tools.log"
+          test -x tools/makedep
+          test -x tools/winebuild/winebuild
+          echo PLAYFORGE_WINE_HOST_TOOLS_OK
+      - name: Configure Wine for Android ARM64 Bionic
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wine-android"
+          export CC="$WINE_NDK_BIN/aarch64-linux-android28-clang"
+          export CXX="$WINE_NDK_BIN/aarch64-linux-android28-clang++"
+          export AR="$WINE_NDK_BIN/llvm-ar"
+          export RANLIB="$WINE_NDK_BIN/llvm-ranlib"
+          export STRIP="$WINE_NDK_BIN/llvm-strip"
+          # Scoped compile-only candidate. No Android policy changes or device execution.
+          "$RUNNER_TEMP/wine-source/configure" --host=aarch64-linux-android \
+            --with-wine-tools="$RUNNER_TEMP/wine-host" --enable-archs=aarch64 \
+            --with-mingw=clang --disable-tests --without-x --without-freetype \
+            2>&1 | tee "$RUNNER_TEMP/report/android-configure.log"
+          echo PLAYFORGE_WINE_ANDROID_CONFIGURE_OK
+      - name: Build separate native diagnostic loader and NTDLL
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wine-android"
+          make -j2 loader/all dlls/ntdll/all 2>&1 | tee "$RUNNER_TEMP/report/273a-native-build.log"
+          d="$RUNNER_TEMP/map273a"
+          cp loader/wine "$d/libpf273a_wine.so"
+          cp dlls/ntdll/ntdll.so "$d/libpf273a_ntdll.so"
+          python3 - "$d" <<'PY'
+          import pathlib,subprocess,sys
+          d=pathlib.Path(sys.argv[1])
+          def check(p):
+              t=subprocess.check_output(["readelf","-W","-h","-l","-d",str(p)],text=True)
+              assert "AArch64" in t and "TEXTREL" not in t and "libc.so.6" not in t
+              aligns=[]
+              for l in t.splitlines():
+                  f=l.split()
+                  if f and f[0] in ("LOAD","GNU_STACK"):
+                      flags="".join(f[6:-1])
+                      assert not ("W" in flags and "E" in flags)
+                      if f[0]=="GNU_STACK": assert "E" not in flags
+                      else:
+                          a=int(f[-1],16)
+                          assert a>=4096 and (int(f[1],16)-int(f[2],16))%a==0
+                          aligns.append(a)
+              assert aligns
+              return t,max(aligns)
+          n=d/"libpf273a_ntdll.so"
+          _,align=check(n)
+          subprocess.run(["patchelf","--page-size",str(align),"--set-soname",n.name,str(n)],check=True)
+          t,_=check(n)
+          assert "libpf273a_ntdll.so" in t
+          assert "/system/bin/linker64" in check(d/"libpf273a_wine.so")[0]
+          symbols=subprocess.check_output(["strings",str(n)],text=True)
+          assert "PF278A_STOP_BEFORE_NORMAL_PROCESS_START_AND_WINEBOOT" in symbols
+          assert "PF274A_DIR64_READBACK_OK" in symbols and "PF274A_EXPORT_LOOKUP_OK_NOT_CALLED" in symbols
+          assert "PF275A_FIXED_EXPORT_CALL_OK" in symbols and "PF275A_EXPORT_RX_VERIFIED" in symbols
+          assert "PF276A_FIXED_SERVICE_LINK_OK" in symbols and "PF276A_NATIVE_PROCESS_ID_MATCH_OK" in symbols
+          assert "PF277A_FIXED_PE_QUERY_BRIDGE_OK" in symbols and "PF277A_HOST_X18_UNCHANGED" in symbols
+          assert "PF278A_FIXED_EXE_ENTRY_OK" in symbols and "PF278A_EXE_ENTRY_RX_AND_BYTES_OK" in symbols
+          assert "PF279A_FIXED_IMPORTED_EXE_OK" in symbols and "PF279A_IAT_BIND_READBACK_OK" in symbols
+          assert "PF280A_FIXED_EXE_SERVICES_OK" in symbols and "PF280A_PROCESS_ID_MATCH_OK" in symbols
+          assert "PF281A_CORE_DEPENDENCIES_OK" in symbols and "PF281A_DLL_ENTRY_NOT_CALLED_IAT_NOT_WRITTEN" in symbols
+          PY
+          bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-exe-278a.sh" "$d"
+          bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-import-279a.sh" "$d"
+          bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-exe-services-280a.sh" "$d"
+          (cd "$d"; sha256sum libpf273a_ntdll.so libpf273a_wine.so locale.nls l_intl.nls 273a-complete.patch pf278a.exe pf278a.s pf278a-disassembly.txt pf279a.exe pf279a.s pf279a.def pf279a-disassembly.txt pf280a.exe pf280a.s pf280a.def pf280a-disassembly.txt > SHA256SUMS; sha256sum --strict -c SHA256SUMS)
+          echo PF273A_NATIVE_PROBE_BUILD_OK
+      - name: Verify installed Android SDK and build research APK pair
+        run: |
+          set -euo pipefail
+          test -s "$ANDROID_HOME/platforms/android-35/android.jar"
+          bash .github/scripts/build-manual-handoff-266c.sh
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: research-281a-manual-handoff-apks
+          path: ${{ runner.temp }}/266c-report/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: research-281a-manual-app-only
+          path: ${{ runner.temp }}/266c-report/isolated-app.apk
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: research-281a-build-diagnostics
+          path: |
+            ${{ runner.temp }}/266c-report/
+            ${{ runner.temp }}/report/
+          if-no-files-found: warn
+          retention-days: 14

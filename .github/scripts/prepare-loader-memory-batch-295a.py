@@ -21,6 +21,37 @@ static void __attribute__((noreturn)) pf295a_stop(const char *reason)
     _exit(0);
 }
 
+/* Permit output slots only in the original guest stack or in memory
+ * already allocated by this bounded diagnostic. Never accept host pointers. */
+static BOOL pf295b_owned_slot(ULONG_PTR ptr)
+{
+    MEMORY_BASIC_INFORMATION info;
+    SIZE_T len=0;
+    ULONG_PTR owner=0, region;
+    unsigned int i;
+    BOOL stack=pf293a_stack_slot(ptr);
+    if (!ptr || (ptr&7)) return FALSE;
+    if (ptr>=pf294a_reserved_base && pf294a_reserved_size>=sizeof(ULONG_PTR) &&
+        ptr-pf294a_reserved_base<=pf294a_reserved_size-sizeof(ULONG_PTR))
+        owner=pf294a_reserved_base;
+    for (i=0;!owner && i<pf295a_range_count;i++)
+        if (ptr>=pf295a_ranges[i].base && pf295a_ranges[i].size>=sizeof(ULONG_PTR) &&
+            ptr-pf295a_ranges[i].base<=pf295a_ranges[i].size-sizeof(ULONG_PTR))
+            owner=pf295a_ranges[i].base;
+    if (!stack && !owner) return FALSE;
+    if (NtQueryVirtualMemory(NtCurrentProcess(),(void *)ptr,MemoryBasicInformation,
+                             &info,sizeof(info),&len) ||
+        info.State!=MEM_COMMIT || info.Protect!=PAGE_READWRITE ||
+        info.Type!=MEM_PRIVATE || (owner && info.AllocationBase!=(void *)owner))
+        return FALSE;
+    region=(ULONG_PTR)info.BaseAddress;
+    if (ptr<region || info.RegionSize<sizeof(ULONG_PTR) ||
+        ptr-region>info.RegionSize-sizeof(ULONG_PTR)) return FALSE;
+    fprintf(stderr,"PF295B_OUTPUT_SLOT_OK ptr=%lx location=%s\n",
+            (unsigned long)ptr,stack?"stack":"owned-heap");
+    return TRUE;
+}
+
 static NTSTATUS pf295a_allocate(const struct pf293a_args *a,ULONG64 host_x18)
 {
     void **addr=(void **)a->a[1];
@@ -32,20 +63,32 @@ static NTSTATUS pf295a_allocate(const struct pf293a_args *a,ULONG64 host_x18)
     ULONG64 after;
     NTSTATUS status;
     unsigned int i;
+    BOOL new_range;
     fprintf(stderr,"PF295A_REQUEST index=%u service=%lx type=%lx protect=%lx zero_bits=%lx\n",
             pf295a_count+3,(unsigned long)a->service,(unsigned long)a->a[4],
             (unsigned long)a->a[5],(unsigned long)a->a[2]);
-    if ((HANDLE)a->a[0]!=NtCurrentProcess() || a->a[2] ||
-        !pf293a_stack_slot(a->a[1]) || !pf293a_stack_slot(a->a[3]) ||
-        addr==(void **)size || a->a[5]!=PAGE_READWRITE ||
-        (a->a[4]!=MEM_RESERVE && a->a[4]!=(MEM_RESERVE|MEM_COMMIT) && a->a[4]!=MEM_COMMIT))
-        pf295a_stop("unsupported-allocation-arguments");
+    fprintf(stderr,"PF295B_ARGS process=%lx base_slot=%lx size_slot=%lx sp=%lx\n",
+            (unsigned long)a->a[0],(unsigned long)a->a[1],
+            (unsigned long)a->a[3],(unsigned long)a->sp);
+    if ((HANDLE)a->a[0]!=NtCurrentProcess()) pf295a_stop("invalid-process");
+    if (a->a[2]) pf295a_stop("unsupported-zero-bits");
+    if (addr==(void **)size) pf295a_stop("aliased-output-slots");
+    if (a->a[5]!=PAGE_READWRITE) pf295a_stop("unsupported-protection");
+    if (a->a[4]!=MEM_RESERVE && a->a[4]!=(MEM_RESERVE|MEM_COMMIT) && a->a[4]!=MEM_COMMIT)
+        pf295a_stop("unsupported-allocation-type");
+    if (!pf295b_owned_slot(a->a[1])) pf295a_stop("base-slot-not-owned-rw-nx");
+    if (!pf295b_owned_slot(a->a[3])) pf295a_stop("size-slot-not-owned-rw-nx");
     old=(ULONG_PTR)*addr; requested=*size;
     fprintf(stderr,"PF295A_RANGE base=%p bytes=%lu\n",*addr,(unsigned long)requested);
     if (!requested || requested>32*1024*1024) pf295a_stop("allocation-size");
-    if (type&MEM_RESERVE)
+    /* Wine 11 allocate_virtual_memory creates a new view for NULL base,
+     * including MEM_COMMIT alone. Account it as a new allocation. */
+    new_range=!old;
+    if (new_range && type==MEM_COMMIT)
+        fprintf(stderr,"PF295B_NULL_BASE_COMMIT_ACCEPTED\n");
+    if (new_range || (type&MEM_RESERVE))
     {
-        if (old || pf295a_range_count>=8 || requested>32*1024*1024-pf295a_total)
+        if (old || pf295a_range_count>=8 || ((requested+4095)&~(SIZE_T)4095)>32*1024*1024-pf295a_total)
             pf295a_stop("reservation-budget-or-address");
     }
     else
@@ -70,12 +113,12 @@ static NTSTATUS pf295a_allocate(const struct pf293a_args *a,ULONG64 host_x18)
     actual=(ULONG_PTR)*addr;
     if (status || !actual || *size<requested ||
         NtQueryVirtualMemory(NtCurrentProcess(),*addr,MemoryBasicInformation,&info,sizeof(info),&len) ||
-        info.AllocationBase!=(void *)((type&MEM_RESERVE)?actual:owner) ||
-        info.BaseAddress!=*addr || info.RegionSize<*size ||
+        info.AllocationBase!=(void *)(new_range?actual:owner) ||
+        info.BaseAddress!=*addr || info.RegionSize<*size || info.Type!=MEM_PRIVATE ||
         info.State!=((type&MEM_COMMIT)?MEM_COMMIT:MEM_RESERVE) ||
         ((type&MEM_COMMIT) && info.Protect!=PAGE_READWRITE))
     { fprintf(stderr,"PF295A native allocation readback failed\n"); _exit(1); }
-    if (type&MEM_RESERVE)
+    if (new_range)
     {
         if (*size>32*1024*1024-pf295a_total) _exit(1);
         pf295a_ranges[pf295a_range_count].base=actual;
@@ -88,6 +131,7 @@ static NTSTATUS pf295a_allocate(const struct pf293a_args *a,ULONG64 host_x18)
     if (after!=host_x18) _exit(1);
     pf295a_count++;
     pf292a_armed++;
+    fprintf(stderr,"PF295B_OWNED_ALLOCATION_READBACK_OK index=%u\n",pf295a_count+2);
     fprintf(stderr,"PF295A_ALLOCATION_READBACK_OK index=%u\n",pf295a_count+2);
     fprintf(stderr,"PF295A_RETURN_TO_PE index=%u\n",pf295a_count+2);
     return status;
@@ -125,4 +169,4 @@ one(r'''    fprintf(stderr,"PF294A_STOP_BEFORE_THIRD_SERVICE_EXECUTION\n");
     if (pf295a_count) fprintf(stderr,"PF295A_PE_RESUMED count=%u\n",pf295a_count);
     pf295a_stop(pf295a_count>=8?"budget-reached":"next-service-not-executed");''')
 p.write_text(s)
-print("PF295A_SOURCE_READY")
+print("PF295B_SOURCE_READY")

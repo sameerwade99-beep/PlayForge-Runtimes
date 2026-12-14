@@ -2,7 +2,7 @@ name: Research 309A - native loader KnownDlls
 on:
   push:
     branches: [research-309a-native-loader-known-dlls]
-    paths: ['.github/workflows/research-309a-native-loader-known-dlls.yml']
+    paths: ['.github/workflows/research-309a-native-loader-known-dlls.yml', '.github/scripts/prepare-loader-known-dlls-309a.py']
   workflow_dispatch:
 permissions:
   contents: read

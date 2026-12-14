@@ -148,8 +148,8 @@ done:
 
 int main(int argc,char **argv) {
     setvbuf(stdout,NULL,_IONBF,0);
-    if(argc!=2 || (strcmp(argv[1],"direct") && strcmp(argv[1],"handoff") && strcmp(argv[1],"ntdll") && strcmp(argv[1],"wine-version") && strcmp(argv[1],"wine-handoff") && strcmp(argv[1],"server-version") && strcmp(argv[1],"server-foreground"))) return 2;
-    char dir[4096], fixture[4096], pre[4096], probe[4096], loader[4096], server[4096], socket_path[4096];
+    if(argc!=2 || (strcmp(argv[1],"direct") && strcmp(argv[1],"handoff") && strcmp(argv[1],"ntdll") && strcmp(argv[1],"wine-version") && strcmp(argv[1],"wine-handoff") && strcmp(argv[1],"server-version") && strcmp(argv[1],"server-foreground") && strcmp(argv[1],"wine-map"))) return 2;
+    char dir[4096], fixture[4096], pre[4096], probe[4096], loader[4096], server[4096], socket_path[4096], map_loader[4096];
     ssize_t n=readlink("/proc/self/exe",dir,sizeof(dir)-1);
     if(n<=0 || n>=(ssize_t)sizeof(dir)-1) return 3;
     dir[n]=0;
@@ -162,7 +162,9 @@ int main(int argc,char **argv) {
     int direct=!strcmp(argv[1],"direct"), ntdll=!strcmp(argv[1],"ntdll");
     if(snprintf(loader,sizeof(loader),"%s/libplayforge_wine260.so",dir)>=(int)sizeof(loader)) return 3;
     int version=!strcmp(argv[1],"wine-version"), wine_handoff=!strcmp(argv[1],"wine-handoff");
-    int server_version=!strcmp(argv[1],"server-version"), server_foreground=!strcmp(argv[1],"server-foreground");
+    int map_mode=!strcmp(argv[1],"wine-map");
+    int server_version=!strcmp(argv[1],"server-version"), server_foreground=map_mode || !strcmp(argv[1],"server-foreground");
+    if(snprintf(map_loader,sizeof(map_loader),"%s/libpf273a_wine.so",dir)>=(int)sizeof(map_loader)) return 3;
     if(snprintf(server,sizeof(server),"%s/libplayforge_native_wineserver.so",dir)>=(int)sizeof(server)) return 3;
     if(server_foreground) {
         const char *prefix=getenv("WINEPREFIX");
@@ -214,6 +216,11 @@ int main(int argc,char **argv) {
             greeting_attempted=1;
             pid_t client=fork();
             if(client==0) {
+                if(map_mode) {
+                    puts("PF273A_REAL_WINE_CHILD_START");
+                    execl(map_loader,map_loader,"--pf273a-map-check",(char *)NULL);
+                    perror("PF273A_EXEC_FAILED"); _exit(125);
+                }
                 signal(SIGPIPE,SIG_IGN);
                 alarm(5);
                 _exit(protocol_greeting(socket_path,pid)?0:1);
@@ -221,12 +228,27 @@ int main(int argc,char **argv) {
             if(client>0) {
                 int cs=0;
                 pid_t reaped;
-                do { reaped=waitpid(client,&cs,0); } while(reaped<0 && errno==EINTR);
+                if(map_mode) {
+                    reaped=0;
+                    for(int j=0;j<100;j++) {
+                        reaped=waitpid(client,&cs,WNOHANG);
+                        if(reaped==client || (reaped<0 && errno!=EINTR)) break;
+                        nanosleep(&tick,NULL);
+                    }
+                    if(reaped!=client) {
+                        puts("PF273A_WINE_CHILD_TIMEOUT");
+                        kill(client,SIGKILL);
+                        do { reaped=waitpid(client,&cs,0); } while(reaped<0 && errno==EINTR);
+                    }
+                    if(reaped==client && WIFSIGNALED(cs)) printf("PF273A_WINE_CHILD_SIGNAL=%d\n",WTERMSIG(cs));
+                    if(reaped==client && WIFEXITED(cs)) printf("PF273A_WINE_CHILD_EXIT=%d\n",WEXITSTATUS(cs));
+                } else do { reaped=waitpid(client,&cs,0); } while(reaped<0 && errno==EINTR);
                 greeting_ok=reaped==client && WIFEXITED(cs) && WEXITSTATUS(cs)==0;
-                puts(greeting_ok?"PF271A_CLIENT_EXIT_OK":"PF271A_CLIENT_FAILED");
+                if(map_mode) puts(greeting_ok?"PF273A_WINE_CHILD_EXIT_OK":"PF273A_WINE_CHILD_FAILED");
+                else puts(greeting_ok?"PF271A_CLIENT_EXIT_OK":"PF271A_CLIENT_FAILED");
             }
         }
-        if(server_foreground && got==0 && greeting_attempted && !stop_requested && i-observed_tick>=25) {
+        if(server_foreground && got==0 && greeting_attempted && !stop_requested && (map_mode || i-observed_tick>=25)) {
             struct stat st;
             if(!lstat(socket_path,&st) && S_ISSOCK(st.st_mode) && st.st_uid==getuid() && !(st.st_mode&077)) {
                 puts("PF269C_SERVER_STABLE");

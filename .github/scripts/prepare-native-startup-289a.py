@@ -124,5 +124,13 @@ static void pf289a_startup_probe(void)
 one('    if (argc == 2 && !strcmp(argv[1],"--pf273a-map-check")) pf273a_map_probe();',
 '''    if (argc == 2 && !strcmp(argv[1],"--pf289a-startup-check")) pf289a_startup_probe();
     if (argc == 2 && !strcmp(argv[1],"--pf273a-map-check")) pf273a_map_probe();''')
+
+# Trace the upstream search without altering its result or fallback rules.
+one("    status = open_main_image( nt_name, module, &main_image_info, loadorder, load_machine );",
+'''    status = open_main_image( nt_name, module, &main_image_info, loadorder, load_machine );
+#ifdef __ANDROID__
+    if (getenv("PF289B_STARTUP_PATH_TRACE"))
+        fprintf(stderr,"PF289B_MAIN_IMAGE_SEARCH_STATUS=%08x loadorder=%u\\n",(unsigned int)status,(unsigned int)loadorder);
+#endif''')
 p.write_text(s)
 print("PF289A_SOURCE_READY")

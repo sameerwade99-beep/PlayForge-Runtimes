@@ -419,7 +419,7 @@ jobs:
             !${{ runner.temp }}/report/**/*.apk
           if-no-files-found: warn
           retention-days: 14
-- name: Remove restored signing key
+      - name: Remove restored signing key
         if: always()
         run: rm -f "$HOME/.android/debug.keystore"
 

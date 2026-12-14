@@ -12,8 +12,8 @@ def one(a,b):
 one("void init_syscall_frame( LPTHREAD_START_ROUTINE entry, void *arg, BOOL suspend, TEB *teb )\n{",r'''#ifdef __ANDROID__
 static BOOL pf291a_context_only;
 static ULONG64 pf291a_host_x18;
-void pf291a_start_context(LPTHREAD_START_ROUTINE entry, void *arg, TEB *teb);
-void pf291a_start_context(LPTHREAD_START_ROUTINE entry, void *arg, TEB *teb)
+void pf291a_start_context(PRTL_THREAD_START_ROUTINE entry, void *arg, TEB *teb);
+void pf291a_start_context(PRTL_THREAD_START_ROUTINE entry, void *arg, TEB *teb)
 {
     if (pf291a_context_only || !entry || arg!=peb || teb!=NtCurrentTeb() ||
         !teb->Tib.StackBase || !teb->Tib.StackLimit ||
@@ -82,7 +82,7 @@ one("    frame->x[18] = (ULONG64)teb;\n    syscall_frame_fixup_for_fastpath( fra
 p.write_text(s)
 p=root/"dlls/ntdll/unix/loader.c"
 s=p.read_text()
-one("extern void pf290a_server_register(void);","extern void pf290a_server_register(void);\nextern void pf291a_start_context(LPTHREAD_START_ROUTINE entry, void *arg, TEB *teb);")
+one("extern void pf290a_server_register(void);","extern void pf290a_server_register(void);\nextern void pf291a_start_context(PRTL_THREAD_START_ROUTINE entry, void *arg, TEB *teb);")
 one(r'''    fprintf(stderr,"PF290A_FIXED_SERVER_REGISTRATION_OK\n");
     _exit(0);''',r'''    fprintf(stderr,"PF290A_FIXED_SERVER_REGISTRATION_OK\n");
     pf291a_start_context(main_image_info.TransferAddress,peb,NtCurrentTeb());

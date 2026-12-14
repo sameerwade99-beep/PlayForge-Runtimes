@@ -129,6 +129,8 @@ jobs:
           python3 .github/scripts/prepare-loader-open-file-297a.py "$d"
           python3 -m py_compile .github/scripts/prepare-loader-volume-query-298a.py
           python3 .github/scripts/prepare-loader-volume-query-298a.py "$d"
+          grep -F '#include "winioctl.h"' "$d/dlls/ntdll/unix/signal_arm64.c"
+          grep -F 'C_ASSERT(sizeof(FILE_FS_DEVICE_INFORMATION)==8)' "$d/dlls/ntdll/unix/signal_arm64.c"
           git -C "$d" diff --check
           mkdir -p "$RUNNER_TEMP/map273a"
           git -C "$d" diff > "$RUNNER_TEMP/map273a/273a-complete.patch"
@@ -264,7 +266,6 @@ jobs:
           assert "PF296B_INITIAL_PARAMS_OWNED_OK" in symbols and "PF296B_PEB_REPLACEMENT_PARAMS_OK" in symbols and "PF296B_INITIAL_PARAMS_RELEASE_AUTHORIZED" in symbols and "PF296B_INITIAL_PARAMS_RELEASE_READBACK_OK" in symbols
           assert "PF297A_NATIVE_OPEN_SERVICE_MATCH_OK" in symbols and "PF297A_OPEN_PATH" in symbols and "PF297A_READONLY_PACKAGED_PATH_OK" in symbols and "PF297A_NATIVE_OPEN_STATUS=" in symbols and "PF297A_FILE_HANDLE_READBACK_OK" in symbols and "PF297A_HOST_X18_UNCHANGED" in symbols and "PF297A_RETURN_TO_PE" in symbols and "PF297A_NEXT_PE_BOUNDARY" in symbols and "PF297A_FIXED_OPEN_RETURN_OK" in symbols
           assert "PF297B_SYSTEM32_DIRECTORY_REQUEST_OK" in symbols and "PF297B_DIRECTORY_HANDLE_READBACK_OK" in symbols and "PF297B_DIRECTORY_RETURN_TO_PE" in symbols
-          assert '#include "winioctl.h"' in symbols and "C_ASSERT(sizeof(FILE_FS_DEVICE_INFORMATION)==8)" in symbols
           assert "PF298A_NATIVE_VOLUME_SERVICE_MATCH_OK" in symbols and "PF298A_OWNED_DIRECTORY_AND_OUTPUTS_OK" in symbols and "PF298A_NATIVE_VOLUME_STATUS=" in symbols and "PF298A_DEVICE_INFO_OK" in symbols and "PF298A_GUEST_OUTPUT_READBACK_OK" in symbols and "PF298A_HOST_X18_UNCHANGED" in symbols and "PF298A_RETURN_TO_PE" in symbols and "PF298A_NEXT_PE_BOUNDARY" in symbols and "PF298A_FIXED_VOLUME_RETURN_OK" in symbols
           PY
           bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-exe-278a.sh" "$d"

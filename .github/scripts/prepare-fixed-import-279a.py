@@ -97,7 +97,7 @@ static void pf279a_import_probe(void *ntdll,SIZE_T ntdll_size)
        (target&3) || !pf279a_range_permissions(target,4,"r-x"))
         fatal_error("PF279A invalid fixed import target\n");
     slot=base+0x2048;
-    if(!pf279a_writable_data(slot)) fatal_error("PF279A IAT not existing RW NX data\n");
+    if(!pf276a_writable_data(slot)) fatal_error("PF279A IAT not existing RW NX data\n");
     fprintf(stderr,"PF279A_IAT_RW_NX_OK\n");
     memcpy((void *)slot,&target,sizeof(target));
     memcpy(&check,(void *)slot,sizeof(check));

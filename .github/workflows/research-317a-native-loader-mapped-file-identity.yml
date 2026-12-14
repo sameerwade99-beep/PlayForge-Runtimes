@@ -23,31 +23,45 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
-      - name: Restore and verify original 316A research signing key
+      - name: Restore and verify pinned research signing key
         env:
           PF316A_KEYSTORE_B64: ${{ secrets.PLAYFORGE_RESEARCH_316A_DEBUG_KEYSTORE_B64 }}
+          PF_RESEARCH_KEYSTORE_B64: ${{ secrets.PLAYFORGE_RESEARCH_PERMANENT_DEBUG_KEYSTORE_B64 }}
+          PF_RESEARCH_CERT: ${{ vars.PLAYFORGE_RESEARCH_PERMANENT_CERT_SHA256 }}
+          PF_ALLOW_MIGRATION: ${{ vars.PLAYFORGE_RESEARCH_ALLOW_SIGNING_MIGRATION }}
         run: |
           set -euo pipefail
-          if [ -z "$PF316A_KEYSTORE_B64" ]; then
-            echo "::error::PF317A_ORIGINAL_SIGNING_KEY_REQUIRED: restore the original 316A debug keystore via repository Actions secret; no new key will be generated"
+          oldcert=0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204
+          mode=update
+          expected="$oldcert"
+          if [ -n "$PF316A_KEYSTORE_B64" ]; then
+            selected="$PF316A_KEYSTORE_B64"
+          elif [ "$PF_ALLOW_MIGRATION" = "true" ] && [ -n "$PF_RESEARCH_KEYSTORE_B64" ]; then
+            mode=migration
+            expected=$(printf '%s' "$PF_RESEARCH_CERT" | tr 'A-F' 'a-f')
+            [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::PF317A_PINNED_MIGRATION_CERT_REQUIRED"; exit 1; }
+            test "$expected" != "$oldcert"
+            selected="$PF_RESEARCH_KEYSTORE_B64"
+          else
+            echo "::error::PF317A_ORIGINAL_SIGNING_KEY_REQUIRED: original key unavailable; migration requires explicit repository opt-in, permanent key and pinned certificate"
             exit 1
           fi
           umask 077
           keydir="$HOME/.android"
           mkdir -p "$keydir"
-          tmp=$(mktemp "$keydir/pf316a.XXXXXX")
+          tmp=$(mktemp "$keydir/pf317a.XXXXXX")
           trap 'rm -f "$tmp"' EXIT
-          printf '%s' "$PF316A_KEYSTORE_B64" | base64 --decode > "$tmp"
-          unset PF316A_KEYSTORE_B64
+          printf '%s' "$selected" | base64 --decode > "$tmp"
+          unset selected PF316A_KEYSTORE_B64 PF_RESEARCH_KEYSTORE_B64
           keytool -J-Duser.language=en -J-Duser.country=US -list -v -keystore "$tmp" -storepass android -alias androiddebugkey | grep 'PrivateKeyEntry' >/dev/null
           cert=$(keytool -exportcert -keystore "$tmp" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
-          if [ "$cert" != "0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204" ]; then
-            echo "::error::PF317A_ORIGINAL_SIGNING_CERT_MISMATCH: incompatible key, refusing build"
+          if [ "$cert" != "$expected" ]; then
+            echo "::error::PF317A_PINNED_SIGNING_CERT_MISMATCH"
             exit 1
           fi
           install -m 600 "$tmp" "$keydir/debug.keystore"
-          printf '%s\n' "ANDROID_USER_HOME=$keydir" >> "$GITHUB_ENV"
-          echo PF317A_ORIGINAL_316A_CERT_VERIFIED
+          printf '%s\n' "ANDROID_USER_HOME=$keydir" "PF317A_SIGNING_MODE=$mode" "PF317A_EXPECTED_CERT=$expected" >> "$GITHUB_ENV"
+          echo "PF317A_PINNED_SIGNING_CERT_VERIFIED mode=$mode"
       - uses: actions/download-artifact@v4
         with:
           name: research-266a-bionic-fixture-report
@@ -366,14 +380,14 @@ jobs:
           set -euo pipefail
           test -s "$ANDROID_HOME/platforms/android-35/android.jar"
           bash .github/scripts/build-manual-handoff-266c.sh
-      - name: Verify update identity against 316A before publishing
+      - name: Verify package and pinned signing identity before publishing
         run: |
           set -euo pipefail
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -Vr | head -1)
           "$tools/apksigner" verify --print-certs "$RUNNER_TEMP/prior316a/isolated-app.apk" > "$RUNNER_TEMP/prior316a-cert.txt"
           "$tools/aapt" dump badging "$RUNNER_TEMP/prior316a/isolated-app.apk" > "$RUNNER_TEMP/prior316a-badging.txt"
           python3 - "$RUNNER_TEMP" <<'PY'
-          import pathlib,re,sys
+          import pathlib,re,sys,os
           root=pathlib.Path(sys.argv[1])
           out=root/"266c-report"
           def cert(p):
@@ -386,25 +400,29 @@ jobs:
               return m.groups() if m else None
           old_id=package(root/"prior316a-badging.txt")
           new_id=package(out/"isolated-app.apk.badging.txt")
-          print("PF317A_PRIOR_CERT_SHA256",old)
-          print("PF317A_NEW_CERT_SHA256",new)
-          print("PF317A_UPDATE_IDENTITY",old_id,new_id)
-          if not (old and old==new==test and old_id==("org.playforge.research.bionic266b","62") and new_id==("org.playforge.research.bionic266b","63")):
+          expected=os.environ["PF317A_EXPECTED_CERT"]
+          mode=os.environ["PF317A_SIGNING_MODE"]
+          old_expected="0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204"
+          valid=(old==[old_expected] and new==test==[expected] and old_id==("org.playforge.research.bionic266b","62") and new_id==("org.playforge.research.bionic266b","63"))
+          valid=valid and ((mode=="update" and expected==old_expected) or (mode=="migration" and expected!=old_expected))
+          if not valid:
               for apk in out.glob("*.apk"): apk.unlink()
               raise SystemExit("PF317A_UPDATE_SIGNATURE_OR_PACKAGE_MISMATCH: APK publication blocked")
-          print("PF317A_UPDATE_SIGNATURE_AND_PACKAGE_MATCH_OK")
+          marker="PF317A_UPDATE_SIGNATURE_AND_PACKAGE_MATCH_OK" if mode=="update" else "PF317A_PERMANENT_SIGNING_MIGRATION_VERIFIED_NOT_AN_UPDATE"
+          print(marker)
+          (out/"signing-mode.txt").write_text(marker+"\ncertificate_sha256="+expected+"\npackage="+new_id[0]+"\nversionCode="+new_id[1]+"\n")
           PY
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: research-317a-manual-handoff-apks
+          name: research-317a-${{ env.PF317A_SIGNING_MODE }}-manual-handoff-apks
           path: ${{ runner.temp }}/266c-report/
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: research-317a-manual-app-only
+          name: research-317a-${{ env.PF317A_SIGNING_MODE }}-manual-app-only
           path: ${{ runner.temp }}/266c-report/isolated-app.apk
           if-no-files-found: error
           retention-days: 14

@@ -10,6 +10,7 @@ def one(a,b):
     global s
     assert s.count(a)==1,(a,s.count(a))
     s=s.replace(a,b)
+one('#include "winternl.h"\n','#include "winioctl.h"\n#include "winternl.h"\n')
 one("static BOOL pf297a_open_done;",r'''static BOOL pf297a_open_done;
 static HANDLE pf298a_directory;
 static BOOL pf298a_volume_done;''')
@@ -20,6 +21,7 @@ one("static NTSTATUS __attribute__((used,noinline)) pf293a_first_service(",r'''s
 {
     IO_STATUS_BLOCK io={0},check_io={0};
     FILE_FS_DEVICE_INFORMATION info;
+    C_ASSERT(sizeof(FILE_FS_DEVICE_INFORMATION)==8);
     FILE_STANDARD_INFORMATION check;
     NTSTATUS status;
     ULONG64 after;

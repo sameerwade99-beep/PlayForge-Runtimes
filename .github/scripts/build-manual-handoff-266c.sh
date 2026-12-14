@@ -225,11 +225,11 @@ android {
     namespace 'org.playforge.research.bionic266b'
     compileSdk 35
     defaultConfig {
-        applicationId 'org.playforge.research.bionic266b.pf326a'
+        applicationId 'org.playforge.research.bionic266b.pf327a'
         minSdk 31
         targetSdk 35
-        versionCode 72
-        versionName '326A-research'
+        versionCode 73
+        versionName '327A-research'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -248,7 +248,7 @@ dependencies {
 EOF
 cat > "$root/app/src/main/AndroidManifest.xml" <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <application android:label="PlayForge 326A (Separate Test)" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
+  <application android:label="PlayForge 327A (Separate Test)" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
     <activity android:name=".ResearchActivity" android:exported="true">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
@@ -273,6 +273,25 @@ public final class ResearchActivity extends Activity {
     private File coreDataRoot;
     private boolean expectMissingCore;
     private boolean mapAttempted,mapPassed;
+    private int pf327aPassed,pf327aFailed,pf327aBlocked;
+    private boolean pf327aIntegrity;
+    private void caseResult(String name,String result) {
+        if(result.equals("PASS")) pf327aPassed++;
+        else if(result.equals("FAIL")) pf327aFailed++;
+        else pf327aBlocked++;
+        append("PF327A_CASE name="+name+" result="+result);
+    }
+    private boolean runCase(File supervisor,String name,String mode,String marker) {
+        try {
+            boolean ok=runFixed(supervisor,mode,marker);
+            caseResult(name,ok?"PASS":"FAIL");
+            return ok;
+        } catch(Exception e) {
+            append("PF327A_CASE_ERROR name="+name+" error="+e);
+            caseResult(name,"FAIL");
+            return false;
+        }
+    }
     private final StringBuilder history=new StringBuilder();
     private void append(String text) {
         history.append(text).append('\n');
@@ -293,7 +312,7 @@ public final class ResearchActivity extends Activity {
         view.setPadding(insetPadding,insetPadding,insetPadding,insetPadding);
         view.setBackgroundColor(0xfff5f7fb);
         start=new Button(this);
-        start.setText("Run native loader token query checks");
+        start.setText("Run all native diagnostics");
         Button copy=new Button(this);
         copy.setText("Copy full report");
         Button summary=new Button(this);
@@ -320,7 +339,7 @@ public final class ResearchActivity extends Activity {
         LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(-1,buttonHeight);
         copyParams.bottomMargin=margin;
         TextView heading=new TextView(this);
-        heading.setText("PlayForge 326A — Separate Test");
+        heading.setText("PlayForge 327A — Separate Test");
         heading.setTextSize(22);
         heading.setTextColor(0xff172033);
         heading.setPadding(0,0,0,margin);
@@ -332,28 +351,41 @@ public final class ResearchActivity extends Activity {
         view.addView(summary,new LinearLayout.LayoutParams(-1,buttonHeight));
         setContentView(view);
         view.requestApplyInsets();
-        report.setText("Manual research: verify original loader current user token query after system query, then next PE boundary. No WineBoot.");
+        report.setText("One manual run: independent native checks, core mapping, relocation, and bounded IAT diagnostics. Not full Wine initialization; no WineBoot.");
         copy.setOnClickListener(v->{
             android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(ClipData.newPlainText("266C report",report.getText()));
         });
         summary.setOnClickListener(v->{
             String full=report.getText().toString();
-            StringBuilder shortResult=new StringBuilder("PlayForge Research 326A — short result\n");
+            StringBuilder shortResult=new StringBuilder("PlayForge Research 327A — unified result\n");
+            StringBuilder cases=new StringBuilder(),latest=new StringBuilder(),errors=new StringBuilder(),proofs=new StringBuilder();
             for(String line:full.split("\\r?\\n")) {
-                if(line.startsWith("PF326A_") || line.contains("_VERIFIED") || line.contains("_FAILED") || line.startsWith("PF273A_WINE_CHILD_EXIT") || line.startsWith("PF266C_ERROR=") || line.startsWith("PF266C_SUPERVISOR_EXIT=") || line.startsWith("PF268A_FULL_WINE_INITIALIZATION=") || line.startsWith("PF278A_NORMAL_WINDOWS_PROCESS_START=") || line.startsWith("PF266C_WINEBOOT_NOT_AUTHORIZED") || line.startsWith("PF295A_STOP"))
-                    shortResult.append(line).append('\n');
+                if(line.startsWith("PF327A_CASE ") || line.startsWith("PF327A_SUITE_") || line.startsWith("PF327A_MISSING_COUNT"))
+                    cases.append(line).append('\n');
+                else if(line.startsWith("PF327A_MISSING ") || line.startsWith("PF327A_CASE_ERROR") ||
+                        line.startsWith("PF327A_UNSUPPORTED") || line.startsWith("PF327A_UNRESOLVED") ||
+                        line.startsWith("PF327A_FORWARDER") || line.startsWith("PF327A_INCOMPLETE") ||
+                        line.contains("_MISMATCH") || line.contains("_FAILED") || line.startsWith("PF266C_ERROR"))
+                    { if(errors.length()<1800) errors.append(line).append('\n'); }
+                else if(line.startsWith("PF327A_") || line.startsWith("PF326A_") || line.startsWith("PF295A_STOP"))
+                    { latest.append(line).append('\n'); if(latest.length()>1800) latest.delete(0,latest.indexOf("\n",latest.length()-1500)+1); }
+                else if(line.contains("_VERIFIED") || line.startsWith("PF268A_FULL_WINE_INITIALIZATION=") ||
+                        line.startsWith("PF278A_NORMAL_WINDOWS_PROCESS_START=") || line.startsWith("PF266C_WINEBOOT_NOT_AUTHORIZED"))
+                    { proofs.append(line).append('\n'); if(proofs.length()>1200) proofs.delete(0,proofs.indexOf("\n",proofs.length()-1000)+1); }
             }
-            shortResult.append("\nLast report lines:\n").append(full.substring(Math.max(0,full.length()-1800)));
+            shortResult.append(cases).append(errors).append(latest).append(proofs);
             android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
-            clipboard.setPrimaryClip(ClipData.newPlainText("326A summary",shortResult.toString()));
+            clipboard.setPrimaryClip(ClipData.newPlainText("327A summary",shortResult.toString()));
         });
         start.setOnClickListener(v->{
             start.setEnabled(false);
             history.setLength(0);
+            pf327aPassed=pf327aFailed=pf327aBlocked=0;
+            pf327aIntegrity=false;
             new Thread(()->{
                 try { runTests(); }
-                catch(Exception e) { append("PF266C_ERROR="+e); }
+                catch(Exception e) { append("PF266C_ERROR="+e); if(!pf327aIntegrity) caseResult("ASSET_INTEGRITY","FAIL"); else caseResult("UNHANDLED","FAIL"); }
                 finally {
                     append("PF268A_FULL_WINE_INITIALIZATION=NOT_RUN");
                     append("PF266C_PE_MAPPING="+(mapPassed?"VERIFIED":mapAttempted?"ATTEMPTED_NOT_VERIFIED":"NOT_RUN"));
@@ -361,6 +393,8 @@ public final class ResearchActivity extends Activity {
                     append("PF278A_NORMAL_WINDOWS_PROCESS_START=NOT_RUN");
                     append("PF275A_PE_EXPORT_EXECUTION="+(mapPassed?"VERIFIED":mapAttempted?"ATTEMPTED_NOT_VERIFIED":"NOT_RUN"));
                     append("PF266C_WINEBOOT_NOT_AUTHORIZED");
+                    append("PF327A_SUITE_TOTAL pass="+pf327aPassed+" fail="+pf327aFailed+" blocked="+pf327aBlocked);
+                    append("PF327A_SUITE_RESULT="+(pf327aFailed==0 && pf327aBlocked==0 && pf327aPassed==13?"PASS_BOUNDED":"NOT_FULLY_VERIFIED"));
                     runOnUiThread(()->start.setEnabled(true));
                 }
             }).start();
@@ -393,52 +427,67 @@ public final class ResearchActivity extends Activity {
             if(name.equals("libpf273a_wine.so") && !hex.toString().equals("PF273A_WINE_PIN")) throw new IOException("Diagnostic loader hash mismatch");
             append("PF266C_FILE "+name+" SHA256="+hex);
         }
+        pf327aIntegrity=true;
+        caseResult("ASSET_INTEGRITY","PASS");
         File supervisor=new File(lib,names[2]);
-        append("PF266C_STAGE=BASELINE");
-        if(!runFixed(supervisor,"direct","PF266A_BIONIC_DIRECT_OK")) { append("PF266C_STOP=BASELINE"); return; }
-        append("PF266C_STAGE=PRELOADER_HANDOFF");
-        if(!runFixed(supervisor,"handoff","PF266A_BIONIC_HANDOFF_OK")) { append("PF266C_STOP=PRELOADER_HANDOFF"); return; }
-        append("PF266C_FIXED_NATIVE_HANDOFF_OK");
-        append("PF267A_STAGE=NTDLL_LINKER");
-        if(!runFixed(supervisor,"ntdll","PF267A_NTDLL_LINKER_OK")) { append("PF267A_STOP=NTDLL_LINKER"); return; }
-        append("PF267A_FIXED_NTDLL_LINKER_OK");
-        append("PF268A_STAGE=WINE_VERSION_DIRECT");
-        if(!runFixed(supervisor,"wine-version","PF268A_VERSION_CHILD_START")) { append("PF268A_STOP=WINE_VERSION_DIRECT"); return; }
-        append("PF268A_WINE_VERSION_DIRECT_OK");
-        append("PF268A_STAGE=WINE_VERSION_HANDOFF");
-        if(!runFixed(supervisor,"wine-handoff","PF268A_VERSION_CHILD_START")) { append("PF268A_STOP=WINE_VERSION_HANDOFF"); return; }
-        append("PF268A_WINE_VERSION_HANDOFF_OK");
-        append("PF268A_FIXED_WINE_VERSION_OK");
-        append("PF269A_STAGE=SERVER_VERSION");
-        if(!runFixed(supervisor,"server-version","PF269A_SERVER_CHILD_START")) { append("PF269A_STOP=SERVER_VERSION"); return; }
-        append("PF269A_SERVER_VERSION_OK");
-        append("PF269A_STAGE=SERVER_FOREGROUND");
-        if(!runFixed(supervisor,"server-foreground","PF269A_SERVER_SOCKET_OBSERVED")) { append("PF269A_STOP=SERVER_FOREGROUND"); return; }
-        append("PF269A_FIXED_SERVER_LIFECYCLE_OK");
-        append("PF269B_FIXED_SERVER_NLS_OK");
-        append("PF270A_FIXED_SERVER_PROTOCOL_OK");
-        append("PF271A_FIXED_FIRST_THREAD_OK");
-        append("PF272A_STAGE=CORE_DATA");
-        coreDataRoot=stageCoreData();
+        boolean baseline=runCase(supervisor,"BASELINE","direct","PF266A_BIONIC_DIRECT_OK");
+        boolean handoff=runCase(supervisor,"PRELOADER_HANDOFF","handoff","PF266A_BIONIC_HANDOFF_OK");
+        if(baseline && handoff) append("PF266C_FIXED_NATIVE_HANDOFF_OK");
+        boolean linker=runCase(supervisor,"NTDLL_LINKER","ntdll","PF267A_NTDLL_LINKER_OK");
+        if(linker) append("PF267A_FIXED_NTDLL_LINKER_OK");
+        boolean version=runCase(supervisor,"WINE_VERSION_DIRECT","wine-version","PF268A_VERSION_CHILD_START");
+        if(version) append("PF268A_WINE_VERSION_DIRECT_OK");
+        boolean wineHandoff=runCase(supervisor,"WINE_VERSION_HANDOFF","wine-handoff","PF268A_VERSION_CHILD_START");
+        if(wineHandoff) append("PF268A_WINE_VERSION_HANDOFF_OK");
+        if(version && wineHandoff) append("PF268A_FIXED_WINE_VERSION_OK");
+        boolean serverVersion=runCase(supervisor,"SERVER_VERSION","server-version","PF269A_SERVER_CHILD_START");
+        if(serverVersion) append("PF269A_SERVER_VERSION_OK");
+        boolean server=runCase(supervisor,"SERVER_PROTOCOL","server-foreground","PF269A_SERVER_SOCKET_OBSERVED");
+        if(server) {
+            append("PF269A_FIXED_SERVER_LIFECYCLE_OK");
+            append("PF269B_FIXED_SERVER_NLS_OK");
+            append("PF270A_FIXED_SERVER_PROTOCOL_OK");
+            append("PF271A_FIXED_FIRST_THREAD_OK");
+        }
+        try {
+            coreDataRoot=stageCoreData();
+            caseResult("CORE_DATA","PASS");
+        } catch(Exception e) {
+            append("PF327A_CASE_ERROR name=CORE_DATA error="+e);
+            caseResult("CORE_DATA","FAIL");
+            caseResult("NEGATIVE_PATH_CONTROL","BLOCKED");
+            caseResult("VERIFIED_PATH_CONTROL","BLOCKED");
+            caseResult("NATIVE_MAP","BLOCKED");
+            caseResult("NATIVE_STARTUP","BLOCKED");
+            return;
+        }
         File verified=coreDataRoot;
-        append("PF272B_STAGE=NEGATIVE_PATH_CONTROL");
-        coreDataRoot=Files.createTempDirectory(getCacheDir().toPath(),"pf272b-empty-").toFile().getCanonicalFile();
-        android.system.Os.chmod(coreDataRoot.getPath(),0700);
-        expectMissingCore=true;
-        boolean rejected;
-        try { rejected=runFixed(supervisor,"wine-version","PF262C missing or invalid packaged data"); }
-        finally { expectMissingCore=false; coreDataRoot=verified; }
-        if(!rejected) { append("PF272B_STOP=NEGATIVE_PATH_CONTROL"); return; }
-        append("PF272B_MISSING_DATA_REJECTED_OK");
-        append("PF272B_STAGE=VERIFIED_PATH_CONTROL");
-        if(!runFixed(supervisor,"wine-version","PF268A_VERSION_CHILD_START")) { append("PF272B_STOP=VERIFIED_PATH_CONTROL"); return; }
-        append("PF272B_VERIFIED_DATA_ACCEPTED_OK");
-        append("PF272A_FIXED_WINE_PATHS_OK");
-        append("PF272B_FIXED_DIFFERENTIAL_PATH_OK");
+        boolean rejected=false;
+        try {
+            coreDataRoot=Files.createTempDirectory(getCacheDir().toPath(),"pf272b-empty-").toFile().getCanonicalFile();
+            android.system.Os.chmod(coreDataRoot.getPath(),0700);
+            expectMissingCore=true;
+            rejected=runCase(supervisor,"NEGATIVE_PATH_CONTROL","wine-version","PF262C missing or invalid packaged data");
+        } catch(Exception e) {
+            append("PF327A_CASE_ERROR name=NEGATIVE_PATH_CONTROL error="+e);
+            caseResult("NEGATIVE_PATH_CONTROL","FAIL");
+        } finally { expectMissingCore=false; coreDataRoot=verified; }
+        if(rejected) append("PF272B_MISSING_DATA_REJECTED_OK");
+        boolean accepted=runCase(supervisor,"VERIFIED_PATH_CONTROL","wine-version","PF268A_VERSION_CHILD_START");
+        if(accepted) append("PF272B_VERIFIED_DATA_ACCEPTED_OK");
+        if(rejected && accepted) {
+            append("PF272A_FIXED_WINE_PATHS_OK");
+            append("PF272B_FIXED_DIFFERENTIAL_PATH_OK");
+        }
+        if(!baseline || !handoff || !linker || !accepted || !server) {
+            caseResult("NATIVE_MAP","BLOCKED");
+            caseResult("NATIVE_STARTUP","BLOCKED");
+            return;
+        }
         append("PF273A_STAGE=NATIVE_WINE_MAP");
         mapAttempted=true;
-        mapPassed=runFixed(supervisor,"wine-map","PF273A_REAL_WINE_CHILD_START");
-        if(!mapPassed) { append("PF273A_STOP=NATIVE_WINE_MAP"); return; }
+        mapPassed=runCase(supervisor,"NATIVE_MAP","wine-map","PF273A_REAL_WINE_CHILD_START");
+        if(mapPassed) {
         append("PF273A_FIXED_NATIVE_PE_MAP_OK");
         append("PF274A_FIXED_RELOCATION_OK");
         append("PF275A_FIXED_NATIVE_PE_CALL_OK");
@@ -455,8 +504,9 @@ public final class ResearchActivity extends Activity {
         append("PF286A_FIXED_PROCESS_PARAMETERS_VERIFIED");
         append("PF287A_FIXED_LOADER_DATA_VERIFIED");
         append("PF288A_FIXED_PROCESS_HEAP_VERIFIED");
+        }
         append("PF289A_STAGE=NATIVE_STARTUP_PREFLIGHT");
-        if(!runFixed(supervisor,"wine-startup","PF289A_NATIVE_STARTUP_BEGIN")) { append("PF289A_STOP=NATIVE_STARTUP_PREFLIGHT"); return; }
+        if(!runCase(supervisor,"NATIVE_STARTUP","wine-startup","PF289A_NATIVE_STARTUP_BEGIN")) { append("PF289A_STOP=NATIVE_STARTUP_PREFLIGHT"); return; }
         append("PF289A_NATIVE_STARTUP_PREFLIGHT_VERIFIED");
         append("PF289B_FIXED_STARTUP_PATHS_VERIFIED");
         append("PF290A_FIXED_SERVER_REGISTRATION_VERIFIED");
@@ -499,6 +549,7 @@ public final class ResearchActivity extends Activity {
         append("PF324A_FIXED_KERNELBASE_MAP_BATCH_VERIFIED");
         append("PF325A_FIXED_KERNELBASE_RELOCATION_RESTORE_VERIFIED");
         append("PF326A_FIXED_NATIVE_IAT_VERIFIED");
+        append("PF327A_FIXED_BOUNDED_IAT_BATCH_VERIFIED");
     }
     private String hashBytes(byte[] data) throws Exception {
         StringBuilder hex=new StringBuilder();
@@ -558,6 +609,497 @@ public final class ResearchActivity extends Activity {
         if(!expected.isEmpty()) throw new IOException("Missing core data");
         append("PF280A_CORE_DATA_ROOT_READY files=12");
         return dir;
+    }
+    private void pf327aMissingMap(String output) {
+        int missing=0;
+        if(!(output.contains("PF273A_VIRTUAL_INIT_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF273A_VIRTUAL_INIT_OK\")"); }
+        if(!(output.contains("PF273A_NATIVE_SERVER_INIT_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF273A_NATIVE_SERVER_INIT_OK\")"); }
+        if(!(output.contains("PF273A_APISET_READONLY_MAP_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF273A_APISET_READONLY_MAP_OK\")"); }
+        if(!(output.contains("PF273A_NTDLL_PE_MAP_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF273A_NTDLL_PE_MAP_OK\")"); }
+        if(!(output.contains("PF274A_RELOC_STATUS=00000000"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF274A_RELOC_STATUS=00000000\")"); }
+        if(!(output.contains("PF274A_RELOC_PROTECTIONS_RESTORED"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF274A_RELOC_PROTECTIONS_RESTORED\")"); }
+        if(!(output.contains("PF274A_DIR64_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF274A_DIR64_READBACK_OK\")"); }
+        if(!(output.contains("PF274A_EXPORT_LOOKUP_OK_NOT_CALLED"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF274A_EXPORT_LOOKUP_OK_NOT_CALLED\")"); }
+        if(!(output.contains("PF275A_EXPORT_RX_VERIFIED"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF275A_EXPORT_RX_VERIFIED\")"); }
+        if(!(output.contains("PF275A_RESULTS same=8 partial=3 empty=0"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF275A_RESULTS same=8 partial=3 empty=0\")"); }
+        if(!(output.contains("PF275A_FIXED_EXPORT_CALL_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF275A_FIXED_EXPORT_CALL_OK\")"); }
+        if(!(output.contains("PF276A_REQUIRED_EXPORTS_OK count=12"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF276A_REQUIRED_EXPORTS_OK count=12\")"); }
+        if(!(output.contains("PF276A_EXISTING_RW_NX_SLOTS_OK count=3"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF276A_EXISTING_RW_NX_SLOTS_OK count=3\")"); }
+        if(!(output.contains("PF276A_STANDARD_LINKAGE_READBACK_OK count=3"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF276A_STANDARD_LINKAGE_READBACK_OK count=3\")"); }
+        if(!(output.contains("PF276A_NATIVE_PROCESS_QUERY_STATUS=00000000"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF276A_NATIVE_PROCESS_QUERY_STATUS=00000000\")"); }
+        if(!(output.contains("PF276A_NATIVE_PROCESS_ID_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF276A_NATIVE_PROCESS_ID_MATCH_OK\")"); }
+        if(!(output.contains("PF276A_FIXED_SERVICE_LINK_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF276A_FIXED_SERVICE_LINK_OK\")"); }
+        if(!(output.contains("PF277A_FIXED_STUB_AND_SERVICE_ID_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF277A_FIXED_STUB_AND_SERVICE_ID_OK\")"); }
+        if(!(output.contains("PF277A_ORIGINAL_DISPATCHER_RESTORED"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF277A_ORIGINAL_DISPATCHER_RESTORED\")"); }
+        if(!(output.contains("PF277A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF277A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF277A_PE_QUERY_STATUS=00000000 length=48 hits=1"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF277A_PE_QUERY_STATUS=00000000 length=48 hits=1\")"); }
+        if(!(output.contains("PF277A_PE_PROCESS_ID_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF277A_PE_PROCESS_ID_MATCH_OK\")"); }
+        if(!(output.contains("PF277A_FIXED_PE_QUERY_BRIDGE_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF277A_FIXED_PE_QUERY_BRIDGE_OK\")"); }
+        if(!((output.contains("PF278A_EXE_MAP_STATUS=00000000") || output.contains("PF278A_EXE_MAP_STATUS=40000003")))) { missing++; append("PF327A_MISSING mode=map condition="+"((\"PF278A_EXE_MAP_STATUS=00000000\") || (\"PF278A_EXE_MAP_STATUS=40000003\"))"); }
+        if(!(output.contains("PF278A_POSITION_INDEPENDENT_ENTRY_VERIFIED"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF278A_POSITION_INDEPENDENT_ENTRY_VERIFIED\")"); }
+        if(!(output.contains("PF278A_FIXED_EXE_HEADERS_OK_NO_IMPORTS"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF278A_FIXED_EXE_HEADERS_OK_NO_IMPORTS\")"); }
+        if(!(output.contains("PF278A_EXE_ENTRY_RX_AND_BYTES_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF278A_EXE_ENTRY_RX_AND_BYTES_OK\")"); }
+        if(!(output.contains("PF278A_EXE_ENTRY_RESULT=42 EXPECTED=42"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF278A_EXE_ENTRY_RESULT=42 EXPECTED=42\")"); }
+        if(!(output.contains("PF278A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF278A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF278A_FIXED_EXE_ENTRY_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF278A_FIXED_EXE_ENTRY_OK\")"); }
+        if(!((output.contains("PF279A_EXE_MAP_STATUS=00000000") || output.contains("PF279A_EXE_MAP_STATUS=40000003")))) { missing++; append("PF327A_MISSING mode=map condition="+"((\"PF279A_EXE_MAP_STATUS=00000000\") || (\"PF279A_EXE_MAP_STATUS=40000003\"))"); }
+        if(!(output.contains("PF279A_FIXED_IMPORT_TABLE_OK count=1"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF279A_FIXED_IMPORT_TABLE_OK count=1\")"); }
+        if(!(output.contains("PF279A_IAT_RW_NX_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF279A_IAT_RW_NX_OK\")"); }
+        if(!(output.contains("PF279A_IAT_BIND_READBACK_OK RtlCompareMemory"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF279A_IAT_BIND_READBACK_OK RtlCompareMemory\")"); }
+        if(!(output.contains("PF279A_IMPORTED_EXE_RESULT=42 EXPECTED=42"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF279A_IMPORTED_EXE_RESULT=42 EXPECTED=42\")"); }
+        if(!(output.contains("PF279A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF279A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF279A_FIXED_IMPORTED_EXE_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF279A_FIXED_IMPORTED_EXE_OK\")"); }
+        if(!((output.contains("PF280A_EXE_MAP_STATUS=00000000") || output.contains("PF280A_EXE_MAP_STATUS=40000003")))) { missing++; append("PF327A_MISSING mode=map condition="+"((\"PF280A_EXE_MAP_STATUS=00000000\") || (\"PF280A_EXE_MAP_STATUS=40000003\"))"); }
+        if(!(output.contains("PF280A_FIXED_IMPORT_TABLE_OK count=2"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF280A_FIXED_IMPORT_TABLE_OK count=2\")"); }
+        if(!(output.contains("PF280A_IAT_BIND_READBACK_OK count=2"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF280A_IAT_BIND_READBACK_OK count=2\")"); }
+        if(!(output.contains("PF280A_ORIGINAL_DISPATCHER_RESTORED"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF280A_ORIGINAL_DISPATCHER_RESTORED\")"); }
+        if(!(output.contains("PF280A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF280A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF280A_EXE_RESULT=42 EXPECTED=42 length=48 hits=1"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF280A_EXE_RESULT=42 EXPECTED=42 length=48 hits=1\")"); }
+        if(!(output.contains("PF280A_PROCESS_ID_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF280A_PROCESS_ID_MATCH_OK\")"); }
+        if(!(output.contains("PF280A_FIXED_EXE_SERVICES_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF280A_FIXED_EXE_SERVICES_OK\")"); }
+        if(!(output.contains("PF281A_CORE_DLL_MAP_OK kernelbase.dll"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF281A_CORE_DLL_MAP_OK kernelbase.dll\")"); }
+        if(!(output.contains("PF281A_CORE_DLL_MAP_OK kernel32.dll"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF281A_CORE_DLL_MAP_OK kernel32.dll\")"); }
+        if(!(output.contains("PF281A_DEPENDENCY_TARGET_OK kernelbase.dll -> ntdll.dll!"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF281A_DEPENDENCY_TARGET_OK kernelbase.dll -> ntdll.dll!\")"); }
+        if(!(output.contains("PF281A_DEPENDENCY_TARGET_OK kernel32.dll -> kernelbase.dll!"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF281A_DEPENDENCY_TARGET_OK kernel32.dll -> kernelbase.dll!\")"); }
+        if(!(output.contains("PF281A_CORE_DEPENDENCIES_OK count=2"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF281A_CORE_DEPENDENCIES_OK count=2\")"); }
+        if(!(output.contains("PF281A_DLL_ENTRY_NOT_CALLED_IAT_NOT_WRITTEN"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF281A_DLL_ENTRY_NOT_CALLED_IAT_NOT_WRITTEN\")"); }
+        if(!(output.contains("PF282A_DLL_RELOC_OK kernelbase.dll count="))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF282A_DLL_RELOC_OK kernelbase.dll count=\")"); }
+        if(!(output.contains("PF282A_DLL_RELOC_OK kernel32.dll count="))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF282A_DLL_RELOC_OK kernel32.dll count=\")"); }
+        if(!(output.contains("PF282A_IAT_BIND_OK kernelbase.dll -> ntdll.dll!ApiSetQueryApiSetPresenceEx"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF282A_IAT_BIND_OK kernelbase.dll -> ntdll.dll!ApiSetQueryApiSetPresenceEx\")"); }
+        if(!(output.contains("PF282A_IAT_BIND_OK kernel32.dll -> kernelbase.dll!ActivateActCtx"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF282A_IAT_BIND_OK kernel32.dll -> kernelbase.dll!ActivateActCtx\")"); }
+        if(!(output.contains("PF282A_IAT_NX_PERMISSIONS_OK kernelbase.dll"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF282A_IAT_NX_PERMISSIONS_OK kernelbase.dll\")"); }
+        if(!(output.contains("PF282A_IAT_NX_PERMISSIONS_OK kernel32.dll"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF282A_IAT_NX_PERMISSIONS_OK kernel32.dll\")"); }
+        if(!(output.contains("PF282A_FIXED_CORE_IAT_OK count=2"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF282A_FIXED_CORE_IAT_OK count=2\")"); }
+        if(!(output.contains("PF282A_DLL_ENTRY_NOT_CALLED"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF282A_DLL_ENTRY_NOT_CALLED\")"); }
+        if(!(output.contains("PF283A_LEAF_RX_BYTES_OK kernelbase.dll!GetCurrentProcess"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF283A_LEAF_RX_BYTES_OK kernelbase.dll!GetCurrentProcess\")"); }
+        if(!(output.contains("PF283A_HOST_X18_UNCHANGED kernelbase.dll!GetCurrentProcess"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF283A_HOST_X18_UNCHANGED kernelbase.dll!GetCurrentProcess\")"); }
+        if(!(output.contains("PF283A_RESULT kernelbase.dll!GetCurrentProcess value=ffffffffffffffff expected=ffffffffffffffff"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF283A_RESULT kernelbase.dll!GetCurrentProcess value=ffffffffffffffff expected=ffffffffffffffff\")"); }
+        if(!(output.contains("PF283A_FIXED_EXPORT_CALL_OK kernelbase.dll!GetCurrentProcess"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF283A_FIXED_EXPORT_CALL_OK kernelbase.dll!GetCurrentProcess\")"); }
+        if(!(output.contains("PF283A_LEAF_RX_BYTES_OK kernelbase.dll!GetCurrentThread"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF283A_LEAF_RX_BYTES_OK kernelbase.dll!GetCurrentThread\")"); }
+        if(!(output.contains("PF283A_HOST_X18_UNCHANGED kernelbase.dll!GetCurrentThread"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF283A_HOST_X18_UNCHANGED kernelbase.dll!GetCurrentThread\")"); }
+        if(!(output.contains("PF283A_RESULT kernelbase.dll!GetCurrentThread value=fffffffffffffffe expected=fffffffffffffffe"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF283A_RESULT kernelbase.dll!GetCurrentThread value=fffffffffffffffe expected=fffffffffffffffe\")"); }
+        if(!(output.contains("PF283A_FIXED_EXPORT_CALL_OK kernelbase.dll!GetCurrentThread"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF283A_FIXED_EXPORT_CALL_OK kernelbase.dll!GetCurrentThread\")"); }
+        if(!(output.contains("PF283A_LEAF_RX_BYTES_OK kernel32.dll!GetCurrentProcess"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF283A_LEAF_RX_BYTES_OK kernel32.dll!GetCurrentProcess\")"); }
+        if(!(output.contains("PF283A_HOST_X18_UNCHANGED kernel32.dll!GetCurrentProcess"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF283A_HOST_X18_UNCHANGED kernel32.dll!GetCurrentProcess\")"); }
+        if(!(output.contains("PF283A_RESULT kernel32.dll!GetCurrentProcess value=ffffffffffffffff expected=ffffffffffffffff"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF283A_RESULT kernel32.dll!GetCurrentProcess value=ffffffffffffffff expected=ffffffffffffffff\")"); }
+        if(!(output.contains("PF283A_FIXED_EXPORT_CALL_OK kernel32.dll!GetCurrentProcess"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF283A_FIXED_EXPORT_CALL_OK kernel32.dll!GetCurrentProcess\")"); }
+        if(!(output.contains("PF283A_LEAF_RX_BYTES_OK kernel32.dll!GetCurrentThread"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF283A_LEAF_RX_BYTES_OK kernel32.dll!GetCurrentThread\")"); }
+        if(!(output.contains("PF283A_HOST_X18_UNCHANGED kernel32.dll!GetCurrentThread"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF283A_HOST_X18_UNCHANGED kernel32.dll!GetCurrentThread\")"); }
+        if(!(output.contains("PF283A_RESULT kernel32.dll!GetCurrentThread value=fffffffffffffffe expected=fffffffffffffffe"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF283A_RESULT kernel32.dll!GetCurrentThread value=fffffffffffffffe expected=fffffffffffffffe\")"); }
+        if(!(output.contains("PF283A_FIXED_EXPORT_CALL_OK kernel32.dll!GetCurrentThread"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF283A_FIXED_EXPORT_CALL_OK kernel32.dll!GetCurrentThread\")"); }
+        if(!(output.contains("PF283A_FIXED_CORE_EXECUTION_OK count=4"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF283A_FIXED_CORE_EXECUTION_OK count=4\")"); }
+        if(!(output.contains("PF283A_DLL_ENTRY_NOT_CALLED"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF283A_DLL_ENTRY_NOT_CALLED\")"); }
+        if(!(output.contains("PF284A_SERVER_QUERY process=00000000 thread=00000000"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF284A_SERVER_QUERY process=00000000 thread=00000000\")"); }
+        if(!(output.contains("PF284A_TEB_SERVER_MATCH_OK pid="))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF284A_TEB_SERVER_MATCH_OK pid=\")"); }
+        if(!(output.contains("PF284A_TEB_LEAF_RX_OK kernelbase.dll!GetCurrentProcessId"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF284A_TEB_LEAF_RX_OK kernelbase.dll!GetCurrentProcessId\")"); }
+        if(!(output.contains("PF284A_HOST_X18_RESTORED kernelbase.dll!GetCurrentProcessId"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF284A_HOST_X18_RESTORED kernelbase.dll!GetCurrentProcessId\")"); }
+        if(!(output.contains("PF284A_ID_MATCH_OK kernelbase.dll!GetCurrentProcessId"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF284A_ID_MATCH_OK kernelbase.dll!GetCurrentProcessId\")"); }
+        if(!(output.contains("PF284A_TEB_LEAF_RX_OK kernelbase.dll!GetCurrentThreadId"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF284A_TEB_LEAF_RX_OK kernelbase.dll!GetCurrentThreadId\")"); }
+        if(!(output.contains("PF284A_HOST_X18_RESTORED kernelbase.dll!GetCurrentThreadId"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF284A_HOST_X18_RESTORED kernelbase.dll!GetCurrentThreadId\")"); }
+        if(!(output.contains("PF284A_ID_MATCH_OK kernelbase.dll!GetCurrentThreadId"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF284A_ID_MATCH_OK kernelbase.dll!GetCurrentThreadId\")"); }
+        if(!(output.contains("PF284A_TEB_LEAF_RX_OK kernel32.dll!GetCurrentProcessId"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF284A_TEB_LEAF_RX_OK kernel32.dll!GetCurrentProcessId\")"); }
+        if(!(output.contains("PF284A_HOST_X18_RESTORED kernel32.dll!GetCurrentProcessId"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF284A_HOST_X18_RESTORED kernel32.dll!GetCurrentProcessId\")"); }
+        if(!(output.contains("PF284A_ID_MATCH_OK kernel32.dll!GetCurrentProcessId"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF284A_ID_MATCH_OK kernel32.dll!GetCurrentProcessId\")"); }
+        if(!(output.contains("PF284A_TEB_LEAF_RX_OK kernel32.dll!GetCurrentThreadId"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF284A_TEB_LEAF_RX_OK kernel32.dll!GetCurrentThreadId\")"); }
+        if(!(output.contains("PF284A_HOST_X18_RESTORED kernel32.dll!GetCurrentThreadId"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF284A_HOST_X18_RESTORED kernel32.dll!GetCurrentThreadId\")"); }
+        if(!(output.contains("PF284A_ID_MATCH_OK kernel32.dll!GetCurrentThreadId"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF284A_ID_MATCH_OK kernel32.dll!GetCurrentThreadId\")"); }
+        if(!(output.contains("PF284A_FIXED_IDENTITY_OK count=4"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF284A_FIXED_IDENTITY_OK count=4\")"); }
+        if(!(output.contains("PF284A_DLL_ENTRY_NOT_CALLED"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF284A_DLL_ENTRY_NOT_CALLED\")"); }
+        if(!(output.contains("PF285A_TEB_PEB_LINK_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF285A_TEB_PEB_LINK_OK\")"); }
+        if(!(output.contains("PF285A_PEB_CPU_COUNT_OK count="))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF285A_PEB_CPU_COUNT_OK count=\")"); }
+        if(!(output.contains("PF285A_PEB_APISET_OK version=6 count="))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF285A_PEB_APISET_OK version=6 count=\")"); }
+        if(!(output.contains("PF285A_SERVER_PEB_NOT_REGISTERED_EXPECTED"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF285A_SERVER_PEB_NOT_REGISTERED_EXPECTED\")"); }
+        if(!(output.contains("PF285A_PROCESS_PARAMETERS_LOADER_HEAP_NOT_INITIALIZED"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF285A_PROCESS_PARAMETERS_LOADER_HEAP_NOT_INITIALIZED\")"); }
+        if(!(output.contains("PF285A_PEB_LEAF_RX_OK RtlGetCurrentPeb"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF285A_PEB_LEAF_RX_OK RtlGetCurrentPeb\")"); }
+        if(!(output.contains("PF285A_HOST_X18_RESTORED"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF285A_HOST_X18_RESTORED\")"); }
+        if(!(output.contains("PF285A_PE_PEB_POINTER_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF285A_PE_PEB_POINTER_MATCH_OK\")"); }
+        if(!(output.contains("PF285A_FIXED_PEB_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF285A_FIXED_PEB_OK\")"); }
+        if(!(output.contains("PF286A_NATIVE_VM_RW_NX_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF286A_NATIVE_VM_RW_NX_OK\")"); }
+        if(!(output.contains("PF286A_PEB_PARAMS_LINK_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF286A_PEB_PARAMS_LINK_OK\")"); }
+        if(!(output.contains("PF286A_FIXED_UTF16_STRINGS_OK count=5"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF286A_FIXED_UTF16_STRINGS_OK count=5\")"); }
+        if(!(output.contains("PF286A_FIXED_ENVIRONMENT_OK count=2"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF286A_FIXED_ENVIRONMENT_OK count=2\")"); }
+        if(!(output.contains("PF286A_PEB_RESTORED_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF286A_PEB_RESTORED_OK\")"); }
+        if(!(output.contains("PF286A_NATIVE_VM_RELEASE_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF286A_NATIVE_VM_RELEASE_OK\")"); }
+        if(!(output.contains("PF286A_FIXED_PROCESS_PARAMS_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF286A_FIXED_PROCESS_PARAMS_OK\")"); }
+        if(!(output.contains("PF287A_NATIVE_VM_RW_NX_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF287A_NATIVE_VM_RW_NX_OK\")"); }
+        if(!(output.contains("PF287A_PEB_LDR_LINK_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF287A_PEB_LDR_LINK_OK\")"); }
+        if(!(output.contains("PF287A_LOAD_ORDER_OK count=3"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF287A_LOAD_ORDER_OK count=3\")"); }
+        if(!(output.contains("PF287A_MEMORY_ORDER_OK count=3"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF287A_MEMORY_ORDER_OK count=3\")"); }
+        if(!(output.contains("PF287A_MODULE_METADATA_OK ntdll.dll"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF287A_MODULE_METADATA_OK ntdll.dll\")"); }
+        if(!(output.contains("PF287A_MODULE_METADATA_OK kernelbase.dll"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF287A_MODULE_METADATA_OK kernelbase.dll\")"); }
+        if(!(output.contains("PF287A_MODULE_METADATA_OK kernel32.dll"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF287A_MODULE_METADATA_OK kernel32.dll\")"); }
+        if(!(output.contains("PF287A_INIT_LIST_EMPTY_EXPECTED"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF287A_INIT_LIST_EMPTY_EXPECTED\")"); }
+        if(!(output.contains("PF287A_PEB_RESTORED_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF287A_PEB_RESTORED_OK\")"); }
+        if(!(output.contains("PF287A_NATIVE_VM_RELEASE_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF287A_NATIVE_VM_RELEASE_OK\")"); }
+        if(!(output.contains("PF287A_FIXED_LOADER_DATA_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF287A_FIXED_LOADER_DATA_OK\")"); }
+        if(!(output.contains("PF288A_HEAP_EXPORTS_AND_VM_STUBS_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF288A_HEAP_EXPORTS_AND_VM_STUBS_OK\")"); }
+        if(!(output.contains("PF288A_CREATE_HEAP_AND_PEB_LINK_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF288A_CREATE_HEAP_AND_PEB_LINK_OK\")"); }
+        if(!(output.contains("PF288A_ALLOC_ZERO_SIZE_OK bytes=128"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF288A_ALLOC_ZERO_SIZE_OK bytes=128\")"); }
+        if(!(output.contains("PF288A_REALLOC_PRESERVE_ZERO_OK bytes=512"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF288A_REALLOC_PRESERVE_ZERO_OK bytes=512\")"); }
+        if(!(output.contains("PF288A_SMALL_FREE_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF288A_SMALL_FREE_OK\")"); }
+        if(!(output.contains("PF288A_LARGE_VM_RELEASE_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF288A_LARGE_VM_RELEASE_OK\")"); }
+        if(!(output.contains("PF288A_DISPATCHERS_PEB_X18_RESTORED"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF288A_DISPATCHERS_PEB_X18_RESTORED\")"); }
+        if(!(output.contains("PF288A_NATIVE_VM_SERVICES_OK alloc="))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF288A_NATIVE_VM_SERVICES_OK alloc=\")"); }
+        if(!(output.contains("PF288A_MAIN_HEAP_RECLAIM_ON_CHILD_EXIT"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF288A_MAIN_HEAP_RECLAIM_ON_CHILD_EXIT\")"); }
+        if(!(output.contains("PF288A_FIXED_PROCESS_HEAP_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF288A_FIXED_PROCESS_HEAP_OK\")"); }
+        if(!(output.contains("PF278A_STOP_BEFORE_NORMAL_PROCESS_START_AND_WINEBOOT"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF278A_STOP_BEFORE_NORMAL_PROCESS_START_AND_WINEBOOT\")"); }
+        if(!(output.contains("PF273A_WINE_CHILD_EXIT_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF273A_WINE_CHILD_EXIT_OK\")"); }
+        if(!(output.contains("PF270A_SERVER_CLEAN_EXIT_OK"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF270A_SERVER_CLEAN_EXIT_OK\")"); }
+        if(!(output.contains("PF266C_TIMEOUT=0"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF266C_TIMEOUT=0\")"); }
+        append("PF327A_MISSING_COUNT mode=map missing="+missing+" total=134");
+    }
+    private void pf327aMissingStartup(String output) {
+        int missing=0;
+        if(!(output.contains("PF292A_ORIGINAL_LOADER_ENTRY_RX_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF292A_ORIGINAL_LOADER_ENTRY_RX_OK\")"); }
+        if(!(output.contains("PF292A_NATIVE_DISPATCHER_RETURN_BEGIN"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF292A_NATIVE_DISPATCHER_RETURN_BEGIN\")"); }
+        if(!(output.contains("PF292A_FIRST_PE_BOUNDARY kind="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF292A_FIRST_PE_BOUNDARY kind=\")"); }
+        if(!(output.contains("PF292A_PE_NTDLL_ORIGIN_RX_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF292A_PE_NTDLL_ORIGIN_RX_OK\")"); }
+        if(!(output.contains("PF292A_GUEST_TEB_STACK_AND_HOST_X18_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF292A_GUEST_TEB_STACK_AND_HOST_X18_OK\")"); }
+        if(!(output.contains("PF293A_NATIVE_ALLOCATE_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF293A_NATIVE_ALLOCATE_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF293A_NATIVE_ALLOC_STATUS=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF293A_NATIVE_ALLOC_STATUS=00000000\")"); }
+        if(!(output.contains("PF293A_NATIVE_ALLOCATION_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF293A_NATIVE_ALLOCATION_READBACK_OK\")"); }
+        if(!(output.contains("PF293A_RETURN_TO_ORIGINAL_PE_STUB"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF293A_RETURN_TO_ORIGINAL_PE_STUB\")"); }
+        if(!(output.contains("PF293A_NEXT_PE_BOUNDARY kind="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF293A_NEXT_PE_BOUNDARY kind=\")"); }
+        if(!(output.contains("PF293A_NEXT_PE_ORIGIN_AND_CONTEXT_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF293A_NEXT_PE_ORIGIN_AND_CONTEXT_OK\")"); }
+        if(!(output.contains("PF294A_SECOND_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF294A_SECOND_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF294A_COMMIT_WITHIN_RESERVATION_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF294A_COMMIT_WITHIN_RESERVATION_OK\")"); }
+        if(!(output.contains("PF294A_NATIVE_COMMIT_STATUS=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF294A_NATIVE_COMMIT_STATUS=00000000\")"); }
+        if(!(output.contains("PF294A_COMMITTED_RW_NX_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF294A_COMMITTED_RW_NX_READBACK_OK\")"); }
+        if(!(output.contains("PF294A_RETURN_TO_ORIGINAL_PE_STUB"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF294A_RETURN_TO_ORIGINAL_PE_STUB\")"); }
+        if(!(output.contains("PF294A_NEXT_PE_BOUNDARY kind="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF294A_NEXT_PE_BOUNDARY kind=\")"); }
+        if(!(output.contains("PF294A_NEXT_PE_ORIGIN_AND_CONTEXT_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF294A_NEXT_PE_ORIGIN_AND_CONTEXT_OK\")"); }
+        if(!(output.contains("PF295A_REQUEST index=3"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF295A_REQUEST index=3\")"); }
+        if(!(output.contains("PF295A_NATIVE_STATUS index=3 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF295A_NATIVE_STATUS index=3 status=00000000\")"); }
+        if(!(output.contains("PF295B_ARGS process="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF295B_ARGS process=\")"); }
+        if(!(output.contains("PF295B_OUTPUT_SLOT_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF295B_OUTPUT_SLOT_OK\")"); }
+        if(!(output.contains("PF295B_OWNED_ALLOCATION_READBACK_OK index=3"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF295B_OWNED_ALLOCATION_READBACK_OK index=3\")"); }
+        if(!(output.contains("PF295A_ALLOCATION_READBACK_OK index=3"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF295A_ALLOCATION_READBACK_OK index=3\")"); }
+        if(!(output.contains("PF295A_RETURN_TO_PE index=3"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF295A_RETURN_TO_PE index=3\")"); }
+        if(!(output.contains("PF295A_PE_RESUMED count="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF295A_PE_RESUMED count=\")"); }
+        if(!(output.contains("PF295A_STOP reason="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF295A_STOP reason=\")"); }
+        if(!(output.contains("PF295A_FIXED_MEMORY_BATCH_OK count="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF295A_FIXED_MEMORY_BATCH_OK count=\")"); }
+        if(!(output.contains("PF296A_NATIVE_FREE_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF296A_NATIVE_FREE_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF296A_FREE_OWNED_RANGE_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF296A_FREE_OWNED_RANGE_OK\")"); }
+        if(!(output.contains("PF296A_NATIVE_FREE_STATUS=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF296A_NATIVE_FREE_STATUS=00000000\")"); }
+        if(!(output.contains("PF296A_FREE_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF296A_FREE_READBACK_OK\")"); }
+        if(!(output.contains("PF296A_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF296A_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF296A_NEXT_PE_BOUNDARY"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF296A_NEXT_PE_BOUNDARY\")"); }
+        if(!(output.contains("PF296A_FIXED_FREE_RETURN_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF296A_FIXED_FREE_RETURN_OK\")"); }
+        if(!(output.contains("PF296B_INITIAL_PARAMS_OWNED_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF296B_INITIAL_PARAMS_OWNED_OK\")"); }
+        if(!(output.contains("PF296B_PEB_REPLACEMENT_PARAMS_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF296B_PEB_REPLACEMENT_PARAMS_OK\")"); }
+        if(!(output.contains("PF296B_INITIAL_PARAMS_RELEASE_AUTHORIZED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF296B_INITIAL_PARAMS_RELEASE_AUTHORIZED\")"); }
+        if(!(output.contains("PF296B_INITIAL_PARAMS_RELEASE_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF296B_INITIAL_PARAMS_RELEASE_READBACK_OK\")"); }
+        if(!(output.contains("PF297A_NATIVE_OPEN_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF297A_NATIVE_OPEN_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF297A_READONLY_PACKAGED_PATH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF297A_READONLY_PACKAGED_PATH_OK\")"); }
+        if(!(output.contains("PF297A_NATIVE_OPEN_STATUS=00000000 io=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF297A_NATIVE_OPEN_STATUS=00000000 io=00000000\")"); }
+        if(!(output.contains("PF297B_SYSTEM32_DIRECTORY_REQUEST_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF297B_SYSTEM32_DIRECTORY_REQUEST_OK\")"); }
+        if(!(output.contains("PF297B_DIRECTORY_HANDLE_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF297B_DIRECTORY_HANDLE_READBACK_OK\")"); }
+        if(!(output.contains("PF297B_DIRECTORY_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF297B_DIRECTORY_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF297A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF297A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF297A_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF297A_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF297A_NEXT_PE_BOUNDARY"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF297A_NEXT_PE_BOUNDARY\")"); }
+        if(!(output.contains("PF297A_FIXED_OPEN_RETURN_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF297A_FIXED_OPEN_RETURN_OK\")"); }
+        if(!(output.contains("PF298A_NATIVE_VOLUME_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF298A_NATIVE_VOLUME_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF298A_OWNED_DIRECTORY_AND_OUTPUTS_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF298A_OWNED_DIRECTORY_AND_OUTPUTS_OK\")"); }
+        if(!(output.contains("PF298A_NATIVE_VOLUME_STATUS=00000000 io=00000000 bytes=8"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF298A_NATIVE_VOLUME_STATUS=00000000 io=00000000 bytes=8\")"); }
+        if(!(output.contains("PF298A_DEVICE_INFO_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF298A_DEVICE_INFO_OK\")"); }
+        if(!(output.contains("PF298A_GUEST_OUTPUT_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF298A_GUEST_OUTPUT_READBACK_OK\")"); }
+        if(!(output.contains("PF298A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF298A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF298A_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF298A_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF298A_NEXT_PE_BOUNDARY"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF298A_NEXT_PE_BOUNDARY\")"); }
+        if(!(output.contains("PF298A_FIXED_VOLUME_RETURN_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF298A_FIXED_VOLUME_RETURN_OK\")"); }
+        if(!(output.contains("PF299A_NATIVE_KEY_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF299A_NATIVE_KEY_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF299A_READONLY_REGISTRY_REQUEST_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF299A_READONLY_REGISTRY_REQUEST_OK\")"); }
+        if(!(((output.contains("PF299A_NATIVE_KEY_STATUS=00000000") && output.contains("PF299A_EXISTING_KEY_READBACK_OK")) || ((output.contains("PF299A_NATIVE_KEY_STATUS=c0000034") || output.contains("PF299A_NATIVE_KEY_STATUS=c000003a")) && output.contains("PF299A_MISSING_KEY_NATIVE_STATUS_OK"))))) { missing++; append("PF327A_MISSING mode=startup condition="+"(((\"PF299A_NATIVE_KEY_STATUS=00000000\") && (\"PF299A_EXISTING_KEY_READBACK_OK\")) || (((\"PF299A_NATIVE_KEY_STATUS=c0000034\") || (\"PF299A_NATIVE_KEY_STATUS=c000003a\")) && (\"PF299A_MISSING_KEY_NATIVE_STATUS_OK\")))"); }
+        if(!(output.contains("PF299A_GUEST_KEY_OUTPUT_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF299A_GUEST_KEY_OUTPUT_READBACK_OK\")"); }
+        if(!(output.contains("PF299A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF299A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF299A_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF299A_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF299A_NEXT_PE_BOUNDARY"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF299A_NEXT_PE_BOUNDARY\")"); }
+        if(!(output.contains("PF299A_FIXED_KEY_RETURN_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF299A_FIXED_KEY_RETURN_OK\")"); }
+        if(!(output.contains("PF300A_NATIVE_SYSTEM_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF300A_NATIVE_SYSTEM_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF300A_NTDLL_DATA_RW_NX_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF300A_NTDLL_DATA_RW_NX_OK\")"); }
+        if(!(output.contains("PF300A_NATIVE_SYSTEM_STATUS=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF300A_NATIVE_SYSTEM_STATUS=00000000\")"); }
+        if(!(output.contains("PF300A_NATIVE_VERSION_FIELDS_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF300A_NATIVE_VERSION_FIELDS_OK\")"); }
+        if(!(output.contains("PF300A_GUEST_VERSION_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF300A_GUEST_VERSION_READBACK_OK\")"); }
+        if(!(output.contains("PF300A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF300A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF300A_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF300A_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF300A_NEXT_PE_BOUNDARY"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF300A_NEXT_PE_BOUNDARY\")"); }
+        if(!(output.contains("PF300A_FIXED_SYSTEM_RETURN_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF300A_FIXED_SYSTEM_RETURN_OK\")"); }
+        if(!(output.contains("PF301A_NATIVE_TOKEN_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF301A_NATIVE_TOKEN_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF301A_EFFECTIVE_TOKEN_AND_OUTPUTS_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF301A_EFFECTIVE_TOKEN_AND_OUTPUTS_OK\")"); }
+        if(!(output.contains("PF301A_NATIVE_TOKEN_STATUS=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF301A_NATIVE_TOKEN_STATUS=00000000\")"); }
+        if(!(output.contains("PF301A_NATIVE_SID_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF301A_NATIVE_SID_OK\")"); }
+        if(!(output.contains("PF301A_GUEST_SID_POINTER_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF301A_GUEST_SID_POINTER_READBACK_OK\")"); }
+        if(!(output.contains("PF301A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF301A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF301A_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF301A_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF301A_NEXT_PE_BOUNDARY"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF301A_NEXT_PE_BOUNDARY\")"); }
+        if(!(output.contains("PF301A_FIXED_TOKEN_RETURN_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF301A_FIXED_TOKEN_RETURN_OK\")"); }
+        if(!(output.contains("PF302A_NATIVE_KEY_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF302A_NATIVE_KEY_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF302A_KEY_REQUEST"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF302A_KEY_REQUEST\")"); }
+        if(!(output.contains("PF302A_USER_SID_PATH_SHAPE_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF302A_USER_SID_PATH_SHAPE_OK\")"); }
+        if(!(output.contains("PF302A_KEY_ARGUMENTS_OBSERVED_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF302A_KEY_ARGUMENTS_OBSERVED_OK\")"); }
+        if(!(output.contains("PF302A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF302A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF303A_EXACT_USER_SID_PATH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF303A_EXACT_USER_SID_PATH_OK\")"); }
+        if(!(output.contains("PF303A_NATIVE_KEY_STATUS="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF303A_NATIVE_KEY_STATUS=\")"); }
+        if(!(output.contains("PF303A_GUEST_HANDLE_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF303A_GUEST_HANDLE_READBACK_OK\")"); }
+        if(!(output.contains("PF303A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF303A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF303A_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF303A_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF303A_NEXT_PE_BOUNDARY"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF303A_NEXT_PE_BOUNDARY\")"); }
+        if(!(output.contains("PF303A_FIXED_KEY_RETURN_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF303A_FIXED_KEY_RETURN_OK\")"); }
+        if(!(output.contains("PF304A_NATIVE_OPEN_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF304A_NATIVE_OPEN_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF304A_OPEN_REQUEST"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF304A_OPEN_REQUEST\")"); }
+        if(!(output.contains("PF304A_VERIFIED_USER_ROOT_AND_RELATIVE_PATH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF304A_VERIFIED_USER_ROOT_AND_RELATIVE_PATH_OK\")"); }
+        if(!(output.contains("PF304A_NATIVE_OPEN_STATUS="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF304A_NATIVE_OPEN_STATUS=\")"); }
+        if(!(output.contains("PF304A_GUEST_HANDLE_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF304A_GUEST_HANDLE_READBACK_OK\")"); }
+        if(!(output.contains("PF304A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF304A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF304A_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF304A_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF304A_NEXT_PE_BOUNDARY"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF304A_NEXT_PE_BOUNDARY\")"); }
+        if(!(output.contains("PF304A_FIXED_CONFIG_RETURN_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF304A_FIXED_CONFIG_RETURN_OK\")"); }
+        if(!(output.contains("PF305A_NATIVE_CLOSE_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF305A_NATIVE_CLOSE_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF305A_CLOSE_REQUEST"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF305A_CLOSE_REQUEST\")"); }
+        if(!(output.contains("PF305A_VERIFIED_USER_ROOT_HANDLE_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF305A_VERIFIED_USER_ROOT_HANDLE_OK\")"); }
+        if(!(output.contains("PF305A_NATIVE_CLOSE_STATUS=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF305A_NATIVE_CLOSE_STATUS=00000000\")"); }
+        if(!(output.contains("PF305A_POST_CLOSE_QUERY_STATUS=c0000008"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF305A_POST_CLOSE_QUERY_STATUS=c0000008\")"); }
+        if(!(output.contains("PF305A_CLOSED_HANDLE_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF305A_CLOSED_HANDLE_READBACK_OK\")"); }
+        if(!(output.contains("PF305A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF305A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF305A_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF305A_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF305A_NEXT_PE_BOUNDARY"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF305A_NEXT_PE_BOUNDARY\")"); }
+        if(!(output.contains("PF305A_FIXED_CLOSE_RETURN_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF305A_FIXED_CLOSE_RETURN_OK\")"); }
+        if(!(output.contains("PF306A_NATIVE_OPEN_SERVICE_MATCH_OK index=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF306A_NATIVE_OPEN_SERVICE_MATCH_OK index=1\")"); }
+        if(!(output.contains("PF306A_EXACT_VERSION_PATH_OK index=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF306A_EXACT_VERSION_PATH_OK index=1\")"); }
+        if(!(output.contains("PF306A_GUEST_HANDLE_READBACK_OK index=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF306A_GUEST_HANDLE_READBACK_OK index=1\")"); }
+        if(!(output.contains("PF306A_HOST_X18_UNCHANGED index=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF306A_HOST_X18_UNCHANGED index=1\")"); }
+        if(!(output.contains("PF306A_RETURN_TO_PE index=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF306A_RETURN_TO_PE index=1\")"); }
+        if(!(output.contains("PF306A_NEXT_PE_BOUNDARY"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF306A_NEXT_PE_BOUNDARY\")"); }
+        if(!((((output.contains("PF306A_NATIVE_OPEN_STATUS index=1 status=00000000") && output.contains("PF306A_EXISTING_VERSION_KEY_OK index=1")) && output.contains("PF306A_FIXED_VERSION_BATCH_OK count=1")) || (((output.contains("PF306A_NATIVE_OPEN_STATUS index=1 status=c0000034") || output.contains("PF306A_NATIVE_OPEN_STATUS index=1 status=c000003a")) && output.contains("PF306A_MISSING_VERSION_KEY_OK index=1")) && output.contains("PF306A_NT_MISSING_FALLBACK_BOUNDARY_OK") && output.contains("PF306A_NATIVE_OPEN_SERVICE_MATCH_OK index=2") && output.contains("PF306A_EXACT_VERSION_PATH_OK index=2") && output.contains("PF306A_GUEST_HANDLE_READBACK_OK index=2") && output.contains("PF306A_HOST_X18_UNCHANGED index=2") && output.contains("PF306A_RETURN_TO_PE index=2") && ((output.contains("PF306A_NATIVE_OPEN_STATUS index=2 status=00000000") && output.contains("PF306A_EXISTING_VERSION_KEY_OK index=2")) || ((output.contains("PF306A_NATIVE_OPEN_STATUS index=2 status=c0000034") || output.contains("PF306A_NATIVE_OPEN_STATUS index=2 status=c000003a")) && output.contains("PF306A_MISSING_VERSION_KEY_OK index=2"))) && output.contains("PF306A_FIXED_VERSION_BATCH_OK count=2"))))) { missing++; append("PF327A_MISSING mode=startup condition="+"((((\"PF306A_NATIVE_OPEN_STATUS index=1 status=00000000\") && (\"PF306A_EXISTING_VERSION_KEY_OK index=1\")) && (\"PF306A_FIXED_VERSION_BATCH_OK count=1\")) || ((((\"PF306A_NATIVE_OPEN_STATUS index=1 status=c0000034\") || (\"PF306A_NATIVE_OPEN_STATUS index=1 status=c000003a\")) && (\"PF306A_MISSING_VERSION_KEY_OK index=1\")) && (\"PF306A_NT_MISSING_FALLBACK_BOUNDARY_OK\") && (\"PF306A_NATIVE_OPEN_SERVICE_MATCH_OK index=2\") && (\"PF306A_EXACT_VERSION_PATH_OK index"); }
+        if(!(((output.contains("PF304A_NATIVE_OPEN_STATUS=00000000") && output.contains("PF304A_EXISTING_CONFIG_READBACK_OK")) || ((output.contains("PF304A_NATIVE_OPEN_STATUS=c0000034") || output.contains("PF304A_NATIVE_OPEN_STATUS=c000003a")) && output.contains("PF304A_MISSING_CONFIG_NATIVE_STATUS_OK"))))) { missing++; append("PF327A_MISSING mode=startup condition="+"(((\"PF304A_NATIVE_OPEN_STATUS=00000000\") && (\"PF304A_EXISTING_CONFIG_READBACK_OK\")) || (((\"PF304A_NATIVE_OPEN_STATUS=c0000034\") || (\"PF304A_NATIVE_OPEN_STATUS=c000003a\")) && (\"PF304A_MISSING_CONFIG_NATIVE_STATUS_OK\")))"); }
+        if(!(((output.contains("PF303A_NATIVE_KEY_STATUS=00000000") && output.contains("PF303A_KEY_NAME_READBACK_OK")) || ((output.contains("PF303A_NATIVE_KEY_STATUS=c0000034") || output.contains("PF303A_NATIVE_KEY_STATUS=c000003a")) && output.contains("PF303A_NATIVE_MISSING_PATH_OK"))))) { missing++; append("PF327A_MISSING mode=startup condition="+"(((\"PF303A_NATIVE_KEY_STATUS=00000000\") && (\"PF303A_KEY_NAME_READBACK_OK\")) || (((\"PF303A_NATIVE_KEY_STATUS=c0000034\") || (\"PF303A_NATIVE_KEY_STATUS=c000003a\")) && (\"PF303A_NATIVE_MISSING_PATH_OK\")))"); }
+        if(!(output.contains("PF294A_FIXED_SECOND_SERVICE_RETURN_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF294A_FIXED_SECOND_SERVICE_RETURN_OK\")"); }
+        if(!(output.contains("PF293A_FIXED_FIRST_SERVICE_RETURN_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF293A_FIXED_FIRST_SERVICE_RETURN_OK\")"); }
+        if(!(output.contains("PF292A_FIXED_LOADER_FIRST_BOUNDARY_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF292A_FIXED_LOADER_FIRST_BOUNDARY_OK\")"); }
+        if(!(output.contains("PF291A_NATIVE_SIGNAL_START_BEGIN"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF291A_NATIVE_SIGNAL_START_BEGIN\")"); }
+        if(!(output.contains("PF291A_NATIVE_SET_CONTEXT_STATUS=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF291A_NATIVE_SET_CONTEXT_STATUS=00000000\")"); }
+        if(!(output.contains("PF291A_NATIVE_STARTUP_CONTEXT_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF291A_NATIVE_STARTUP_CONTEXT_OK\")"); }
+        if(!(output.contains("PF291A_LOADER_HANDOFF_FRAME_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF291A_LOADER_HANDOFF_FRAME_OK\")"); }
+        if(!(output.contains("PF291A_NATIVE_CONTEXT_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF291A_NATIVE_CONTEXT_READBACK_OK\")"); }
+        if(!(output.contains("PF291A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF291A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF291A_STOP_BEFORE_LOADER_PE_EXECUTION"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF291A_STOP_BEFORE_LOADER_PE_EXECUTION\")"); }
+        if(!(output.contains("PF291A_FIXED_LOADER_CONTEXT_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF291A_FIXED_LOADER_CONTEXT_OK\")"); }
+        if(!(output.contains("PF289B_MAIN_IMAGE_SEARCH_STATUS="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF289B_MAIN_IMAGE_SEARCH_STATUS=\")"); }
+        if(!(output.contains("PF289A_NATIVE_STARTUP_BEGIN"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF289A_NATIVE_STARTUP_BEGIN\")"); }
+        if(!(output.contains("PF289A_NATIVE_SERVER_AND_ENV_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF289A_NATIVE_SERVER_AND_ENV_OK\")"); }
+        if(!(output.contains("PF289A_WINEBOOT_SKIPPED_BY_TEST_DESIGN"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF289A_WINEBOOT_SKIPPED_BY_TEST_DESIGN\")"); }
+        if(!(output.contains("PF289A_NATIVE_MAIN_IMAGE_AND_PEB_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF289A_NATIVE_MAIN_IMAGE_AND_PEB_OK\")"); }
+        if(!(output.contains("PF289A_NATIVE_PROCESS_PARAMETERS_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF289A_NATIVE_PROCESS_PARAMETERS_OK\")"); }
+        if(!(output.contains("PF289A_NATIVE_THREAD_STACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF289A_NATIVE_THREAD_STACK_OK\")"); }
+        if(!(output.contains("PF289A_NATIVE_KEYED_EVENT_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF289A_NATIVE_KEYED_EVENT_OK\")"); }
+        if(!(output.contains("PF289A_UPSTREAM_NTDLL_LOAD_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF289A_UPSTREAM_NTDLL_LOAD_OK\")"); }
+        if(!(output.contains("PF289A_UPSTREAM_APISET_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF289A_UPSTREAM_APISET_OK\")"); }
+        if(!(output.contains("PF290A_PREFLIGHT_BOUNDARY_NO_PE_ENTRY"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF290A_PREFLIGHT_BOUNDARY_NO_PE_ENTRY\")"); }
+        if(!(output.contains("PF290A_SERVER_REGISTRATION_BEGIN"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF290A_SERVER_REGISTRATION_BEGIN\")"); }
+        if(!(output.contains("PF290A_NATIVE_SIGNAL_SYSCALL_CONTEXT_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF290A_NATIVE_SIGNAL_SYSCALL_CONTEXT_OK\")"); }
+        if(!(output.contains("PF290A_SERVER_INIT_DONE_STATUS=00000000 suspend=0"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF290A_SERVER_INIT_DONE_STATUS=00000000 suspend=0\")"); }
+        if(!(output.contains("PF290A_SERVER_PEB_TEB_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF290A_SERVER_PEB_TEB_READBACK_OK\")"); }
+        if(!(output.contains("PF290A_STOP_BEFORE_SIGNAL_START_THREAD"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF290A_STOP_BEFORE_SIGNAL_START_THREAD\")"); }
+        if(!(output.contains("PF290A_FIXED_SERVER_REGISTRATION_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF290A_FIXED_SERVER_REGISTRATION_OK\")"); }
+        if(!(output.contains("PF289A_NATIVE_STARTUP_PREFLIGHT_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF289A_NATIVE_STARTUP_PREFLIGHT_OK\")"); }
+        if(!(output.contains("PF273A_WINE_CHILD_EXIT_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF273A_WINE_CHILD_EXIT_OK\")"); }
+        if(!(output.contains("PF270A_SERVER_CLEAN_EXIT_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF270A_SERVER_CLEAN_EXIT_OK\")"); }
+        if(!(output.contains("PF266C_TIMEOUT=0"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF266C_TIMEOUT=0\")"); }
+        if(!((output.contains("PF307A_NATIVE_QUERY_SERVICE_MATCH_OK index=1") && output.contains("PF307A_EXACT_VALUE_AND_OWNED_KEY_OK index=1") && output.contains("PF307A_GUEST_VALUE_READBACK_OK index=1") && output.contains("PF307A_HOST_X18_UNCHANGED index=1") && output.contains("PF307A_RETURN_TO_PE index=1") && ((output.contains("PF307A_NATIVE_QUERY_STATUS index=1 status=00000000") && output.contains("PF307A_NATIVE_VALUE_LAYOUT_OK index=1")) || ((output.contains("PF307A_NATIVE_QUERY_STATUS index=1 status=c0000034") || output.contains("PF307A_NATIVE_QUERY_STATUS index=1 status=c000003a")) && output.contains("PF307A_MISSING_VALUE_NATIVE_STATUS_OK index=1"))) && output.contains("PF307A_NEXT_PE_BOUNDARY") && ((output.contains("PF307A_NATIVE_QUERY_SERVICE_MATCH_OK index=3") && output.contains("PF307A_EXACT_VALUE_AND_OWNED_KEY_OK index=3") && output.contains("PF307A_GUEST_VALUE_READBACK_OK index=3") && output.contains("PF307A_HOST_X18_UNCHANGED index=3") && output.contains("PF307A_RETURN_TO_PE index=3") && ((output.contains("PF307A_NATIVE_QUERY_STATUS index=3 status=00000000") && output.contains("PF307A_NATIVE_VALUE_LAYOUT_OK index=3")) || ((output.contains("PF307A_NATIVE_QUERY_STATUS index=3 status=c0000034") || output.contains("PF307A_NATIVE_QUERY_STATUS index=3 status=c000003a")) && output.contains("PF307A_MISSING_VALUE_NATIVE_STATUS_OK index=3"))) && ((output.contains("PF307A_FIXED_VALUE_BATCH_OK count=2")) || (output.contains("PF307A_NATIVE_QUERY_SERVICE_MATCH_OK index=2") && output.contains("PF307A_EXACT_VALUE_AND_OWNED_KEY_OK index=2") && output.contains("PF307A_GUEST_VALUE_READBACK_OK index=2") && output.contains("PF307A_HOST_X18_UNCHANGED index=2") && output.contains("PF307A_RETURN_TO_PE index=2") && ((output.contains("PF307A_NATIVE_QUERY_STATUS index=2 status=00000000") && output.contains("PF307A_NATIVE_VALUE_LAYOUT_OK index=2")) || ((output.contains("PF307A_NATIVE_QUERY_STATUS index=2 status=c0000034") || output.contains("PF307A_NATIVE_QUERY_STATUS index=2 status=c000003a")) && output.contains("PF307A_MISSING_VALUE_NATIVE_STATUS_OK index=2"))) && output.contains("PF307A_FIXED_VALUE_BATCH_OK count=3")))) || (output.contains("PF307A_NATIVE_QUERY_SERVICE_MATCH_OK index=2") && output.contains("PF307A_EXACT_VALUE_AND_OWNED_KEY_OK index=2") && output.contains("PF307A_GUEST_VALUE_READBACK_OK index=2") && output.contains("PF307A_HOST_X18_UNCHANGED index=2") && output.contains("PF307A_RETURN_TO_PE index=2") && ((output.contains("PF307A_NATIVE_QUERY_STATUS index=2 status=00000000") && output.contains("PF307A_NATIVE_VALUE_LAYOUT_OK index=2")) || ((output.contains("PF307A_NATIVE_QUERY_STATUS index=2 status=c0000034") || output.contains("PF307A_NATIVE_QUERY_STATUS index=2 status=c000003a")) && output.contains("PF307A_MISSING_VALUE_NATIVE_STATUS_OK index=2"))) && output.contains("PF307A_NATIVE_QUERY_SERVICE_MATCH_OK index=4") && output.contains("PF307A_EXACT_VALUE_AND_OWNED_KEY_OK index=4") && output.contains("PF307A_GUEST_VALUE_READBACK_OK index=4") && output.contains("PF307A_HOST_X18_UNCHANGED index=4") && output.contains("PF307A_RETURN_TO_PE index=4") && ((output.contains("PF307A_NATIVE_QUERY_STATUS index=4 status=00000000") && output.contains("PF307A_NATIVE_VALUE_LAYOUT_OK index=4")) || ((output.contains("PF307A_NATIVE_QUERY_STATUS index=4 status=c0000034") || output.contains("PF307A_NATIVE_QUERY_STATUS index=4 status=c000003a")) && output.contains("PF307A_MISSING_VALUE_NATIVE_STATUS_OK index=4"))) && output.contains("PF307A_NATIVE_QUERY_SERVICE_MATCH_OK index=5") && output.contains("PF307A_EXACT_VALUE_AND_OWNED_KEY_OK index=5") && output.contains("PF307A_GUEST_VALUE_READBACK_OK index=5") && output.contains("PF307A_HOST_X18_UNCHANGED index=5") && output.contains("PF307A_RETURN_TO_PE index=5") && ((output.contains("PF307A_NATIVE_QUERY_STATUS index=5 status=00000000") && output.contains("PF307A_NATIVE_VALUE_LAYOUT_OK index=5")) || ((output.contains("PF307A_NATIVE_QUERY_STATUS index=5 status=c0000034") || output.contains("PF307A_NATIVE_QUERY_STATUS index=5 status=c000003a")) && output.contains("PF307A_MISSING_VALUE_NATIVE_STATUS_OK index=5"))) && output.contains("PF307A_FIXED_VALUE_BATCH_OK count=4")))))) { missing++; append("PF327A_MISSING mode=startup condition="+"((\"PF307A_NATIVE_QUERY_SERVICE_MATCH_OK index=1\") && (\"PF307A_EXACT_VALUE_AND_OWNED_KEY_OK index=1\") && (\"PF307A_GUEST_VALUE_READBACK_OK index=1\") && (\"PF307A_HOST_X18_UNCHANGED index=1\") && (\"PF307A_RETURN_TO_PE index=1\") && (((\"PF307A_NATIVE_QUERY_STATUS index=1 status=00000000\") && (\"PF307A_NATIVE_VALUE_LAYOUT_OK index=1\")) || (((\"PF307A_NATIVE_QUERY_STATUS index=1 status=c0000034\") || (\"PF307A_NATIVE_QUERY_STATUS index=1 status=c000003a\")) &&"); }
+        if(!((output.contains("PF308A_NATIVE_CLOSE_SERVICE_MATCH_OK") && output.contains("PF308A_CLOSE_REQUEST") && output.contains("PF308A_NT_KEY_IDENTITY_OK") && output.contains("PF308A_NATIVE_CLOSE_STATUS=00000000") && output.contains("PF308A_POST_CLOSE_QUERY_STATUS=c0000008") && output.contains("PF308A_CLOSED_HANDLE_READBACK_OK") && output.contains("PF308A_CLOSE_HOST_X18_UNCHANGED") && output.contains("PF308A_CLOSE_RETURN_TO_PE") && output.contains("PF308A_CLOSE_NEXT_PE_BOUNDARY_OK") && output.contains("PF308A_NATIVE_OPEN_SERVICE_MATCH_OK") && output.contains("PF308A_OPEN_REQUEST") && output.contains("PF308A_EXACT_FALLBACK_PATH_OK") && output.contains("PF308A_GUEST_HANDLE_READBACK_OK") && output.contains("PF308A_OPEN_HOST_X18_UNCHANGED") && output.contains("PF308A_OPEN_RETURN_TO_PE") && output.contains("PF308A_NEXT_PE_BOUNDARY") && output.contains("PF308A_FIXED_FALLBACK_BATCH_OK") && ((output.contains("PF308A_NATIVE_OPEN_STATUS=00000000") && output.contains("PF308A_EXISTING_FALLBACK_KEY_OK")) || ((output.contains("PF308A_NATIVE_OPEN_STATUS=c0000034") || output.contains("PF308A_NATIVE_OPEN_STATUS=c000003a")) && output.contains("PF308A_MISSING_FALLBACK_KEY_OK")))))) { missing++; append("PF327A_MISSING mode=startup condition="+"((\"PF308A_NATIVE_CLOSE_SERVICE_MATCH_OK\") && (\"PF308A_CLOSE_REQUEST\") && (\"PF308A_NT_KEY_IDENTITY_OK\") && (\"PF308A_NATIVE_CLOSE_STATUS=00000000\") && (\"PF308A_POST_CLOSE_QUERY_STATUS=c0000008\") && (\"PF308A_CLOSED_HANDLE_READBACK_OK\") && (\"PF308A_CLOSE_HOST_X18_UNCHANGED\") && (\"PF308A_CLOSE_RETURN_TO_PE\") && (\"PF308A_CLOSE_NEXT_PE_BOUNDARY_OK\") && (\"PF308A_NATIVE_OPEN_SERVICE_MATCH_OK\") && (\"PF308A_OPEN_REQUEST\") && (\"PF308A_EXACT_FALLBACK_PATH_OK\""); }
+        if(!((output.contains("PF309A_NATIVE_DIRECTORY_SERVICE_MATCH_OK") && output.contains("PF309A_DIRECTORY_REQUEST") && output.contains("PF309A_EXACT_KNOWNDLLS_PATH_OK") && output.contains("PF309A_NTDLL_OUTPUT_RW_NX_OK") && output.contains("PF309A_GUEST_HANDLE_READBACK_OK") && output.contains("PF309A_HOST_X18_UNCHANGED") && output.contains("PF309A_RETURN_TO_PE") && output.contains("PF309A_NEXT_PE_BOUNDARY") && output.contains("PF309A_FIXED_DIRECTORY_RETURN_OK") && ((output.contains("PF309A_NATIVE_DIRECTORY_STATUS=00000000") && output.contains("PF309A_DIRECTORY_NAME_AND_TYPE_OK")) || ((output.contains("PF309A_NATIVE_DIRECTORY_STATUS=c0000034") || output.contains("PF309A_NATIVE_DIRECTORY_STATUS=c000003a")) && output.contains("PF309A_MISSING_DIRECTORY_NATIVE_STATUS_OK")))))) { missing++; append("PF327A_MISSING mode=startup condition="+"((\"PF309A_NATIVE_DIRECTORY_SERVICE_MATCH_OK\") && (\"PF309A_DIRECTORY_REQUEST\") && (\"PF309A_EXACT_KNOWNDLLS_PATH_OK\") && (\"PF309A_NTDLL_OUTPUT_RW_NX_OK\") && (\"PF309A_GUEST_HANDLE_READBACK_OK\") && (\"PF309A_HOST_X18_UNCHANGED\") && (\"PF309A_RETURN_TO_PE\") && (\"PF309A_NEXT_PE_BOUNDARY\") && (\"PF309A_FIXED_DIRECTORY_RETURN_OK\") && (((\"PF309A_NATIVE_DIRECTORY_STATUS=00000000\") && (\"PF309A_DIRECTORY_NAME_AND_TYPE_OK\")) || (((\"PF309A_NATIVE_DIRECTORY_STATUS"); }
+        if(!((output.contains("PF310A_NATIVE_IMAGE_SERVICE_MATCH_OK") && output.contains("PF310A_IMAGE_REQUEST") && output.contains("PF310A_CURRENT_PROCESS_AND_OUTPUT_OK") && output.contains("PF310A_NATIVE_IMAGE_STATUS=00000000") && output.contains("PF310A_IMAGE_FIELDS") && output.contains("PF310A_NATIVE_MAIN_IMAGE_MATCH_OK") && output.contains("PF310A_GUEST_IMAGE_READBACK_OK") && output.contains("PF310A_HOST_X18_UNCHANGED") && output.contains("PF310A_RETURN_TO_PE") && output.contains("PF310A_NEXT_PE_BOUNDARY") && output.contains("PF310A_FIXED_IMAGE_RETURN_OK")))) { missing++; append("PF327A_MISSING mode=startup condition="+"((\"PF310A_NATIVE_IMAGE_SERVICE_MATCH_OK\") && (\"PF310A_IMAGE_REQUEST\") && (\"PF310A_CURRENT_PROCESS_AND_OUTPUT_OK\") && (\"PF310A_NATIVE_IMAGE_STATUS=00000000\") && (\"PF310A_IMAGE_FIELDS\") && (\"PF310A_NATIVE_MAIN_IMAGE_MATCH_OK\") && (\"PF310A_GUEST_IMAGE_READBACK_OK\") && (\"PF310A_HOST_X18_UNCHANGED\") && (\"PF310A_RETURN_TO_PE\") && (\"PF310A_NEXT_PE_BOUNDARY\") && (\"PF310A_FIXED_IMAGE_RETURN_OK\"))"); }
+        if(!((output.contains("PF311A_NATIVE_MEMORY_SERVICE_MATCH_OK") && output.contains("PF311A_MEMORY_REQUEST") && output.contains("PF311A_ORIGINAL_NTDLL_ENTRY_AND_OUTPUT_OK") && output.contains("PF311A_NATIVE_MEMORY_STATUS=00000000") && output.contains("PF311A_MEMORY_FIELDS") && output.contains("PF311A_NTDLL_IMAGE_BASE_AND_RX_OK") && output.contains("PF311A_GUEST_MEMORY_READBACK_OK") && output.contains("PF311A_HOST_X18_UNCHANGED") && output.contains("PF311A_RETURN_TO_PE") && output.contains("PF311A_NEXT_PE_BOUNDARY") && output.contains("PF311A_FIXED_MEMORY_RETURN_OK")))) { missing++; append("PF327A_MISSING mode=startup condition="+"((\"PF311A_NATIVE_MEMORY_SERVICE_MATCH_OK\") && (\"PF311A_MEMORY_REQUEST\") && (\"PF311A_ORIGINAL_NTDLL_ENTRY_AND_OUTPUT_OK\") && (\"PF311A_NATIVE_MEMORY_STATUS=00000000\") && (\"PF311A_MEMORY_FIELDS\") && (\"PF311A_NTDLL_IMAGE_BASE_AND_RX_OK\") && (\"PF311A_GUEST_MEMORY_READBACK_OK\") && (\"PF311A_HOST_X18_UNCHANGED\") && (\"PF311A_RETURN_TO_PE\") && (\"PF311A_NEXT_PE_BOUNDARY\") && (\"PF311A_FIXED_MEMORY_RETURN_OK\"))"); }
+        if(!((output.contains("PF312A_NATIVE_OPEN_SERVICE_MATCH_OK") && output.contains("PF312A_OPEN_REQUEST") && output.contains("PF312A_OPEN_PATH") && output.contains("PF312A_EXACT_KERNEL32_READONLY_PATH_OK") && output.contains("PF312A_NATIVE_OPEN_STATUS=00000000 io=00000000") && output.contains("PF312A_PINNED_FILE_SIZE_OK bytes=2162688") && output.contains("PF312A_GUEST_HANDLE_AND_IO_READBACK_OK") && output.contains("PF312A_HOST_X18_UNCHANGED") && output.contains("PF312A_RETURN_TO_PE") && output.contains("PF312A_NEXT_PE_BOUNDARY") && output.contains("PF312A_FIXED_KERNEL32_OPEN_RETURN_OK")))) { missing++; append("PF327A_MISSING mode=startup condition="+"((\"PF312A_NATIVE_OPEN_SERVICE_MATCH_OK\") && (\"PF312A_OPEN_REQUEST\") && (\"PF312A_OPEN_PATH\") && (\"PF312A_EXACT_KERNEL32_READONLY_PATH_OK\") && (\"PF312A_NATIVE_OPEN_STATUS=00000000 io=00000000\") && (\"PF312A_PINNED_FILE_SIZE_OK bytes=2162688\") && (\"PF312A_GUEST_HANDLE_AND_IO_READBACK_OK\") && (\"PF312A_HOST_X18_UNCHANGED\") && (\"PF312A_RETURN_TO_PE\") && (\"PF312A_NEXT_PE_BOUNDARY\") && (\"PF312A_FIXED_KERNEL32_OPEN_RETURN_OK\"))"); }
+        if(!((output.contains("PF313A_NATIVE_FSCTL_SERVICE_MATCH_OK") && output.contains("PF313A_FSCTL_REQUEST") && output.contains("PF313A_OWNED_HANDLE_AND_TEN_ARGS_OK") && output.contains("PF313A_NATIVE_FSCTL_STATUS=00000000 io=00000000 bytes=64") && output.contains("PF313A_NATIVE_OBJECT_ID_MATCH_OK") && output.contains("PF313A_GUEST_OBJECT_ID_AND_IO_READBACK_OK") && output.contains("PF313A_HOST_X18_UNCHANGED") && output.contains("PF313A_RETURN_TO_PE") && output.contains("PF313A_NEXT_PE_BOUNDARY") && output.contains("PF313A_FIXED_OBJECT_ID_RETURN_OK")))) { missing++; append("PF327A_MISSING mode=startup condition="+"((\"PF313A_NATIVE_FSCTL_SERVICE_MATCH_OK\") && (\"PF313A_FSCTL_REQUEST\") && (\"PF313A_OWNED_HANDLE_AND_TEN_ARGS_OK\") && (\"PF313A_NATIVE_FSCTL_STATUS=00000000 io=00000000 bytes=64\") && (\"PF313A_NATIVE_OBJECT_ID_MATCH_OK\") && (\"PF313A_GUEST_OBJECT_ID_AND_IO_READBACK_OK\") && (\"PF313A_HOST_X18_UNCHANGED\") && (\"PF313A_RETURN_TO_PE\") && (\"PF313A_NEXT_PE_BOUNDARY\") && (\"PF313A_FIXED_OBJECT_ID_RETURN_OK\"))"); }
+        if(!((output.contains("PF314A_NATIVE_SECTION_SERVICE_MATCH_OK") && output.contains("PF314A_SECTION_REQUEST") && output.contains("PF314A_OWNED_FILE_AND_IMAGE_ARGS_OK") && output.contains("PF314A_NATIVE_SECTION_STATUS=00000000") && output.contains("PF314A_NATIVE_SECTION_IMAGE_FLAG_OK") && output.contains("PF314A_NATIVE_ARM64_DLL_METADATA_OK") && output.contains("PF314A_GUEST_SECTION_HANDLE_READBACK_OK") && output.contains("PF314A_HOST_X18_UNCHANGED") && output.contains("PF314A_RETURN_TO_PE") && output.contains("PF314A_NEXT_PE_BOUNDARY") && output.contains("PF314A_FIXED_SECTION_RETURN_OK")))) { missing++; append("PF327A_MISSING mode=startup condition="+"((\"PF314A_NATIVE_SECTION_SERVICE_MATCH_OK\") && (\"PF314A_SECTION_REQUEST\") && (\"PF314A_OWNED_FILE_AND_IMAGE_ARGS_OK\") && (\"PF314A_NATIVE_SECTION_STATUS=00000000\") && (\"PF314A_NATIVE_SECTION_IMAGE_FLAG_OK\") && (\"PF314A_NATIVE_ARM64_DLL_METADATA_OK\") && (\"PF314A_GUEST_SECTION_HANDLE_READBACK_OK\") && (\"PF314A_HOST_X18_UNCHANGED\") && (\"PF314A_RETURN_TO_PE\") && (\"PF314A_NEXT_PE_BOUNDARY\") && (\"PF314A_FIXED_SECTION_RETURN_OK\"))"); }
+        if(!((output.contains("PF315A_NATIVE_QUERY_SERVICE_MATCH_OK") && output.contains("PF315A_OWNED_SECTION_AND_OUTPUT_OK") && output.contains("PF315A_NATIVE_QUERY_STATUS=00000000") && output.contains("PF315A_NATIVE_IMAGE_METADATA_OK") && output.contains("PF315A_GUEST_IMAGE_READBACK_OK") && output.contains("PF315A_QUERY_HOST_X18_UNCHANGED") && output.contains("PF315A_QUERY_RETURN_TO_PE") && output.contains("PF315A_QUERY_NEXT_PE_BOUNDARY_OK") && output.contains("PF315A_NATIVE_CLOSE_SERVICE_MATCH_OK") && output.contains("PF315A_OWNED_FILE_IDENTITY_OK") && output.contains("PF315A_NATIVE_CLOSE_STATUS=00000000") && output.contains("PF315A_POST_CLOSE_QUERY_STATUS=c0000008") && output.contains("PF315A_CLOSED_FILE_READBACK_OK") && output.contains("PF315A_SECTION_SURVIVES_FILE_CLOSE_OK") && output.contains("PF315A_CLOSE_HOST_X18_UNCHANGED") && output.contains("PF315A_CLOSE_RETURN_TO_PE") && output.contains("PF315A_NEXT_PE_BOUNDARY") && output.contains("PF315A_FIXED_QUERY_CLOSE_BATCH_OK")))) { missing++; append("PF327A_MISSING mode=startup condition="+"((\"PF315A_NATIVE_QUERY_SERVICE_MATCH_OK\") && (\"PF315A_OWNED_SECTION_AND_OUTPUT_OK\") && (\"PF315A_NATIVE_QUERY_STATUS=00000000\") && (\"PF315A_NATIVE_IMAGE_METADATA_OK\") && (\"PF315A_GUEST_IMAGE_READBACK_OK\") && (\"PF315A_QUERY_HOST_X18_UNCHANGED\") && (\"PF315A_QUERY_RETURN_TO_PE\") && (\"PF315A_QUERY_NEXT_PE_BOUNDARY_OK\") && (\"PF315A_NATIVE_CLOSE_SERVICE_MATCH_OK\") && (\"PF315A_OWNED_FILE_IDENTITY_OK\") && (\"PF315A_NATIVE_CLOSE_STATUS=00000000\") && (\"PF315"); }
+        if(!((output.contains("PF316A_NATIVE_MAP_SERVICE_MATCH_OK") && output.contains("PF316A_OWNED_SECTION_AND_TEN_ARGS_OK") && output.contains("PF316A_MAPPED_PE_HEADERS_OK") && output.contains("PF316A_MAPPED_ENTRY_RX_OK") && output.contains("PF316A_GUEST_MAP_OUTPUT_READBACK_OK") && output.contains("PF316A_HOST_X18_UNCHANGED") && output.contains("PF316A_RETURN_TO_PE") && output.contains("PF316A_NEXT_PE_BOUNDARY") && output.contains("PF316A_FIXED_KERNEL32_MAP_RETURN_OK") && (output.contains("PF316A_NATIVE_MAP_STATUS=00000000") || output.contains("PF316A_NATIVE_MAP_STATUS=40000003"))))) { missing++; append("PF327A_MISSING mode=startup condition="+"((\"PF316A_NATIVE_MAP_SERVICE_MATCH_OK\") && (\"PF316A_OWNED_SECTION_AND_TEN_ARGS_OK\") && (\"PF316A_MAPPED_PE_HEADERS_OK\") && (\"PF316A_MAPPED_ENTRY_RX_OK\") && (\"PF316A_GUEST_MAP_OUTPUT_READBACK_OK\") && (\"PF316A_HOST_X18_UNCHANGED\") && (\"PF316A_RETURN_TO_PE\") && (\"PF316A_NEXT_PE_BOUNDARY\") && (\"PF316A_FIXED_KERNEL32_MAP_RETURN_OK\") && ((\"PF316A_NATIVE_MAP_STATUS=00000000\") || (\"PF316A_NATIVE_MAP_STATUS=40000003\")))"); }
+        if(!(output.contains("PF317A_NATIVE_COMPARE_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF317A_NATIVE_COMPARE_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF317A_COMPARE_REQUEST"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF317A_COMPARE_REQUEST\")"); }
+        if(!(output.contains("PF317A_VERIFIED_IMAGE_PAIR_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF317A_VERIFIED_IMAGE_PAIR_OK\")"); }
+        if(!(output.contains("PF317A_NATIVE_SELF_STATUS=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF317A_NATIVE_SELF_STATUS=00000000\")"); }
+        if(!(output.contains("PF317A_NATIVE_COMPARE_STATUS=c00000d4"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF317A_NATIVE_COMPARE_STATUS=c00000d4\")"); }
+        if(!(output.contains("PF317A_DISTINCT_IMAGE_STATUS_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF317A_DISTINCT_IMAGE_STATUS_OK\")"); }
+        if(!(output.contains("PF317A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF317A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF317A_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF317A_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF317A_NEXT_PE_BOUNDARY"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF317A_NEXT_PE_BOUNDARY\")"); }
+        if(!(output.contains("PF317A_FIXED_COMPARE_RETURN_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF317A_FIXED_COMPARE_RETURN_OK\")"); }
+        if(!(output.contains("PF318A_NATIVE_COMPARE_SERVICE_MATCH_OK index=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF318A_NATIVE_COMPARE_SERVICE_MATCH_OK index=1\")"); }
+        if(!(output.contains("PF318A_COMPARE_REQUEST index=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF318A_COMPARE_REQUEST index=1\")"); }
+        if(!(output.contains("PF318A_VERIFIED_IMAGE_PAIR_OK index=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF318A_VERIFIED_IMAGE_PAIR_OK index=1\")"); }
+        if(!(output.contains("PF318A_NATIVE_SELF_STATUS index=1 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF318A_NATIVE_SELF_STATUS index=1 status=00000000\")"); }
+        if(!(output.contains("PF318A_NATIVE_COMPARE_STATUS index=1 status=c00000d4"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF318A_NATIVE_COMPARE_STATUS index=1 status=c00000d4\")"); }
+        if(!(output.contains("PF318A_HOST_X18_UNCHANGED index=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF318A_HOST_X18_UNCHANGED index=1\")"); }
+        if(!(output.contains("PF318A_RETURN_TO_PE index=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF318A_RETURN_TO_PE index=1\")"); }
+        if(!(output.contains("PF318A_NEXT_PE_BOUNDARY kind=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF318A_NEXT_PE_BOUNDARY kind=1\")"); }
+        if(!(output.contains("PF318A_FIXED_COMPARE_BATCH_OK count="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF318A_FIXED_COMPARE_BATCH_OK count=\")"); }
+        if(!((output.contains("PF318A_NEXT_DISTINCT_SERVICE_OBSERVED") || output.contains("PF318A_COMPARE_BUDGET_REACHED")))) { missing++; append("PF327A_MISSING mode=startup condition="+"((\"PF318A_NEXT_DISTINCT_SERVICE_OBSERVED\") || (\"PF318A_COMPARE_BUDGET_REACHED\"))"); }
+        if(!(output.contains("PF319A_NATIVE_PROTECT_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF319A_NATIVE_PROTECT_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF319A_PROTECT_REQUEST"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF319A_PROTECT_REQUEST\")"); }
+        if(!(output.contains("PF319A_OWNED_FIRST_SECTION_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF319A_OWNED_FIRST_SECTION_OK\")"); }
+        if(!(output.contains("PF319A_NATIVE_PROTECT_STATUS=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF319A_NATIVE_PROTECT_STATUS=00000000\")"); }
+        if(!(output.contains("PF319A_NATIVE_RW_NX_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF319A_NATIVE_RW_NX_READBACK_OK\")"); }
+        if(!(output.contains("PF319A_GUEST_OUTPUT_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF319A_GUEST_OUTPUT_READBACK_OK\")"); }
+        if(!(output.contains("PF319A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF319A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF319A_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF319A_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF319A_NEXT_PE_BOUNDARY kind=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF319A_NEXT_PE_BOUNDARY kind=1\")"); }
+        if(!(output.contains("PF319A_FIXED_PROTECT_RETURN_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF319A_FIXED_PROTECT_RETURN_OK\")"); }
+        if(!(output.contains("PF320A_NATIVE_PROTECT_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF320A_NATIVE_PROTECT_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF320A_PROTECT_REQUEST"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF320A_PROTECT_REQUEST\")"); }
+        if(!(output.contains("PF320A_OWNED_NEXT_SECTION_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF320A_OWNED_NEXT_SECTION_OK\")"); }
+        if(!(output.contains("PF320A_NATIVE_PROTECT_STATUS index=2 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF320A_NATIVE_PROTECT_STATUS index=2 status=00000000\")"); }
+        if(!(output.contains("PF320A_NATIVE_RW_NX_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF320A_NATIVE_RW_NX_READBACK_OK\")"); }
+        if(!(output.contains("PF320A_GUEST_OUTPUT_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF320A_GUEST_OUTPUT_READBACK_OK\")"); }
+        if(!(output.contains("PF320A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF320A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF320A_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF320A_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF320A_NEXT_PE_BOUNDARY kind=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF320A_NEXT_PE_BOUNDARY kind=1\")"); }
+        if(!(output.contains("PF320A_FIXED_PROTECT_BATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF320A_FIXED_PROTECT_BATCH_OK\")"); }
+        if(!((output.contains("PF320A_ALL_SECTIONS_WRITABLE_OK") || output.contains("PF320A_PROTECT_BUDGET_REACHED") || output.contains("PF320A_NEXT_DISTINCT_SERVICE_OBSERVED")))) { missing++; append("PF327A_MISSING mode=startup condition="+"((\"PF320A_ALL_SECTIONS_WRITABLE_OK\") || (\"PF320A_PROTECT_BUDGET_REACHED\") || (\"PF320A_NEXT_DISTINCT_SERVICE_OBSERVED\"))"); }
+        if(!(output.contains("PF321A_NATIVE_PROTECT_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_NATIVE_PROTECT_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF321A_PROTECT_REQUEST"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_PROTECT_REQUEST\")"); }
+        if(!(output.contains("PF321A_OWNED_NEXT_SECTION_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_OWNED_NEXT_SECTION_OK\")"); }
+        if(!(output.contains("PF321A_NATIVE_RW_NX_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_NATIVE_RW_NX_READBACK_OK\")"); }
+        if(!(output.contains("PF321A_GUEST_OUTPUT_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_GUEST_OUTPUT_READBACK_OK\")"); }
+        if(!(output.contains("PF321A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF321A_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF321A_NEXT_PE_BOUNDARY kind=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_NEXT_PE_BOUNDARY kind=1\")"); }
+        if(!(output.contains("PF321A_NATIVE_PROTECT_STATUS index=6 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_NATIVE_PROTECT_STATUS index=6 status=00000000\")"); }
+        if(!(output.contains("PF321A_NATIVE_PROTECT_STATUS index=7 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_NATIVE_PROTECT_STATUS index=7 status=00000000\")"); }
+        if(!(output.contains("PF321A_NATIVE_PROTECT_STATUS index=8 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_NATIVE_PROTECT_STATUS index=8 status=00000000\")"); }
+        if(!(output.contains("PF321A_NATIVE_PROTECT_STATUS index=9 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_NATIVE_PROTECT_STATUS index=9 status=00000000\")"); }
+        if(!(output.contains("PF321A_NATIVE_PROTECT_STATUS index=10 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_NATIVE_PROTECT_STATUS index=10 status=00000000\")"); }
+        if(!(output.contains("PF321A_NATIVE_PROTECT_STATUS index=11 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_NATIVE_PROTECT_STATUS index=11 status=00000000\")"); }
+        if(!(output.contains("PF321A_NATIVE_PROTECT_STATUS index=12 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_NATIVE_PROTECT_STATUS index=12 status=00000000\")"); }
+        if(!(output.contains("PF321A_SECTION_LEDGER_OK index=1 old="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_SECTION_LEDGER_OK index=1 old=\")"); }
+        if(!(output.contains("PF321A_SECTION_LEDGER_OK index=2 old="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_SECTION_LEDGER_OK index=2 old=\")"); }
+        if(!(output.contains("PF321A_SECTION_LEDGER_OK index=3 old="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_SECTION_LEDGER_OK index=3 old=\")"); }
+        if(!(output.contains("PF321A_SECTION_LEDGER_OK index=4 old="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_SECTION_LEDGER_OK index=4 old=\")"); }
+        if(!(output.contains("PF321A_SECTION_LEDGER_OK index=5 old="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_SECTION_LEDGER_OK index=5 old=\")"); }
+        if(!(output.contains("PF321A_SECTION_LEDGER_OK index=6 old="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_SECTION_LEDGER_OK index=6 old=\")"); }
+        if(!(output.contains("PF321A_SECTION_LEDGER_OK index=7 old="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_SECTION_LEDGER_OK index=7 old=\")"); }
+        if(!(output.contains("PF321A_SECTION_LEDGER_OK index=8 old="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_SECTION_LEDGER_OK index=8 old=\")"); }
+        if(!(output.contains("PF321A_SECTION_LEDGER_OK index=9 old="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_SECTION_LEDGER_OK index=9 old=\")"); }
+        if(!(output.contains("PF321A_SECTION_LEDGER_OK index=10 old="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_SECTION_LEDGER_OK index=10 old=\")"); }
+        if(!(output.contains("PF321A_SECTION_LEDGER_OK index=11 old="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_SECTION_LEDGER_OK index=11 old=\")"); }
+        if(!(output.contains("PF321A_SECTION_LEDGER_OK index=12 old="))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_SECTION_LEDGER_OK index=12 old=\")"); }
+        if(!(output.contains("PF321A_ALL_SECTIONS_WRITABLE_OK total=12"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_ALL_SECTIONS_WRITABLE_OK total=12\")"); }
+        if(!(output.contains("PF321A_FIXED_PROTECT_COMPLETE_OK additional=7 total=12"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF321A_FIXED_PROTECT_COMPLETE_OK additional=7 total=12\")"); }
+        if(!(output.contains("PF322A_RELOCATION_SNAPSHOT_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_RELOCATION_SNAPSHOT_OK\")"); }
+        if(!(output.contains("PF322A_NATIVE_DIR64_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_NATIVE_DIR64_READBACK_OK\")"); }
+        if(!(output.contains("PF322A_NATIVE_RESTORE_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_NATIVE_RESTORE_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF322A_RESTORE_REQUEST"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_RESTORE_REQUEST\")"); }
+        if(!(output.contains("PF322A_OWNED_RESTORE_RANGE_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_OWNED_RESTORE_RANGE_OK\")"); }
+        if(!(output.contains("PF322A_ORIGINAL_PROTECTION_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_ORIGINAL_PROTECTION_READBACK_OK\")"); }
+        if(!(output.contains("PF322A_GUEST_OUTPUT_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_GUEST_OUTPUT_READBACK_OK\")"); }
+        if(!(output.contains("PF322A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF322A_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF322A_NEXT_PE_BOUNDARY kind=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_NEXT_PE_BOUNDARY kind=1\")"); }
+        if(!(output.contains("PF322A_NATIVE_RESTORE_STATUS index=1 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_NATIVE_RESTORE_STATUS index=1 status=00000000\")"); }
+        if(!(output.contains("PF322A_NATIVE_RESTORE_STATUS index=2 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_NATIVE_RESTORE_STATUS index=2 status=00000000\")"); }
+        if(!(output.contains("PF322A_NATIVE_RESTORE_STATUS index=3 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_NATIVE_RESTORE_STATUS index=3 status=00000000\")"); }
+        if(!(output.contains("PF322A_NATIVE_RESTORE_STATUS index=4 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_NATIVE_RESTORE_STATUS index=4 status=00000000\")"); }
+        if(!(output.contains("PF322A_NATIVE_RESTORE_STATUS index=5 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_NATIVE_RESTORE_STATUS index=5 status=00000000\")"); }
+        if(!(output.contains("PF322A_NATIVE_RESTORE_STATUS index=6 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_NATIVE_RESTORE_STATUS index=6 status=00000000\")"); }
+        if(!(output.contains("PF322A_NATIVE_RESTORE_STATUS index=7 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_NATIVE_RESTORE_STATUS index=7 status=00000000\")"); }
+        if(!(output.contains("PF322A_NATIVE_RESTORE_STATUS index=8 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_NATIVE_RESTORE_STATUS index=8 status=00000000\")"); }
+        if(!(output.contains("PF322A_NATIVE_RESTORE_STATUS index=9 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_NATIVE_RESTORE_STATUS index=9 status=00000000\")"); }
+        if(!(output.contains("PF322A_NATIVE_RESTORE_STATUS index=10 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_NATIVE_RESTORE_STATUS index=10 status=00000000\")"); }
+        if(!(output.contains("PF322A_NATIVE_RESTORE_STATUS index=11 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_NATIVE_RESTORE_STATUS index=11 status=00000000\")"); }
+        if(!(output.contains("PF322A_NATIVE_RESTORE_STATUS index=12 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_NATIVE_RESTORE_STATUS index=12 status=00000000\")"); }
+        if(!(output.contains("PF322A_FINAL_PROTECTION_LEDGER_OK index=1\n"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_FINAL_PROTECTION_LEDGER_OK index=1 \")"); }
+        if(!(output.contains("PF322A_FINAL_PROTECTION_LEDGER_OK index=2\n"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_FINAL_PROTECTION_LEDGER_OK index=2 \")"); }
+        if(!(output.contains("PF322A_FINAL_PROTECTION_LEDGER_OK index=3\n"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_FINAL_PROTECTION_LEDGER_OK index=3 \")"); }
+        if(!(output.contains("PF322A_FINAL_PROTECTION_LEDGER_OK index=4\n"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_FINAL_PROTECTION_LEDGER_OK index=4 \")"); }
+        if(!(output.contains("PF322A_FINAL_PROTECTION_LEDGER_OK index=5\n"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_FINAL_PROTECTION_LEDGER_OK index=5 \")"); }
+        if(!(output.contains("PF322A_FINAL_PROTECTION_LEDGER_OK index=6\n"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_FINAL_PROTECTION_LEDGER_OK index=6 \")"); }
+        if(!(output.contains("PF322A_FINAL_PROTECTION_LEDGER_OK index=7\n"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_FINAL_PROTECTION_LEDGER_OK index=7 \")"); }
+        if(!(output.contains("PF322A_FINAL_PROTECTION_LEDGER_OK index=8\n"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_FINAL_PROTECTION_LEDGER_OK index=8 \")"); }
+        if(!(output.contains("PF322A_FINAL_PROTECTION_LEDGER_OK index=9\n"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_FINAL_PROTECTION_LEDGER_OK index=9 \")"); }
+        if(!(output.contains("PF322A_FINAL_PROTECTION_LEDGER_OK index=10\n"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_FINAL_PROTECTION_LEDGER_OK index=10 \")"); }
+        if(!(output.contains("PF322A_FINAL_PROTECTION_LEDGER_OK index=11\n"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_FINAL_PROTECTION_LEDGER_OK index=11 \")"); }
+        if(!(output.contains("PF322A_FINAL_PROTECTION_LEDGER_OK index=12\n"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_FINAL_PROTECTION_LEDGER_OK index=12 \")"); }
+        if(!(output.contains("PF322A_FIXED_RELOCATION_RESTORE_OK total=12"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF322A_FIXED_RELOCATION_RESTORE_OK total=12\")"); }
+        if(!(output.contains("PF323A_NATIVE_OPEN_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF323A_NATIVE_OPEN_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF323A_OPEN_REQUEST"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF323A_OPEN_REQUEST\")"); }
+        if(!(output.contains("PF323A_OPEN_PATH"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF323A_OPEN_PATH\")"); }
+        if(!(output.contains("PF323A_EXACT_KERNELBASE_READONLY_PATH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF323A_EXACT_KERNELBASE_READONLY_PATH_OK\")"); }
+        if(!(output.contains("PF323A_NATIVE_OPEN_STATUS=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF323A_NATIVE_OPEN_STATUS=00000000\")"); }
+        if(!(output.contains("PF323A_PINNED_FILE_SIZE_OK bytes=4456448"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF323A_PINNED_FILE_SIZE_OK bytes=4456448\")"); }
+        if(!(output.contains("PF323A_GUEST_HANDLE_AND_IO_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF323A_GUEST_HANDLE_AND_IO_READBACK_OK\")"); }
+        if(!(output.contains("PF323A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF323A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF323A_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF323A_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF323A_LIVE_KERNELBASE_HANDLE_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF323A_LIVE_KERNELBASE_HANDLE_OK\")"); }
+        if(!(output.contains("PF323A_NEXT_PE_BOUNDARY kind=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF323A_NEXT_PE_BOUNDARY kind=1\")"); }
+        if(!(output.contains("PF323A_FIXED_KERNELBASE_OPEN_RETURN_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF323A_FIXED_KERNELBASE_OPEN_RETURN_OK\")"); }
+        if(!(output.contains("PF324A_NATIVE_FSCTL_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_NATIVE_FSCTL_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF324A_NATIVE_FSCTL_STATUS=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_NATIVE_FSCTL_STATUS=00000000\")"); }
+        if(!(output.contains("PF324A_NATIVE_OBJECT_ID_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_NATIVE_OBJECT_ID_MATCH_OK\")"); }
+        if(!(output.contains("PF324A_GUEST_OBJECT_ID_AND_IO_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_GUEST_OBJECT_ID_AND_IO_READBACK_OK\")"); }
+        if(!(output.contains("PF324A_NATIVE_SECTION_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_NATIVE_SECTION_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF324A_NATIVE_SECTION_STATUS=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_NATIVE_SECTION_STATUS=00000000\")"); }
+        if(!(output.contains("PF324A_NATIVE_ARM64_DLL_METADATA_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_NATIVE_ARM64_DLL_METADATA_OK\")"); }
+        if(!(output.contains("PF324A_GUEST_SECTION_HANDLE_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_GUEST_SECTION_HANDLE_READBACK_OK\")"); }
+        if(!(output.contains("PF324A_NATIVE_QUERY_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_NATIVE_QUERY_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF324A_NATIVE_QUERY_STATUS=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_NATIVE_QUERY_STATUS=00000000\")"); }
+        if(!(output.contains("PF324A_GUEST_IMAGE_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_GUEST_IMAGE_READBACK_OK\")"); }
+        if(!(output.contains("PF324A_NATIVE_CLOSE_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_NATIVE_CLOSE_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF324A_NATIVE_CLOSE_STATUS=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_NATIVE_CLOSE_STATUS=00000000\")"); }
+        if(!(output.contains("PF324A_CLOSED_FILE_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_CLOSED_FILE_READBACK_OK\")"); }
+        if(!(output.contains("PF324A_SECTION_SURVIVES_FILE_CLOSE_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_SECTION_SURVIVES_FILE_CLOSE_OK\")"); }
+        if(!(output.contains("PF324A_NATIVE_MAP_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_NATIVE_MAP_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF324A_NATIVE_MAP_STATUS"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_NATIVE_MAP_STATUS\")"); }
+        if(!(output.contains("PF324A_MAPPED_PE_HEADERS_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_MAPPED_PE_HEADERS_OK\")"); }
+        if(!(output.contains("PF324A_MAPPED_ENTRY_RX_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_MAPPED_ENTRY_RX_OK\")"); }
+        if(!(output.contains("PF324A_GUEST_MAP_OUTPUT_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_GUEST_MAP_OUTPUT_READBACK_OK\")"); }
+        if(!(output.contains("PF324A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF324A_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF324A_NEXT_PE_BOUNDARY kind=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_NEXT_PE_BOUNDARY kind=1\")"); }
+        if(!(output.contains("PF324A_FIXED_KERNELBASE_MAP_BATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF324A_FIXED_KERNELBASE_MAP_BATCH_OK\")"); }
+        if(!((output.contains("PF324A_NATIVE_MAP_STATUS=00000000") || output.contains("PF324A_NATIVE_MAP_STATUS=40000003")))) { missing++; append("PF327A_MISSING mode=startup condition="+"((\"PF324A_NATIVE_MAP_STATUS=00000000\") || (\"PF324A_NATIVE_MAP_STATUS=40000003\"))"); }
+        if(!(output.contains("PF325A_NATIVE_COMPARE_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_NATIVE_COMPARE_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF325A_VERIFIED_IMAGE_PAIR_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_VERIFIED_IMAGE_PAIR_OK\")"); }
+        if(!(output.contains("PF325A_NATIVE_SELF_STATUS"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_NATIVE_SELF_STATUS\")"); }
+        if(!(output.contains("PF325A_NATIVE_COMPARE_STATUS"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_NATIVE_COMPARE_STATUS\")"); }
+        if(!(output.contains("PF325A_NATIVE_PROTECT_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_NATIVE_PROTECT_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF325A_OWNED_SECTION_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_OWNED_SECTION_OK\")"); }
+        if(!(output.contains("PF325A_NATIVE_PROTECT_STATUS=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_NATIVE_PROTECT_STATUS=00000000\")"); }
+        if(!(output.contains("PF325A_NATIVE_RW_NX_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_NATIVE_RW_NX_READBACK_OK\")"); }
+        if(!(output.contains("PF325A_WRITE_LEDGER_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_WRITE_LEDGER_OK\")"); }
+        if(!(output.contains("PF325A_RELOCATION_SNAPSHOT_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_RELOCATION_SNAPSHOT_OK\")"); }
+        if(!(output.contains("PF325A_NATIVE_DIR64_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_NATIVE_DIR64_READBACK_OK\")"); }
+        if(!(output.contains("PF325A_NATIVE_RESTORE_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_NATIVE_RESTORE_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF325A_NATIVE_RESTORE_STATUS"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_NATIVE_RESTORE_STATUS\")"); }
+        if(!(output.contains("PF325A_ORIGINAL_PROTECTION_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_ORIGINAL_PROTECTION_READBACK_OK\")"); }
+        if(!(output.contains("PF325A_GUEST_OUTPUT_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_GUEST_OUTPUT_READBACK_OK\")"); }
+        if(!(output.contains("PF325A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF325A_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF325A_FINAL_PROTECTION_LEDGER_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_FINAL_PROTECTION_LEDGER_OK\")"); }
+        if(!(output.contains("PF325A_FIXED_KERNELBASE_RELOCATION_RESTORE_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_FIXED_KERNELBASE_RELOCATION_RESTORE_OK\")"); }
+        if(!(output.contains("PF325A_NEXT_PE_BOUNDARY kind=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_NEXT_PE_BOUNDARY kind=1\")"); }
+        if(!(output.contains("PF325A_NATIVE_SELF_STATUS index=1 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_NATIVE_SELF_STATUS index=1 status=00000000\")"); }
+        if(!(output.contains("PF325A_NATIVE_COMPARE_STATUS index=1 status=c00000d4"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_NATIVE_COMPARE_STATUS index=1 status=c00000d4\")"); }
+        if(!(output.contains("PF325A_NATIVE_RESTORE_STATUS index=1 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF325A_NATIVE_RESTORE_STATUS index=1 status=00000000\")"); }
+        if(!(output.contains("PF326A_NATIVE_IAT_PROTECT_SERVICE_MATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF326A_NATIVE_IAT_PROTECT_SERVICE_MATCH_OK\")"); }
+        if(!(output.contains("PF326A_IAT_PROTECT_REQUEST"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF326A_IAT_PROTECT_REQUEST\")"); }
+        if(!(output.contains("PF326A_IMPORT_DESCRIPTOR"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF326A_IMPORT_DESCRIPTOR\")"); }
+        if(!(output.contains("PF326A_IAT_SNAPSHOT_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF326A_IAT_SNAPSHOT_OK\")"); }
+        if(!(output.contains("PF326A_NATIVE_PROTECT_STATUS"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF326A_NATIVE_PROTECT_STATUS\")"); }
+        if(!(output.contains("PF326A_NATIVE_IAT_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF326A_NATIVE_IAT_READBACK_OK\")"); }
+        if(!(output.contains("PF326A_GUEST_OUTPUT_READBACK_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF326A_GUEST_OUTPUT_READBACK_OK\")"); }
+        if(!(output.contains("PF326A_HOST_X18_UNCHANGED"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF326A_HOST_X18_UNCHANGED\")"); }
+        if(!(output.contains("PF326A_RETURN_TO_PE"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF326A_RETURN_TO_PE\")"); }
+        if(!(output.contains("PF326A_IAT_ORIGINAL_PROTECTION_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF326A_IAT_ORIGINAL_PROTECTION_OK\")"); }
+        if(!(output.contains("PF326A_FIXED_NATIVE_IAT_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF326A_FIXED_NATIVE_IAT_OK\")"); }
+        if(!(output.contains("PF326A_NEXT_PE_BOUNDARY"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF326A_NEXT_PE_BOUNDARY\")"); }
+        if(!(output.contains("PF326A_NATIVE_PROTECT_STATUS stage=0 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF326A_NATIVE_PROTECT_STATUS stage=0 status=00000000\")"); }
+        if(!(output.contains("PF326A_NATIVE_PROTECT_STATUS stage=1 status=00000000"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF326A_NATIVE_PROTECT_STATUS stage=1 status=00000000\")"); }
+        if(!(output.contains("PF326A_NEXT_PE_BOUNDARY kind=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF326A_NEXT_PE_BOUNDARY kind=1\")"); }
+        if(!(output.contains("PF327A_IAT_PAIR_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF327A_IAT_PAIR_OK\")"); }
+        if(!(output.contains("PF327A_NATIVE_FRONTIER kind=1"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF327A_NATIVE_FRONTIER kind=1\")"); }
+        if(!(output.contains("PF327A_BOUNDED_IAT_BATCH_OK"))) { missing++; append("PF327A_MISSING mode=startup condition="+"(\"PF327A_BOUNDED_IAT_BATCH_OK\")"); }
+        append("PF327A_MISSING_COUNT mode=startup missing="+missing+" total=349");
     }
     private boolean runFixed(File executable,String mode,String marker) throws Exception {
         File log=File.createTempFile("pf266c-", ".log",getCacheDir());
@@ -657,7 +1199,14 @@ public final class ResearchActivity extends Activity {
             if(mode.equals("wine-startup")) proof=proof && output.contains("PF324A_NATIVE_FSCTL_SERVICE_MATCH_OK") && output.contains("PF324A_NATIVE_FSCTL_STATUS=00000000") && output.contains("PF324A_NATIVE_OBJECT_ID_MATCH_OK") && output.contains("PF324A_GUEST_OBJECT_ID_AND_IO_READBACK_OK") && output.contains("PF324A_NATIVE_SECTION_SERVICE_MATCH_OK") && output.contains("PF324A_NATIVE_SECTION_STATUS=00000000") && output.contains("PF324A_NATIVE_ARM64_DLL_METADATA_OK") && output.contains("PF324A_GUEST_SECTION_HANDLE_READBACK_OK") && output.contains("PF324A_NATIVE_QUERY_SERVICE_MATCH_OK") && output.contains("PF324A_NATIVE_QUERY_STATUS=00000000") && output.contains("PF324A_GUEST_IMAGE_READBACK_OK") && output.contains("PF324A_NATIVE_CLOSE_SERVICE_MATCH_OK") && output.contains("PF324A_NATIVE_CLOSE_STATUS=00000000") && output.contains("PF324A_CLOSED_FILE_READBACK_OK") && output.contains("PF324A_SECTION_SURVIVES_FILE_CLOSE_OK") && output.contains("PF324A_NATIVE_MAP_SERVICE_MATCH_OK") && output.contains("PF324A_NATIVE_MAP_STATUS") && output.contains("PF324A_MAPPED_PE_HEADERS_OK") && output.contains("PF324A_MAPPED_ENTRY_RX_OK") && output.contains("PF324A_GUEST_MAP_OUTPUT_READBACK_OK") && output.contains("PF324A_HOST_X18_UNCHANGED") && output.contains("PF324A_RETURN_TO_PE") && output.contains("PF324A_NEXT_PE_BOUNDARY kind=1") && output.contains("PF324A_FIXED_KERNELBASE_MAP_BATCH_OK") && (output.contains("PF324A_NATIVE_MAP_STATUS=00000000") || output.contains("PF324A_NATIVE_MAP_STATUS=40000003"));
             if(mode.equals("wine-startup")) proof=proof && output.contains("PF325A_NATIVE_COMPARE_SERVICE_MATCH_OK") && output.contains("PF325A_VERIFIED_IMAGE_PAIR_OK") && output.contains("PF325A_NATIVE_SELF_STATUS") && output.contains("PF325A_NATIVE_COMPARE_STATUS") && output.contains("PF325A_NATIVE_PROTECT_SERVICE_MATCH_OK") && output.contains("PF325A_OWNED_SECTION_OK") && output.contains("PF325A_NATIVE_PROTECT_STATUS=00000000") && output.contains("PF325A_NATIVE_RW_NX_READBACK_OK") && output.contains("PF325A_WRITE_LEDGER_OK") && output.contains("PF325A_RELOCATION_SNAPSHOT_OK") && output.contains("PF325A_NATIVE_DIR64_READBACK_OK") && output.contains("PF325A_NATIVE_RESTORE_SERVICE_MATCH_OK") && output.contains("PF325A_NATIVE_RESTORE_STATUS") && output.contains("PF325A_ORIGINAL_PROTECTION_READBACK_OK") && output.contains("PF325A_GUEST_OUTPUT_READBACK_OK") && output.contains("PF325A_HOST_X18_UNCHANGED") && output.contains("PF325A_RETURN_TO_PE") && output.contains("PF325A_FINAL_PROTECTION_LEDGER_OK") && output.contains("PF325A_FIXED_KERNELBASE_RELOCATION_RESTORE_OK") && output.contains("PF325A_NEXT_PE_BOUNDARY kind=1") && output.contains("PF325A_NATIVE_SELF_STATUS index=1 status=00000000") && output.contains("PF325A_NATIVE_COMPARE_STATUS index=1 status=c00000d4") && output.contains("PF325A_NATIVE_RESTORE_STATUS index=1 status=00000000");
             if(mode.equals("wine-startup")) proof=proof && output.contains("PF326A_NATIVE_IAT_PROTECT_SERVICE_MATCH_OK") && output.contains("PF326A_IAT_PROTECT_REQUEST") && output.contains("PF326A_IMPORT_DESCRIPTOR") && output.contains("PF326A_IAT_SNAPSHOT_OK") && output.contains("PF326A_NATIVE_PROTECT_STATUS") && output.contains("PF326A_NATIVE_IAT_READBACK_OK") && output.contains("PF326A_GUEST_OUTPUT_READBACK_OK") && output.contains("PF326A_HOST_X18_UNCHANGED") && output.contains("PF326A_RETURN_TO_PE") && output.contains("PF326A_IAT_ORIGINAL_PROTECTION_OK") && output.contains("PF326A_FIXED_NATIVE_IAT_OK") && output.contains("PF326A_NEXT_PE_BOUNDARY") && output.contains("PF326A_NATIVE_PROTECT_STATUS stage=0 status=00000000") && output.contains("PF326A_NATIVE_PROTECT_STATUS stage=1 status=00000000") && output.contains("PF326A_NEXT_PE_BOUNDARY kind=1");
-            return done && process.exitValue()==0 && output.contains(marker) && proof;
+            if(mode.equals("wine-startup")) proof=proof && output.contains("PF327A_IAT_PAIR_OK") && output.contains("PF327A_NATIVE_FRONTIER kind=1") && output.contains("PF327A_BOUNDED_IAT_BATCH_OK");
+            boolean ok=done && process.exitValue()==0 && output.contains(marker) && proof;
+            if(!ok) {
+                append("PF327A_CASE_ERROR mode="+mode+" exit="+(done?process.exitValue():-1)+" proof="+proof+" marker="+output.contains(marker));
+                if(mode.equals("wine-map")) pf327aMissingMap(output);
+                if(mode.equals("wine-startup")) pf327aMissingStartup(output);
+            }
+            return ok;
         } finally {
             if(process!=null && process.isAlive()) process.destroyForcibly();
             log.delete();
@@ -708,7 +1257,7 @@ public final class HandoffTest {
     }
     @Test public void fixedBionicHandoff() throws Exception {
         Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
-        assertEquals("org.playforge.research.bionic266b.pf326a",context.getPackageName());
+        assertEquals("org.playforge.research.bionic266b.pf327a",context.getPackageName());
         assertTrue(android.os.Process.is64Bit());
         assertEquals("aarch64",android.system.Os.uname().machine);
         assertTrue(Arrays.asList(Build.SUPPORTED_64_BIT_ABIS).contains("arm64-v8a"));
@@ -756,8 +1305,8 @@ for apk in "$out/"*.apk; do
   "$tools/apksigner" verify --print-certs "$apk" > "$apk.signing.txt"
   "$tools/aapt" dump badging "$apk" > "$apk.badging.txt"
 done
-grep -q "package: name='org.playforge.research.bionic266b.pf326a'" "$out/isolated-app.apk.badging.txt"
-grep -q "targetPackage='org.playforge.research.bionic266b.pf326a'" "$out/isolated-test.apk.badging.txt" || "$tools/aapt" dump xmltree "$out/isolated-test.apk" AndroidManifest.xml | grep -F 'org.playforge.research.bionic266b.pf326a'
+grep -q "package: name='org.playforge.research.bionic266b.pf327a'" "$out/isolated-app.apk.badging.txt"
+grep -q "targetPackage='org.playforge.research.bionic266b.pf327a'" "$out/isolated-test.apk.badging.txt" || "$tools/aapt" dump xmltree "$out/isolated-test.apk" AndroidManifest.xml | grep -F 'org.playforge.research.bionic266b.pf327a'
 python3 - "$out" <<'PY'
 import pathlib,re,sys
 p=pathlib.Path(sys.argv[1])
@@ -769,7 +1318,7 @@ PY
 cp -a "$root/app/src" "$out/source"
 cp "$root/"{settings.gradle,build.gradle,gradle.properties} "$out/"
 cp "$root/app/build.gradle" "$out/app-build.gradle"
-printf '%s\n' 'Manual isolated ARM64 diagnostic: retain 316A and previous proofs; compare only verified image mappings using the real NtAreMappedFilesTheSame status, permit at most four additional comparisons, then complete all twelve verified kernel32 section protection requests and recheck the original protection ledger; snapshot checked DIR64 relocations, verify original PE loader relocation readback, restore twelve original protections, validate kernelbase open, object identity, image section, query, file close and mapped PE headers/entry; continue kernelbase comparisons, bounded writable section pass, independent DIR64 readback and original protection restoration; verify first native kernelbase-to-ntdll IAT descriptor using independent export resolution and original protection restoration; stop before subsequent unreviewed services or execution. No DLL entry call, WineBoot or normal CMD execution. Android result untested. Separate package; disposable test key; not an update of earlier research packages.' > "$out/SCOPE.txt"
+printf '%s\n' 'Manual isolated ARM64 diagnostic: retain 316A and previous proofs; compare only verified image mappings using the real NtAreMappedFilesTheSame status, permit at most four additional comparisons, then complete all twelve verified kernel32 section protection requests and recheck the original protection ledger; snapshot checked DIR64 relocations, verify original PE loader relocation readback, restore twelve original protections, validate kernelbase open, object identity, image section, query, file close and mapped PE headers/entry; continue kernelbase comparisons, bounded writable section pass, independent DIR64 readback and original protection restoration; verify first native kernelbase-to-ntdll IAT descriptor and up to 32 direct import pairs across pinned modules, preserve independent export readback and protection restoration, collect independent case outcomes and missing proof markers; stop on unsupported requests. No DLL entry call, WineBoot or normal CMD execution. Android result untested. Separate package; disposable test key; not an update of earlier research packages.' > "$out/SCOPE.txt"
 (cd "$out"; sha256sum *.apk *.txt > SHA256SUMS)
 echo PF266C_MANUAL_PACKAGE_BUILT
 echo PF266C_ANDROID_RUNTIME_NOT_TESTED

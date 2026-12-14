@@ -60,7 +60,7 @@ int main(int argc,char **argv) {
         fprintf(stderr,"PF266C_EXEC_FAILED errno=%d %s\n",e,strerror(e));
         _exit(125);
     }
-    int status=0, timed_out=0, socket_seen=0;
+    int status=0, timed_out=0, socket_seen=0, observed_tick=-1, stop_requested=0;
     const struct timespec tick={0,100000000};
     pid_t got=0;
     for(int i=0;i<120;i++) {
@@ -68,12 +68,23 @@ int main(int argc,char **argv) {
             struct stat st;
             if(!lstat(socket_path,&st) && S_ISSOCK(st.st_mode) && st.st_uid==getuid() && !(st.st_mode&077)) {
                 socket_seen=1;
+                observed_tick=i;
                 puts("PF269A_SERVER_SOCKET_OBSERVED");
             }
         }
         got=waitpid(pid,&status,WNOHANG);
         if(got==pid) break;
         if(got<0 && errno!=EINTR) { perror("waitpid"); return 5; }
+        if(server_foreground && got==0 && socket_seen && !stop_requested && i-observed_tick>=15) {
+            struct stat st;
+            if(!lstat(socket_path,&st) && S_ISSOCK(st.st_mode) && st.st_uid==getuid() && !(st.st_mode&077)) {
+                puts("PF269C_SERVER_STABLE");
+                if(kill(pid,SIGTERM)==0) {
+                    stop_requested=1;
+                    puts("PF269C_SERVER_STOP_REQUESTED");
+                } else perror("SIGTERM");
+            }
+        }
         nanosleep(&tick,NULL);
     }
     if(got!=pid) {
@@ -88,13 +99,19 @@ int main(int argc,char **argv) {
         return 6;
     }
     if(!WIFEXITED(status)) return 7;
-    printf("PF266C_EXIT=%d EXPECTED=%d\n",WEXITSTATUS(status),expected);
-    if(server_foreground && !timed_out && WEXITSTATUS(status)==0) {
+    if(server_foreground) printf("PF269C_SERVER_EXIT=%d\n",WEXITSTATUS(status));
+    else printf("PF266C_EXIT=%d EXPECTED=%d\n",WEXITSTATUS(status),expected);
+    if(server_foreground) {
         struct stat st;
-        if(!socket_seen || !lstat(socket_path,&st) || errno!=ENOENT) {
+        int code=WEXITSTATUS(status);
+        if(timed_out || !stop_requested || !socket_seen || (code!=0 && code!=1) ||
+           !lstat(socket_path,&st) || errno!=ENOENT) {
             puts("PF269A_SERVER_LIFECYCLE_PROOF_FAILED"); return 9;
         }
+        printf("PF269C_CONTROLLED_EXIT=%d\n",code);
         puts("PF269A_SERVER_SOCKET_CLEANED");
+        puts("PF269C_SERVER_CONTROLLED_SHUTDOWN_OK");
+        return 0;
     }
     return !timed_out && WEXITSTATUS(status)==(expected)?0:8;
 }

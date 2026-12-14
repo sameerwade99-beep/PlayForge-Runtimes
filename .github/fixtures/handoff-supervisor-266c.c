@@ -1,4 +1,4 @@
-/* Fixed diagnostic supervisor, no arbitrary arguments or Wine initialization. */
+/* Fixed diagnostic supervisor, no arbitrary arguments or full Wine initialization. */
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,8 +12,8 @@
 
 int main(int argc,char **argv) {
     setvbuf(stdout,NULL,_IONBF,0);
-    if(argc!=2 || (strcmp(argv[1],"direct") && strcmp(argv[1],"handoff") && strcmp(argv[1],"ntdll"))) return 2;
-    char dir[4096], fixture[4096], pre[4096], probe[4096];
+    if(argc!=2 || (strcmp(argv[1],"direct") && strcmp(argv[1],"handoff") && strcmp(argv[1],"ntdll") && strcmp(argv[1],"wine-version") && strcmp(argv[1],"wine-handoff"))) return 2;
+    char dir[4096], fixture[4096], pre[4096], probe[4096], loader[4096];
     ssize_t n=readlink("/proc/self/exe",dir,sizeof(dir)-1);
     if(n<=0 || n>=(ssize_t)sizeof(dir)-1) return 3;
     dir[n]=0;
@@ -24,12 +24,19 @@ int main(int argc,char **argv) {
        snprintf(pre,sizeof(pre),"%s/libpf266b_preloader.so",dir)>=(int)sizeof(pre)) return 3;
     if(snprintf(probe,sizeof(probe),"%s/libpf267a_probe.so",dir)>=(int)sizeof(probe)) return 3;
     int direct=!strcmp(argv[1],"direct"), ntdll=!strcmp(argv[1],"ntdll");
-    int expected=direct?42:ntdll?44:43;
+    if(snprintf(loader,sizeof(loader),"%s/libplayforge_wine260.so",dir)>=(int)sizeof(loader)) return 3;
+    int version=!strcmp(argv[1],"wine-version"), wine_handoff=!strcmp(argv[1],"wine-handoff");
+    int expected=(version || wine_handoff)?0:direct?42:ntdll?44:43;
     printf("PF266C_CHILD_START=%s\n",argv[1]);
     pid_t pid=fork();
     if(pid<0) { perror("fork"); return 4; }
     if(!pid) {
-        if(direct) execl(fixture,fixture,"direct",(char *)NULL);
+        if(version || wine_handoff) {
+            puts("PF268A_VERSION_CHILD_START");
+            if(version) execl(loader,loader,"--version",(char *)NULL);
+            else execl(pre,pre,loader,"--version",(char *)NULL);
+        }
+        else if(direct) execl(fixture,fixture,"direct",(char *)NULL);
         else if(ntdll) execl(probe,probe,(char *)NULL);
         else execl(pre,pre,fixture,"handoff",(char *)NULL);
         int e=errno;

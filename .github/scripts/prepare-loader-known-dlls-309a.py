@@ -5,6 +5,7 @@ import sys
 root=Path(sys.argv[1])
 assert "-syscall=0x0058 NtOpenDirectoryObject(ptr long ptr)" in (root/"dlls/ntdll/ntdll.spec").read_text()
 v=(root/"dlls/ntdll/loader.c").read_text()
+assert "#define DIRECTORY_ALL_ACCESS            (STANDARD_RIGHTS_REQUIRED | 0xF)" in (root/"include/ddk/wdm.h").read_text()
 assert 'L"\\\\KnownDlls"' in v
 assert 'NtOpenDirectoryObject( &known_dlls_ntdir, DIRECTORY_ALL_ACCESS, &attr )' in v
 p=root/"dlls/ntdll/unix/signal_arm64.c"
@@ -47,6 +48,7 @@ static NTSTATUS pf309a_open_directory(const struct pf293a_args *a,ULONG64 host_x
     UNICODE_STRING name;
     WCHAR buf[64];
     static const char expected[]="\\knowndlls";
+    const ACCESS_MASK directory_all_access=STANDARD_RIGHTS_REQUIRED | 0xF;
     HANDLE key=NULL;
     ULONG64 after;
     NTSTATUS status;
@@ -54,7 +56,7 @@ static NTSTATUS pf309a_open_directory(const struct pf293a_args *a,ULONG64 host_x
     fprintf(stderr,"PF309A_DIRECTORY_REQUEST access=%lx output=%lx attributes=%lx\n",
             (unsigned long)a->a[1],(unsigned long)a->a[0],(unsigned long)a->a[2]);
     if(pf309a_done || !pf308a_open_done || pf308a_win9x_key || pf307a_nt_key ||
-       a->a[1]!=DIRECTORY_ALL_ACCESS || (a->a[0]&7) || (a->a[2]&7) ||
+       a->a[1]!=directory_all_access || (a->a[0]&7) || (a->a[2]&7) ||
        !pf300a_version_span(a->a[0],sizeof(key)) ||
        !pf297a_span(a->a[2],sizeof(attr),FALSE))
     { fprintf(stderr,"PF309A rejected unreviewed directory request or output\n"); _exit(1); }
@@ -79,7 +81,7 @@ static NTSTATUS pf309a_open_directory(const struct pf293a_args *a,ULONG64 host_x
     name.Buffer=buf;
     name.MaximumLength=name.Length+sizeof(WCHAR);
     attr.ObjectName=&name;
-    status=NtOpenDirectoryObject(&key,DIRECTORY_ALL_ACCESS,&attr);
+    status=NtOpenDirectoryObject(&key,directory_all_access,&attr);
     fprintf(stderr,"PF309A_NATIVE_DIRECTORY_STATUS=%08x handle=%p\n",(unsigned int)status,key);
     if(status==STATUS_SUCCESS)
     {

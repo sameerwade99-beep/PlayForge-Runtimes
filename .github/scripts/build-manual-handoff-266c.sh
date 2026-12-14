@@ -66,6 +66,11 @@ echo "a6afc23601c28330ac4f7c11c56bb7221c4f96fced41cfe032ac4137fa91a196  $server"
 mkdir -p "$root/app/src/main/assets/nls"
 cp "$RUNNER_TEMP/server269b/l_intl.nls" "$root/app/src/main/assets/nls/l_intl.nls"
 cp "$RUNNER_TEMP/server269b/server-nls.patch" "$out/"
+(cd "$RUNNER_TEMP/map273a"; sha256sum --strict -c SHA256SUMS)
+for name in libpf273a_ntdll.so libpf273a_wine.so; do
+  cp "$RUNNER_TEMP/map273a/$name" "$root/app/src/main/jniLibs/arm64-v8a/$name"
+done
+cp "$RUNNER_TEMP/map273a/273a-complete.patch" "$out/"
 (cd "$RUNNER_TEMP/core272a"; sha256sum --strict -c SHA256SUMS)
 python3 - "$RUNNER_TEMP/core272a" "$root/app/src/main/assets/core272a" <<'PY'
 import hashlib,json,pathlib,struct,sys,zipfile
@@ -98,6 +103,14 @@ with zipfile.ZipFile(archive) as z:
         p.parent.mkdir(parents=True,exist_ok=True)
         p.write_bytes(b)
         manifest.append(f"{name}\t{len(b)}\t{row['sha256']}\n")
+    for name in ("l_intl.nls","locale.nls"):
+        b=(src.parent/"map273a"/name).read_bytes()
+        assert 4096<len(b)<=64*1024*1024
+        path="share/wine/nls/"+name
+        p=dst/path
+        p.parent.mkdir(parents=True,exist_ok=True)
+        p.write_bytes(b)
+        manifest.append(f"{path}\t{len(b)}\t{hashlib.sha256(b).hexdigest()}\n")
     (dst/"manifest.tsv").write_text("".join(manifest))
 print("PF272A_CORE_DATA_BUILD_VERIFIED")
 PY
@@ -128,6 +141,7 @@ cp "$RUNNER_TEMP/ntdll267a/COPYING.LIB" "$root/app/src/main/assets/licenses/wine
 printf '%s\n' 'Wine 11.0, upstream source: https://github.com/wine-mirror/wine/tree/db11d0fe6a169c457e23d007e20404643d067aa8; candidate patch is supplied in 265B report.' > "$root/app/src/main/assets/licenses/wine/source.txt"
 cp "$RUNNER_TEMP/ntdll267a/265b-complete.patch" "$root/app/src/main/assets/licenses/wine/"
 cp "$RUNNER_TEMP/server269b/server-nls.patch" "$root/app/src/main/assets/licenses/wine/"
+cp "$RUNNER_TEMP/map273a/273a-complete.patch" "$root/app/src/main/assets/licenses/wine/"
 ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -Vr | head -1)
 "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang" -std=c11 -Wall -Wextra -Werror -fPIE -pie -Wl,-z,noexecstack,-z,max-page-size=16384 .github/fixtures/handoff-supervisor-266c.c -o "$root/app/src/main/jniLibs/arm64-v8a/libpf266c_supervisor.so"
 cp .github/fixtures/handoff-supervisor-266c.c "$out/"
@@ -196,15 +210,15 @@ android {
         applicationId 'org.playforge.research.bionic266b'
         minSdk 31
         targetSdk 35
-        versionCode 13
-        versionName '272B-research'
+        versionCode 14
+        versionName '273A-research'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a' }
     }
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            keepDebugSymbols += ['**/libpf266b_fixture.so','**/libpf266b_preloader.so','**/libpf266c_supervisor.so','**/libpf267a_probe.so','**/libplayforge_ntdll260.so','**/libplayforge_wine260.so','**/libplayforge_native_wineserver.so']
+            keepDebugSymbols += ['**/libpf266b_fixture.so','**/libpf266b_preloader.so','**/libpf266c_supervisor.so','**/libpf267a_probe.so','**/libplayforge_ntdll260.so','**/libplayforge_wine260.so','**/libplayforge_native_wineserver.so','**/libpf273a_ntdll.so','**/libpf273a_wine.so']
         }
     }
 }
@@ -216,7 +230,7 @@ dependencies {
 EOF
 cat > "$root/app/src/main/AndroidManifest.xml" <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <application android:label="PlayForge Research 272B" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
+  <application android:label="PlayForge Research 273A" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
     <activity android:name=".ResearchActivity" android:exported="true">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
@@ -240,6 +254,7 @@ public final class ResearchActivity extends Activity {
     private Button start;
     private File coreDataRoot;
     private boolean expectMissingCore;
+    private boolean mapAttempted,mapPassed;
     private final StringBuilder history=new StringBuilder();
     private void append(String text) {
         history.append(text).append('\n');
@@ -260,7 +275,7 @@ public final class ResearchActivity extends Activity {
         view.setPadding(insetPadding,insetPadding,insetPadding,insetPadding);
         view.setBackgroundColor(0xfff5f7fb);
         start=new Button(this);
-        start.setText("Run Wine core data and path checks");
+        start.setText("Run native Wine and PE map checks");
         Button copy=new Button(this);
         copy.setText("Copy report");
         report=new TextView(this);
@@ -282,7 +297,7 @@ public final class ResearchActivity extends Activity {
         LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(-1,buttonHeight);
         copyParams.bottomMargin=margin;
         TextView heading=new TextView(this);
-        heading.setText("PlayForge Research 272B");
+        heading.setText("PlayForge Research 273A");
         heading.setTextSize(22);
         heading.setTextColor(0xff172033);
         heading.setPadding(0,0,0,margin);
@@ -293,7 +308,7 @@ public final class ResearchActivity extends Activity {
         view.addView(copy,copyParams);
         setContentView(view);
         view.requestApplyInsets();
-        report.setText("Manual research: verified Windows core data and actual Wine path initialization. No WineBoot or Windows PE execution.");
+        report.setText("Manual research: fixed native Wine initialization and PE mapping. Stops before guest entry and WineBoot.");
         copy.setOnClickListener(v->{
             android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(ClipData.newPlainText("266C report",report.getText()));
@@ -306,7 +321,7 @@ public final class ResearchActivity extends Activity {
                 catch(Exception e) { append("PF266C_ERROR="+e); }
                 finally {
                     append("PF268A_FULL_WINE_INITIALIZATION=NOT_RUN");
-                    append("PF266C_PE_MAPPING=NOT_RUN");
+                    append("PF266C_PE_MAPPING="+(mapPassed?"VERIFIED":mapAttempted?"ATTEMPTED_NOT_VERIFIED":"NOT_RUN"));
                     append("PF266C_PE_ENTRY=NOT_RUN");
                     append("PF266C_WINEBOOT_NOT_AUTHORIZED");
                     runOnUiThread(()->start.setEnabled(true));
@@ -316,12 +331,13 @@ public final class ResearchActivity extends Activity {
     }
     private void runTests() throws Exception {
         coreDataRoot=null;
+        mapAttempted=false; mapPassed=false;
         expectMissingCore=false;
         append("PF266C_START Android="+android.os.Build.VERSION.SDK_INT);
         if(!android.os.Process.is64Bit() || !"aarch64".equals(android.system.Os.uname().machine))
             throw new IOException("Native ARM64 Android required");
         File lib=new File(getApplicationInfo().nativeLibraryDir).getCanonicalFile();
-        String[] names={"libpf266b_fixture.so","libpf266b_preloader.so","libpf266c_supervisor.so","libpf267a_probe.so","libplayforge_ntdll260.so","libplayforge_wine260.so","libplayforge_native_wineserver.so"};
+        String[] names={"libpf266b_fixture.so","libpf266b_preloader.so","libpf266c_supervisor.so","libpf267a_probe.so","libplayforge_ntdll260.so","libplayforge_wine260.so","libplayforge_native_wineserver.so","libpf273a_ntdll.so","libpf273a_wine.so"};
         for(String name:names) {
             File f=new File(lib,name);
             if(!f.isFile() || !lib.equals(f.getCanonicalFile().getParentFile())) throw new IOException("Missing "+name);
@@ -336,6 +352,8 @@ public final class ResearchActivity extends Activity {
             if(name.equals("libplayforge_ntdll260.so") && !hex.toString().equals("PF267A_PINNED_SHA")) throw new IOException("NTDLL hash mismatch");
             if(name.equals("libplayforge_wine260.so") && !hex.toString().equals("PF268A_LOADER_PINNED_SHA")) throw new IOException("Wine loader hash mismatch");
             if(name.equals("libplayforge_native_wineserver.so") && !hex.toString().equals("PF269B_SERVER_PIN")) throw new IOException("WineServer hash mismatch");
+            if(name.equals("libpf273a_ntdll.so") && !hex.toString().equals("PF273A_NTDLL_PIN")) throw new IOException("Diagnostic NTDLL hash mismatch");
+            if(name.equals("libpf273a_wine.so") && !hex.toString().equals("PF273A_WINE_PIN")) throw new IOException("Diagnostic loader hash mismatch");
             append("PF266C_FILE "+name+" SHA256="+hex);
         }
         File supervisor=new File(lib,names[2]);
@@ -380,6 +398,11 @@ public final class ResearchActivity extends Activity {
         append("PF272B_VERIFIED_DATA_ACCEPTED_OK");
         append("PF272A_FIXED_WINE_PATHS_OK");
         append("PF272B_FIXED_DIFFERENTIAL_PATH_OK");
+        append("PF273A_STAGE=NATIVE_WINE_MAP");
+        mapAttempted=true;
+        mapPassed=runFixed(supervisor,"wine-map","PF273A_REAL_WINE_CHILD_START");
+        if(!mapPassed) { append("PF273A_STOP=NATIVE_WINE_MAP"); return; }
+        append("PF273A_FIXED_NATIVE_PE_MAP_OK");
     }
     private String hashBytes(byte[] data) throws Exception {
         StringBuilder hex=new StringBuilder();
@@ -394,7 +417,7 @@ public final class ResearchActivity extends Activity {
         if(!hashBytes(manifest).equals("PF272A_MANIFEST_PIN")) throw new IOException("Core data manifest hash mismatch");
         java.util.Set<String> expected=new java.util.HashSet<>(java.util.Arrays.asList(
             "aarch64-windows/ntdll.dll","aarch64-windows/apisetschema.dll","aarch64-windows/kernelbase.dll",
-            "aarch64-windows/kernel32.dll","aarch64-windows/wineboot.exe","aarch64-windows/cmd.exe","share/wine/wine.inf"));
+            "aarch64-windows/kernel32.dll","aarch64-windows/wineboot.exe","aarch64-windows/cmd.exe","share/wine/wine.inf","share/wine/nls/l_intl.nls","share/wine/nls/locale.nls"));
         for(String line:new String(manifest,StandardCharsets.UTF_8).split("\n")) {
             String[] row=line.split("\t");
             if(row.length!=3 || !expected.remove(row[0])) throw new IOException("Unexpected core data path");
@@ -437,7 +460,7 @@ public final class ResearchActivity extends Activity {
             append("PF272A_CORE_DATA_OK "+row[0]+" bytes="+total);
         }
         if(!expected.isEmpty()) throw new IOException("Missing core data");
-        append("PF272A_CORE_DATA_ROOT_READY files=7");
+        append("PF273A_CORE_DATA_ROOT_READY files=9");
         return dir;
     }
     private boolean runFixed(File executable,String mode,String marker) throws Exception {
@@ -450,13 +473,13 @@ public final class ResearchActivity extends Activity {
             b.environment().put("PATH","/system/bin");
             b.environment().put("HOME",getCacheDir().getCanonicalPath());
             b.environment().put("USER","playforge-research");
-            if(coreDataRoot!=null && mode.equals("wine-version")) {
+            if(coreDataRoot!=null && (mode.equals("wine-version") || mode.equals("wine-map"))) {
                 b.environment().put("PF262C_DATA_ROOT",coreDataRoot.getCanonicalPath());
                 append("PF272B_DATA_ROOT="+coreDataRoot.getCanonicalPath());
             }
-            File prefix=mode.equals("server-foreground") ? Files.createTempDirectory(getCacheDir().toPath(),"pf269a-").toFile().getCanonicalFile() : new File(getCacheDir(),"pf268a-unused-prefix").getCanonicalFile();
+            File prefix=(mode.equals("server-foreground") || mode.equals("wine-map")) ? Files.createTempDirectory(getCacheDir().toPath(),"pf269a-").toFile().getCanonicalFile() : new File(getCacheDir(),"pf268a-unused-prefix").getCanonicalFile();
             b.environment().put("WINEPREFIX",prefix.getCanonicalPath());
-            if(mode.equals("server-foreground")) {
+            if(mode.equals("server-foreground") || mode.equals("wine-map")) {
                 append("PF269A_PRIVATE_PREFIX_CREATED");
                 File nls=new File(prefix,"nls");
                 if(!nls.mkdir()) throw new IOException("NLS directory creation failed");
@@ -476,15 +499,16 @@ public final class ResearchActivity extends Activity {
             }
             process=b.start();
             process.getOutputStream().close();
-            boolean done=process.waitFor(20,TimeUnit.SECONDS);
+            boolean done=process.waitFor(35,TimeUnit.SECONDS);
             if(!done) process.destroyForcibly();
-            if(log.length()>65536) throw new IOException("Report too large");
+            if(log.length()>262144) throw new IOException("Report too large");
             String output=new String(Files.readAllBytes(log.toPath()),StandardCharsets.UTF_8);
             append(output.trim());
             append("PF266C_SUPERVISOR_EXIT="+(done?process.exitValue():-1));
             boolean version=mode.equals("wine-version") || mode.equals("wine-handoff") || mode.equals("server-version");
             boolean proof=version ? java.util.regex.Pattern.compile("(?im)^wine[- ]11\\.0(?:[-.][^\\r\\n ]+)?\\r?$").matcher(output).find() && output.contains("PF266C_EXIT=0 EXPECTED=0") : mode.equals("server-foreground") ? output.contains("PF269A_SERVER_SOCKET_CLEANED") && output.contains("PF269B_NLS_DIR_SELECTED") && output.contains("PF270A_OWNED_SERVER_CONNECTED") && output.contains("PF270A_PROTOCOL_VERSION=930 EXPECTED=930") && output.contains("PF270A_REQUEST_PIPE_RECEIVED") && output.contains("PF271A_GREETING_OK") && output.contains("PF271A_REPLY_WAIT_PIPES_SENT") && output.contains("PF271A_INIT_FIRST_THREAD_SENT") && output.contains("PF271A_REPLY_STATUS=00000000") && output.contains("PF271A_ARM64_MACHINE_CONFIRMED") && output.contains("PF271A_INIT_FIRST_THREAD_REPLY_OK") && output.contains("PF271A_CLIENT_EXIT_OK") && output.contains("PF270A_SERVER_CLEAN_EXIT_OK") && output.contains("PF266C_TIMEOUT=0") : mode.equals("ntdll") || output.contains("PF266A_AUXV_BASIC_OK");
             if(expectMissingCore && mode.equals("wine-version")) return done && process.exitValue()==8 && output.contains(marker) && output.contains(coreDataRoot.getCanonicalPath()+"/aarch64-windows/ntdll.dll") && output.contains("PF266C_EXIT=1 EXPECTED=0") && output.contains("PF266C_TIMEOUT=0");
+            if(mode.equals("wine-map")) proof=output.contains("PF273A_VIRTUAL_INIT_OK") && output.contains("PF273A_NATIVE_SERVER_INIT_OK") && output.contains("PF273A_APISET_READONLY_MAP_OK") && output.contains("PF273A_NTDLL_PE_MAP_OK") && output.contains("PF273A_STOP_BEFORE_PE_ENTRY_AND_WINEBOOT") && output.contains("PF273A_WINE_CHILD_EXIT_OK") && output.contains("PF270A_SERVER_CLEAN_EXIT_OK") && output.contains("PF266C_TIMEOUT=0");
             return done && process.exitValue()==0 && output.contains(marker) && proof;
         } finally {
             if(process!=null && process.isAlive()) process.destroyForcibly();
@@ -561,6 +585,7 @@ sed -i "s/PF267A_PINNED_SHA/$(sha256sum "$candidate" | cut -d" " -f1)/" "$root/a
 sed -i "s/PF268A_LOADER_PINNED_SHA/$(sha256sum "$loader" | cut -d" " -f1)/" "$root/app/src/main/java/org/playforge/research/bionic266b/ResearchActivity.java"
 sed -i "s/PF269B_SERVER_PIN/$(sha256sum "$server" | cut -d" " -f1)/;s/PF269B_NLS_PIN/$(sha256sum "$RUNNER_TEMP/server269b/l_intl.nls" | cut -d" " -f1)/" "$root/app/src/main/java/org/playforge/research/bionic266b/ResearchActivity.java"
 sed -i "s/PF272A_MANIFEST_PIN/$(sha256sum "$root/app/src/main/assets/core272a/manifest.tsv" | cut -d" " -f1)/" "$root/app/src/main/java/org/playforge/research/bionic266b/ResearchActivity.java"
+sed -i "s/PF273A_NTDLL_PIN/$(sha256sum "$RUNNER_TEMP/map273a/libpf273a_ntdll.so" | cut -d" " -f1)/;s/PF273A_WINE_PIN/$(sha256sum "$RUNNER_TEMP/map273a/libpf273a_wine.so" | cut -d" " -f1)/" "$root/app/src/main/java/org/playforge/research/bionic266b/ResearchActivity.java"
 cd "$root"
 gradle --no-daemon --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest > "$out/gradle.log" 2>&1 || { tail -100 "$out/gradle.log"; exit 1; }
 cp app/build/outputs/apk/debug/app-debug.apk "$out/isolated-app.apk"
@@ -569,7 +594,7 @@ python3 - "$root" "$out" <<'PY'
 import hashlib,pathlib,sys,zipfile
 root,out=map(pathlib.Path,sys.argv[1:])
 with zipfile.ZipFile(out/"isolated-app.apk") as z:
-    for name in ("libpf266b_fixture.so","libpf266b_preloader.so","libpf266c_supervisor.so","libpf267a_probe.so","libplayforge_ntdll260.so","libplayforge_wine260.so","libplayforge_native_wineserver.so"):
+    for name in ("libpf266b_fixture.so","libpf266b_preloader.so","libpf266c_supervisor.so","libpf267a_probe.so","libplayforge_ntdll260.so","libplayforge_wine260.so","libplayforge_native_wineserver.so","libpf273a_ntdll.so","libpf273a_wine.so"):
         raw=(root/"app/src/main/jniLibs/arm64-v8a"/name).read_bytes()
         assert z.namelist().count("lib/arm64-v8a/"+name)==1
         assert z.read("lib/arm64-v8a/"+name)==raw,name
@@ -596,7 +621,7 @@ PY
 cp -a "$root/app/src" "$out/source"
 cp "$root/"{settings.gradle,build.gradle,gradle.properties} "$out/"
 cp "$root/app/build.gradle" "$out/app-build.gradle"
-printf '%s\n' 'Manual isolated ARM64 diagnostic; compare rejection of empty private data root with acceptance of verified root using unchanged Wine --version. No Windows PE execution, WineBoot, full initialization or policy changes. Android result remains untested.' > "$out/SCOPE.txt"
+printf '%s\n' 'Manual isolated ARM64 diagnostic; retain baseline binaries, add separately built fixed Wine memory and PE map probe, stop before PE entry and WineBoot. No Android policy changes. Android result remains untested.' > "$out/SCOPE.txt"
 (cd "$out"; sha256sum *.apk *.txt > SHA256SUMS)
 echo PF266C_MANUAL_PACKAGE_BUILT
 echo PF266C_ANDROID_RUNTIME_NOT_TESTED

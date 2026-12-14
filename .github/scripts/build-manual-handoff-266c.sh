@@ -161,8 +161,8 @@ android {
         applicationId 'org.playforge.research.bionic266b'
         minSdk 31
         targetSdk 35
-        versionCode 9
-        versionName '269C-research'
+        versionCode 10
+        versionName '270A-research'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -181,7 +181,7 @@ dependencies {
 EOF
 cat > "$root/app/src/main/AndroidManifest.xml" <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <application android:label="PlayForge Research 269C" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
+  <application android:label="PlayForge Research 270A" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
     <activity android:name=".ResearchActivity" android:exported="true">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
@@ -223,7 +223,7 @@ public final class ResearchActivity extends Activity {
         view.setPadding(insetPadding,insetPadding,insetPadding,insetPadding);
         view.setBackgroundColor(0xfff5f7fb);
         start=new Button(this);
-        start.setText("Run Wine and WineServer checks");
+        start.setText("Run WineServer protocol checks");
         Button copy=new Button(this);
         copy.setText("Copy report");
         report=new TextView(this);
@@ -245,7 +245,7 @@ public final class ResearchActivity extends Activity {
         LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(-1,buttonHeight);
         copyParams.bottomMargin=margin;
         TextView heading=new TextView(this);
-        heading.setText("PlayForge Research 269C");
+        heading.setText("PlayForge Research 270A");
         heading.setTextSize(22);
         heading.setTextColor(0xff172033);
         heading.setPadding(0,0,0,margin);
@@ -256,7 +256,7 @@ public final class ResearchActivity extends Activity {
         view.addView(copy,copyParams);
         setContentView(view);
         view.requestApplyInsets();
-        report.setText("Manual research: Wine version and isolated WineServer lifecycle. No WineBoot or Windows PE execution.");
+        report.setText("Manual research: Wine version, private WineServer and initial protocol greeting only. No WineBoot or Windows PE execution.");
         copy.setOnClickListener(v->{
             android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(ClipData.newPlainText("266C report",report.getText()));
@@ -322,7 +322,7 @@ public final class ResearchActivity extends Activity {
         if(!runFixed(supervisor,"server-foreground","PF269A_SERVER_SOCKET_OBSERVED")) { append("PF269A_STOP=SERVER_FOREGROUND"); return; }
         append("PF269A_FIXED_SERVER_LIFECYCLE_OK");
         append("PF269B_FIXED_SERVER_NLS_OK");
-        append("PF269C_FIXED_SERVER_SHUTDOWN_OK");
+        append("PF270A_FIXED_SERVER_PROTOCOL_OK");
     }
     private boolean runFixed(File executable,String mode,String marker) throws Exception {
         File log=File.createTempFile("pf266c-", ".log",getCacheDir());
@@ -363,7 +363,7 @@ public final class ResearchActivity extends Activity {
             append(output.trim());
             append("PF266C_SUPERVISOR_EXIT="+(done?process.exitValue():-1));
             boolean version=mode.equals("wine-version") || mode.equals("wine-handoff") || mode.equals("server-version");
-            boolean proof=version ? java.util.regex.Pattern.compile("(?im)^wine[- ]11\\.0(?:[-.][^\\r\\n ]+)?\\r?$").matcher(output).find() && output.contains("PF266C_EXIT=0 EXPECTED=0") : mode.equals("server-foreground") ? output.contains("PF269A_SERVER_SOCKET_CLEANED") && output.contains("PF269B_NLS_DIR_SELECTED") && output.contains("PF269C_SERVER_STABLE") && output.contains("PF269C_SERVER_STOP_REQUESTED") && output.contains("PF269C_SERVER_CONTROLLED_SHUTDOWN_OK") && output.contains("PF266C_TIMEOUT=0") : mode.equals("ntdll") || output.contains("PF266A_AUXV_BASIC_OK");
+            boolean proof=version ? java.util.regex.Pattern.compile("(?im)^wine[- ]11\\.0(?:[-.][^\\r\\n ]+)?\\r?$").matcher(output).find() && output.contains("PF266C_EXIT=0 EXPECTED=0") : mode.equals("server-foreground") ? output.contains("PF269A_SERVER_SOCKET_CLEANED") && output.contains("PF269B_NLS_DIR_SELECTED") && output.contains("PF270A_OWNED_SERVER_CONNECTED") && output.contains("PF270A_PROTOCOL_VERSION=930 EXPECTED=930") && output.contains("PF270A_REQUEST_PIPE_RECEIVED") && output.contains("PF270A_GREETING_OK_NO_REQUEST_SENT") && output.contains("PF270A_SERVER_CLEAN_EXIT_OK") && output.contains("PF266C_TIMEOUT=0") : mode.equals("ntdll") || output.contains("PF266A_AUXV_BASIC_OK");
             return done && process.exitValue()==0 && output.contains(marker) && proof;
         } finally {
             if(process!=null && process.isAlive()) process.destroyForcibly();
@@ -472,7 +472,7 @@ PY
 cp -a "$root/app/src" "$out/source"
 cp "$root/"{settings.gradle,build.gradle,gradle.properties} "$out/"
 cp "$root/app/build.gradle" "$out/app-build.gradle"
-printf '%s\n' 'Manual isolated ARM64 diagnostic; fixed Wine and WineServer version and foreground lifecycle in a fresh private prefix. No Windows PE execution, WineBoot, full initialization or policy changes. Android result remains untested.' > "$out/SCOPE.txt"
+printf '%s\n' 'Manual isolated ARM64 diagnostic; fixed Wine version and initial WineServer protocol greeting in a fresh private prefix. No requests sent, no Windows PE execution, WineBoot, full initialization or policy changes. Android result remains untested.' > "$out/SCOPE.txt"
 (cd "$out"; sha256sum *.apk *.txt > SHA256SUMS)
 echo PF266C_MANUAL_PACKAGE_BUILT
 echo PF266C_ANDROID_RUNTIME_NOT_TESTED

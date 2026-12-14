@@ -196,8 +196,8 @@ android {
         applicationId 'org.playforge.research.bionic266b'
         minSdk 31
         targetSdk 35
-        versionCode 12
-        versionName '272A-research'
+        versionCode 13
+        versionName '272B-research'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -216,7 +216,7 @@ dependencies {
 EOF
 cat > "$root/app/src/main/AndroidManifest.xml" <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <application android:label="PlayForge Research 272A" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
+  <application android:label="PlayForge Research 272B" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
     <activity android:name=".ResearchActivity" android:exported="true">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
@@ -239,6 +239,7 @@ public final class ResearchActivity extends Activity {
     private TextView report;
     private Button start;
     private File coreDataRoot;
+    private boolean expectMissingCore;
     private final StringBuilder history=new StringBuilder();
     private void append(String text) {
         history.append(text).append('\n');
@@ -281,7 +282,7 @@ public final class ResearchActivity extends Activity {
         LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(-1,buttonHeight);
         copyParams.bottomMargin=margin;
         TextView heading=new TextView(this);
-        heading.setText("PlayForge Research 272A");
+        heading.setText("PlayForge Research 272B");
         heading.setTextSize(22);
         heading.setTextColor(0xff172033);
         heading.setPadding(0,0,0,margin);
@@ -315,6 +316,7 @@ public final class ResearchActivity extends Activity {
     }
     private void runTests() throws Exception {
         coreDataRoot=null;
+        expectMissingCore=false;
         append("PF266C_START Android="+android.os.Build.VERSION.SDK_INT);
         if(!android.os.Process.is64Bit() || !"aarch64".equals(android.system.Os.uname().machine))
             throw new IOException("Native ARM64 Android required");
@@ -363,9 +365,21 @@ public final class ResearchActivity extends Activity {
         append("PF271A_FIXED_FIRST_THREAD_OK");
         append("PF272A_STAGE=CORE_DATA");
         coreDataRoot=stageCoreData();
-        append("PF272A_STAGE=WINE_PATHS");
-        if(!runFixed(supervisor,"wine-version","PF262C packaged path contract native=")) { append("PF272A_STOP=WINE_PATHS"); return; }
+        File verified=coreDataRoot;
+        append("PF272B_STAGE=NEGATIVE_PATH_CONTROL");
+        coreDataRoot=Files.createTempDirectory(getCacheDir().toPath(),"pf272b-empty-").toFile().getCanonicalFile();
+        android.system.Os.chmod(coreDataRoot.getPath(),0700);
+        expectMissingCore=true;
+        boolean rejected;
+        try { rejected=runFixed(supervisor,"wine-version","PF262C missing or invalid packaged data"); }
+        finally { expectMissingCore=false; coreDataRoot=verified; }
+        if(!rejected) { append("PF272B_STOP=NEGATIVE_PATH_CONTROL"); return; }
+        append("PF272B_MISSING_DATA_REJECTED_OK");
+        append("PF272B_STAGE=VERIFIED_PATH_CONTROL");
+        if(!runFixed(supervisor,"wine-version","PF268A_VERSION_CHILD_START")) { append("PF272B_STOP=VERIFIED_PATH_CONTROL"); return; }
+        append("PF272B_VERIFIED_DATA_ACCEPTED_OK");
         append("PF272A_FIXED_WINE_PATHS_OK");
+        append("PF272B_FIXED_DIFFERENTIAL_PATH_OK");
     }
     private String hashBytes(byte[] data) throws Exception {
         StringBuilder hex=new StringBuilder();
@@ -436,7 +450,10 @@ public final class ResearchActivity extends Activity {
             b.environment().put("PATH","/system/bin");
             b.environment().put("HOME",getCacheDir().getCanonicalPath());
             b.environment().put("USER","playforge-research");
-            if(coreDataRoot!=null && mode.equals("wine-version")) b.environment().put("PF262C_DATA_ROOT",coreDataRoot.getCanonicalPath());
+            if(coreDataRoot!=null && mode.equals("wine-version")) {
+                b.environment().put("PF262C_DATA_ROOT",coreDataRoot.getCanonicalPath());
+                append("PF272B_DATA_ROOT="+coreDataRoot.getCanonicalPath());
+            }
             File prefix=mode.equals("server-foreground") ? Files.createTempDirectory(getCacheDir().toPath(),"pf269a-").toFile().getCanonicalFile() : new File(getCacheDir(),"pf268a-unused-prefix").getCanonicalFile();
             b.environment().put("WINEPREFIX",prefix.getCanonicalPath());
             if(mode.equals("server-foreground")) {
@@ -467,7 +484,7 @@ public final class ResearchActivity extends Activity {
             append("PF266C_SUPERVISOR_EXIT="+(done?process.exitValue():-1));
             boolean version=mode.equals("wine-version") || mode.equals("wine-handoff") || mode.equals("server-version");
             boolean proof=version ? java.util.regex.Pattern.compile("(?im)^wine[- ]11\\.0(?:[-.][^\\r\\n ]+)?\\r?$").matcher(output).find() && output.contains("PF266C_EXIT=0 EXPECTED=0") : mode.equals("server-foreground") ? output.contains("PF269A_SERVER_SOCKET_CLEANED") && output.contains("PF269B_NLS_DIR_SELECTED") && output.contains("PF270A_OWNED_SERVER_CONNECTED") && output.contains("PF270A_PROTOCOL_VERSION=930 EXPECTED=930") && output.contains("PF270A_REQUEST_PIPE_RECEIVED") && output.contains("PF271A_GREETING_OK") && output.contains("PF271A_REPLY_WAIT_PIPES_SENT") && output.contains("PF271A_INIT_FIRST_THREAD_SENT") && output.contains("PF271A_REPLY_STATUS=00000000") && output.contains("PF271A_ARM64_MACHINE_CONFIRMED") && output.contains("PF271A_INIT_FIRST_THREAD_REPLY_OK") && output.contains("PF271A_CLIENT_EXIT_OK") && output.contains("PF270A_SERVER_CLEAN_EXIT_OK") && output.contains("PF266C_TIMEOUT=0") : mode.equals("ntdll") || output.contains("PF266A_AUXV_BASIC_OK");
-            if(coreDataRoot!=null && mode.equals("wine-version")) proof=proof && output.contains("data="+coreDataRoot.getCanonicalPath());
+            if(expectMissingCore && mode.equals("wine-version")) return done && process.exitValue()==8 && output.contains(marker) && output.contains(coreDataRoot.getCanonicalPath()+"/aarch64-windows/ntdll.dll") && output.contains("PF266C_EXIT=1 EXPECTED=0") && output.contains("PF266C_TIMEOUT=0");
             return done && process.exitValue()==0 && output.contains(marker) && proof;
         } finally {
             if(process!=null && process.isAlive()) process.destroyForcibly();
@@ -579,7 +596,7 @@ PY
 cp -a "$root/app/src" "$out/source"
 cp "$root/"{settings.gradle,build.gradle,gradle.properties} "$out/"
 cp "$root/app/build.gradle" "$out/app-build.gradle"
-printf '%s\n' 'Manual isolated ARM64 diagnostic; fixed first-thread transaction, seven verified core data files, and real Wine init_paths via --version. No Windows PE execution, WineBoot, full initialization or policy changes. Android result remains untested.' > "$out/SCOPE.txt"
+printf '%s\n' 'Manual isolated ARM64 diagnostic; compare rejection of empty private data root with acceptance of verified root using unchanged Wine --version. No Windows PE execution, WineBoot, full initialization or policy changes. Android result remains untested.' > "$out/SCOPE.txt"
 (cd "$out"; sha256sum *.apk *.txt > SHA256SUMS)
 echo PF266C_MANUAL_PACKAGE_BUILT
 echo PF266C_ANDROID_RUNTIME_NOT_TESTED

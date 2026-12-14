@@ -15,7 +15,7 @@ static BOOL pf289a_startup_only;
 void pf289a_init_startup_info(void);
 void pf289a_init_startup_info(void)
 {
-    if (startup_info_size) fatal_error("PF289A unexpected parent startup data\\n");
+    if (startup_info_size) { fprintf(stderr,"PF289A unexpected parent startup data\\n"); _exit(1); }
     pf289a_startup_only = TRUE;
     init_startup_info();
     pf289a_startup_only = FALSE;
@@ -35,12 +35,12 @@ one("    status = load_main_exe( &nt_name, 0, module );",'''    status = load_ma
     {
         fprintf(stderr,"PF289A_NATIVE_MAIN_IMAGE_STATUS=%08x\\n",(unsigned int)status);
         if (!NT_SUCCESS(status) || !*module || main_image_info.Machine!=IMAGE_FILE_MACHINE_ARM64)
-            fatal_error("PF289A fixed main image load failed\\n");
+        { fprintf(stderr,"PF289A fixed main image load failed\\n"); _exit(1); }
     }
 #endif''')
 one("    if (status)  /* try launching it through start.exe */",'''#ifdef __ANDROID__
     if (pf289a_startup_only && status)
-        fatal_error("PF289A refusing alternate loader or start.exe fallback: %08x\\n",(unsigned int)status);
+    { fprintf(stderr,"PF289A refusing alternate loader or start.exe fallback: %08x\\n",(unsigned int)status); _exit(1); }
 #endif
     if (status)  /* try launching it through start.exe */''')
 p.write_text(s)
@@ -52,6 +52,7 @@ one(anchor,r'''extern void pf289a_init_startup_info(void);
 static void pf289a_startup_probe(void)
 {
     static char cmd[]="C:\\windows\\system32\\cmd.exe";
+    static const WCHAR expected[]={'C',':','\\','w','i','n','d','o','w','s','\\','s','y','s','t','e','m','3','2','\\','c','m','d','.','e','x','e',0};
     TEB *teb;
     RTL_USER_PROCESS_PARAMETERS *params;
     const IMAGE_NT_HEADERS *nt;
@@ -78,10 +79,14 @@ static void pf289a_startup_probe(void)
         !(params->Flags&PROCESS_PARAMS_FLAG_NORMALIZED) ||
         !params->ImagePathName.Buffer || !params->CommandLine.Buffer ||
         !params->Environment || !params->EnvironmentSize ||
-        wcsicmp(params->ImagePathName.Buffer,L"C:\\windows\\system32\\cmd.exe"))
+        wcsicmp(params->ImagePathName.Buffer,expected))
         fatal_error("PF289A native process parameters invalid\n");
-    nt=RtlImageNtHeader(peb->ImageBaseAddress);
-    if (!nt || nt->FileHeader.Machine!=IMAGE_FILE_MACHINE_ARM64 ||
+    if (((IMAGE_DOS_HEADER *)peb->ImageBaseAddress)->e_magic!=IMAGE_DOS_SIGNATURE ||
+        ((IMAGE_DOS_HEADER *)peb->ImageBaseAddress)->e_lfanew<0 ||
+        ((IMAGE_DOS_HEADER *)peb->ImageBaseAddress)->e_lfanew>4096)
+        fatal_error("PF289A invalid DOS header\n");
+    nt=get_rva(peb->ImageBaseAddress,((IMAGE_DOS_HEADER *)peb->ImageBaseAddress)->e_lfanew);
+    if (nt->Signature!=IMAGE_NT_SIGNATURE || nt->FileHeader.Machine!=IMAGE_FILE_MACHINE_ARM64 ||
         (nt->FileHeader.Characteristics&IMAGE_FILE_DLL) || !nt->OptionalHeader.AddressOfEntryPoint ||
         nt->OptionalHeader.AddressOfEntryPoint>=nt->OptionalHeader.SizeOfImage)
         fatal_error("PF289A native main image headers invalid\n");

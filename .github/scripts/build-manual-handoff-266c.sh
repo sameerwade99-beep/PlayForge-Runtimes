@@ -62,6 +62,7 @@ cp "$loader" "$root/app/src/main/jniLibs/arm64-v8a/libplayforge_wine260.so"
 sha256sum "$loader" > "$out/wine-loader-input.sha256"
 (cd "$RUNNER_TEMP/server269b"; sha256sum --strict -c SHA256SUMS)
 server="$RUNNER_TEMP/server269b/wineserver"
+echo "a6afc23601c28330ac4f7c11c56bb7221c4f96fced41cfe032ac4137fa91a196  $server" | sha256sum --strict -c -
 mkdir -p "$root/app/src/main/assets/nls"
 cp "$RUNNER_TEMP/server269b/l_intl.nls" "$root/app/src/main/assets/nls/l_intl.nls"
 cp "$RUNNER_TEMP/server269b/server-nls.patch" "$out/"
@@ -160,8 +161,8 @@ android {
         applicationId 'org.playforge.research.bionic266b'
         minSdk 31
         targetSdk 35
-        versionCode 8
-        versionName '269B-research'
+        versionCode 9
+        versionName '269C-research'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -180,7 +181,7 @@ dependencies {
 EOF
 cat > "$root/app/src/main/AndroidManifest.xml" <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <application android:label="PlayForge Research 269B" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
+  <application android:label="PlayForge Research 269C" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
     <activity android:name=".ResearchActivity" android:exported="true">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
@@ -244,7 +245,7 @@ public final class ResearchActivity extends Activity {
         LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(-1,buttonHeight);
         copyParams.bottomMargin=margin;
         TextView heading=new TextView(this);
-        heading.setText("PlayForge Research 269B");
+        heading.setText("PlayForge Research 269C");
         heading.setTextSize(22);
         heading.setTextColor(0xff172033);
         heading.setPadding(0,0,0,margin);
@@ -321,6 +322,7 @@ public final class ResearchActivity extends Activity {
         if(!runFixed(supervisor,"server-foreground","PF269A_SERVER_SOCKET_OBSERVED")) { append("PF269A_STOP=SERVER_FOREGROUND"); return; }
         append("PF269A_FIXED_SERVER_LIFECYCLE_OK");
         append("PF269B_FIXED_SERVER_NLS_OK");
+        append("PF269C_FIXED_SERVER_SHUTDOWN_OK");
     }
     private boolean runFixed(File executable,String mode,String marker) throws Exception {
         File log=File.createTempFile("pf266c-", ".log",getCacheDir());
@@ -361,7 +363,7 @@ public final class ResearchActivity extends Activity {
             append(output.trim());
             append("PF266C_SUPERVISOR_EXIT="+(done?process.exitValue():-1));
             boolean version=mode.equals("wine-version") || mode.equals("wine-handoff") || mode.equals("server-version");
-            boolean proof=version ? java.util.regex.Pattern.compile("(?im)^wine[- ]11\\.0(?:[-.][^\\r\\n ]+)?\\r?$").matcher(output).find() && output.contains("PF266C_EXIT=0 EXPECTED=0") : mode.equals("server-foreground") ? output.contains("PF269A_SERVER_SOCKET_CLEANED") && output.contains("PF269B_NLS_DIR_SELECTED") && output.contains("PF266C_EXIT=0 EXPECTED=0") : mode.equals("ntdll") || output.contains("PF266A_AUXV_BASIC_OK");
+            boolean proof=version ? java.util.regex.Pattern.compile("(?im)^wine[- ]11\\.0(?:[-.][^\\r\\n ]+)?\\r?$").matcher(output).find() && output.contains("PF266C_EXIT=0 EXPECTED=0") : mode.equals("server-foreground") ? output.contains("PF269A_SERVER_SOCKET_CLEANED") && output.contains("PF269B_NLS_DIR_SELECTED") && output.contains("PF269C_SERVER_STABLE") && output.contains("PF269C_SERVER_STOP_REQUESTED") && output.contains("PF269C_SERVER_CONTROLLED_SHUTDOWN_OK") && output.contains("PF266C_TIMEOUT=0") : mode.equals("ntdll") || output.contains("PF266A_AUXV_BASIC_OK");
             return done && process.exitValue()==0 && output.contains(marker) && proof;
         } finally {
             if(process!=null && process.isAlive()) process.destroyForcibly();

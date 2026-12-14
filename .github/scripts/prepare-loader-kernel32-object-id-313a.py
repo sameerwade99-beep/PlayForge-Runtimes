@@ -14,7 +14,8 @@ def one(a,b):
     s=s.replace(a,b)
 one("#include <sys/types.h>","#include <sys/types.h>\n#include <sys/stat.h>")
 one("static BOOL pf312a_done;", "static BOOL pf312a_done;\nstatic BOOL pf313a_done;")
-one("    ULONG_PTR a[6], service, caller, lr, sp, teb, flags;\n};\nC_ASSERT(sizeof(struct pf293a_args)==96);","    ULONG_PTR a[6], service, caller, lr, sp, teb, flags;\n    ULONG_PTR x6,x7;\n};\nC_ASSERT(sizeof(struct pf293a_args)==112);")
+one("ULONG_PTR a[6], service, caller, lr, sp, teb, flags, arg6;","ULONG_PTR a[6], service, caller, lr, sp, teb, flags, arg6, arg7;")
+one("C_ASSERT(sizeof(struct pf293a_args)==104);","C_ASSERT(sizeof(struct pf293a_args)==112);")
 one("static NTSTATUS __attribute__((used,noinline)) pf293a_first_service(",r'''static NTSTATUS pf313a_query_object_id(const struct pf293a_args *a,ULONG64 host_x18)
 {
     const ULONG get_object_id=0x0009009c;
@@ -27,7 +28,7 @@ one("static NTSTATUS __attribute__((used,noinline)) pf293a_first_service(",r'''s
     NTSTATUS status;
     if(pf313a_done || !pf312a_done || (HANDLE)a->a[0]!=pf312a_kernel32_file ||
        !pf312a_kernel32_file || a->a[1] || a->a[2] || a->a[3] ||
-       a->a[5]!=get_object_id || a->x6 || a->x7 ||
+       a->a[5]!=get_object_id || a->arg6 || a->arg7 ||
        !pf297a_span(a->sp,sizeof(stack_args),FALSE))
     { fprintf(stderr,"PF313A rejected handle or FSCTL arguments\n"); _exit(1); }
     memcpy(stack_args,(const void *)a->sp,sizeof(stack_args));
@@ -91,8 +92,8 @@ old=["sub w10,w10,#27","cbnz w10,80f"]
 new=["sub w10,w10,#28","cbnz w10,79f","sub x10,x8,#0x39","cbz x10,97f","b 98f","79:",
      "adrp x10,pf292a_armed","ldr w10,[x10,:lo12:pf292a_armed]"]+old
 one(''.join(map(asm,old)),''.join(map(asm,new)))
-one(asm("sub sp,sp,#96"),asm("sub sp,sp,#112"))
-one(asm("stp x4,x5,[sp,#32]"),asm("stp x4,x5,[sp,#32]")+asm("stp x6,x7,[sp,#96]"))
+assert s.count(asm("sub sp,sp,#112"))==1
+one(asm("str x6,[sp,#96]"),asm("stp x6,x7,[sp,#96]"))
 one("pf292a_armed>28 || host_x18","pf292a_armed>29 || host_x18")
 one(r'''    pf295a_stop(pf312a_done?"kernel32-open-next-boundary":''',r'''    if(pf313a_done)
     {

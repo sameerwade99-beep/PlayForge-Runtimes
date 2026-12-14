@@ -38,6 +38,7 @@ cp "$candidate" "$root/app/src/main/jniLibs/arm64-v8a/libplayforge_ntdll260.so"
 sha256sum "$candidate" > "$out/ntdll-input.sha256"
 loader="$RUNNER_TEMP/ntdll267a/candidate/libplayforge_wine260.so"
 test -s "$loader"
+echo "1c658540b34b19fe6358b4c12a76b8ae8884236f45a884690a5c2c52ab6e6021  $loader" | sha256sum --strict -c -
 readelf -W -h -l -d "$loader" > "$out/wine-loader-elf.txt"
 python3 - "$loader" "$out/wine-loader-elf.txt" <<'PY'
 import pathlib,struct,sys
@@ -59,6 +60,29 @@ print('PF268A_WINE_LOADER_ELF_REVIEW_OK')
 PY
 cp "$loader" "$root/app/src/main/jniLibs/arm64-v8a/libplayforge_wine260.so"
 sha256sum "$loader" > "$out/wine-loader-input.sha256"
+server="$RUNNER_TEMP/ntdll267a/candidate/libplayforge_wineserver260.so"
+echo "dc0c55d60f867edd24766cf5c4c7b7f368a61118a356875d05ce9532e23e02d7  $server" | sha256sum --strict -c -
+readelf -W -h -l -d "$server" > "$out/wineserver-elf.txt"
+python3 - "$server" "$out/wineserver-elf.txt" <<'PY'
+import pathlib,struct,sys
+p,t=map(pathlib.Path,sys.argv[1:])
+b=p.read_bytes()
+assert b[:6]==b'\x7fELF\x02\x01' and struct.unpack_from('<HH',b,16)==(3,183)
+s=t.read_text()
+assert '/system/bin/linker64' in s and 'TEXTREL' not in s and 'libc.so.6' not in s
+for line in s.splitlines():
+    f=line.split()
+    if f and f[0] in ('LOAD','GNU_STACK'):
+        flags=''.join(f[6:-1])
+        assert not ('W' in flags and 'E' in flags),line
+        if f[0]=='GNU_STACK': assert 'E' not in flags,line
+        else:
+            a=int(f[-1],16)
+            assert a>=4096 and (int(f[1],16)-int(f[2],16))%a==0,line
+print('PF269A_WINESERVER_ELF_REVIEW_OK')
+PY
+cp "$server" "$root/app/src/main/jniLibs/arm64-v8a/libplayforge_native_wineserver.so"
+sha256sum "$server" > "$out/wineserver-input.sha256"
 mkdir -p "$root/app/src/main/assets/licenses/wine"
 cp "$RUNNER_TEMP/ntdll267a/COPYING.LIB" "$root/app/src/main/assets/licenses/wine/"
 printf '%s\n' 'Wine 11.0, upstream source: https://github.com/wine-mirror/wine/tree/db11d0fe6a169c457e23d007e20404643d067aa8; candidate patch is supplied in 265B report.' > "$root/app/src/main/assets/licenses/wine/source.txt"
@@ -131,15 +155,15 @@ android {
         applicationId 'org.playforge.research.bionic266b'
         minSdk 31
         targetSdk 35
-        versionCode 6
-        versionName '268A-research'
+        versionCode 7
+        versionName '269A-research'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a' }
     }
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            keepDebugSymbols += ['**/libpf266b_fixture.so','**/libpf266b_preloader.so','**/libpf266c_supervisor.so','**/libpf267a_probe.so','**/libplayforge_ntdll260.so','**/libplayforge_wine260.so']
+            keepDebugSymbols += ['**/libpf266b_fixture.so','**/libpf266b_preloader.so','**/libpf266c_supervisor.so','**/libpf267a_probe.so','**/libplayforge_ntdll260.so','**/libplayforge_wine260.so','**/libplayforge_native_wineserver.so']
         }
     }
 }
@@ -151,7 +175,7 @@ dependencies {
 EOF
 cat > "$root/app/src/main/AndroidManifest.xml" <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <application android:label="PlayForge Research 268A" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
+  <application android:label="PlayForge Research 269A" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
     <activity android:name=".ResearchActivity" android:exported="true">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
@@ -193,7 +217,7 @@ public final class ResearchActivity extends Activity {
         view.setPadding(insetPadding,insetPadding,insetPadding,insetPadding);
         view.setBackgroundColor(0xfff5f7fb);
         start=new Button(this);
-        start.setText("Run Wine 11 version checks");
+        start.setText("Run Wine and WineServer checks");
         Button copy=new Button(this);
         copy.setText("Copy report");
         report=new TextView(this);
@@ -215,7 +239,7 @@ public final class ResearchActivity extends Activity {
         LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(-1,buttonHeight);
         copyParams.bottomMargin=margin;
         TextView heading=new TextView(this);
-        heading.setText("PlayForge Research 268A");
+        heading.setText("PlayForge Research 269A");
         heading.setTextSize(22);
         heading.setTextColor(0xff172033);
         heading.setPadding(0,0,0,margin);
@@ -226,7 +250,7 @@ public final class ResearchActivity extends Activity {
         view.addView(copy,copyParams);
         setContentView(view);
         view.requestApplyInsets();
-        report.setText("Manual research: handoff, NTDLL and Wine --version only. No WineBoot or Windows PE execution.");
+        report.setText("Manual research: Wine version and isolated WineServer lifecycle. No WineBoot or Windows PE execution.");
         copy.setOnClickListener(v->{
             android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(ClipData.newPlainText("266C report",report.getText()));
@@ -252,7 +276,7 @@ public final class ResearchActivity extends Activity {
         if(!android.os.Process.is64Bit() || !"aarch64".equals(android.system.Os.uname().machine))
             throw new IOException("Native ARM64 Android required");
         File lib=new File(getApplicationInfo().nativeLibraryDir).getCanonicalFile();
-        String[] names={"libpf266b_fixture.so","libpf266b_preloader.so","libpf266c_supervisor.so","libpf267a_probe.so","libplayforge_ntdll260.so","libplayforge_wine260.so"};
+        String[] names={"libpf266b_fixture.so","libpf266b_preloader.so","libpf266c_supervisor.so","libpf267a_probe.so","libplayforge_ntdll260.so","libplayforge_wine260.so","libplayforge_native_wineserver.so"};
         for(String name:names) {
             File f=new File(lib,name);
             if(!f.isFile() || !lib.equals(f.getCanonicalFile().getParentFile())) throw new IOException("Missing "+name);
@@ -266,6 +290,7 @@ public final class ResearchActivity extends Activity {
             if(name.equals("libpf266b_preloader.so") && !hex.toString().equals("072d5b1700926cee9726831cdf94132f45952472adf0c2bd259b3d2072bf67cc")) throw new IOException("Preloader hash mismatch");
             if(name.equals("libplayforge_ntdll260.so") && !hex.toString().equals("PF267A_PINNED_SHA")) throw new IOException("NTDLL hash mismatch");
             if(name.equals("libplayforge_wine260.so") && !hex.toString().equals("PF268A_LOADER_PINNED_SHA")) throw new IOException("Wine loader hash mismatch");
+            if(name.equals("libplayforge_native_wineserver.so") && !hex.toString().equals("dc0c55d60f867edd24766cf5c4c7b7f368a61118a356875d05ce9532e23e02d7")) throw new IOException("WineServer hash mismatch");
             append("PF266C_FILE "+name+" SHA256="+hex);
         }
         File supervisor=new File(lib,names[2]);
@@ -284,6 +309,12 @@ public final class ResearchActivity extends Activity {
         if(!runFixed(supervisor,"wine-handoff","PF268A_VERSION_CHILD_START")) { append("PF268A_STOP=WINE_VERSION_HANDOFF"); return; }
         append("PF268A_WINE_VERSION_HANDOFF_OK");
         append("PF268A_FIXED_WINE_VERSION_OK");
+        append("PF269A_STAGE=SERVER_VERSION");
+        if(!runFixed(supervisor,"server-version","PF269A_SERVER_CHILD_START")) { append("PF269A_STOP=SERVER_VERSION"); return; }
+        append("PF269A_SERVER_VERSION_OK");
+        append("PF269A_STAGE=SERVER_FOREGROUND");
+        if(!runFixed(supervisor,"server-foreground","PF269A_SERVER_SOCKET_OBSERVED")) { append("PF269A_STOP=SERVER_FOREGROUND"); return; }
+        append("PF269A_FIXED_SERVER_LIFECYCLE_OK");
     }
     private boolean runFixed(File executable,String mode,String marker) throws Exception {
         File log=File.createTempFile("pf266c-", ".log",getCacheDir());
@@ -295,7 +326,9 @@ public final class ResearchActivity extends Activity {
             b.environment().put("PATH","/system/bin");
             b.environment().put("HOME",getCacheDir().getCanonicalPath());
             b.environment().put("USER","playforge-research");
-            b.environment().put("WINEPREFIX",new File(getCacheDir(),"pf268a-unused-prefix").getCanonicalPath());
+            File prefix=mode.equals("server-foreground") ? Files.createTempDirectory(getCacheDir().toPath(),"pf269a-").toFile().getCanonicalFile() : new File(getCacheDir(),"pf268a-unused-prefix").getCanonicalFile();
+            b.environment().put("WINEPREFIX",prefix.getCanonicalPath());
+            if(mode.equals("server-foreground")) append("PF269A_PRIVATE_PREFIX_CREATED");
             process=b.start();
             process.getOutputStream().close();
             boolean done=process.waitFor(20,TimeUnit.SECONDS);
@@ -304,8 +337,8 @@ public final class ResearchActivity extends Activity {
             String output=new String(Files.readAllBytes(log.toPath()),StandardCharsets.UTF_8);
             append(output.trim());
             append("PF266C_SUPERVISOR_EXIT="+(done?process.exitValue():-1));
-            boolean version=mode.equals("wine-version") || mode.equals("wine-handoff");
-            boolean proof=version ? java.util.regex.Pattern.compile("(?m)^wine-11\\.0(?:[-.][^\\r\\n ]+)?\\r?$").matcher(output).find() && output.contains("PF266C_EXIT=0 EXPECTED=0") : mode.equals("ntdll") || output.contains("PF266A_AUXV_BASIC_OK");
+            boolean version=mode.equals("wine-version") || mode.equals("wine-handoff") || mode.equals("server-version");
+            boolean proof=version ? java.util.regex.Pattern.compile("(?im)^wine[- ]11\\.0(?:[-.][^\\r\\n ]+)?\\r?$").matcher(output).find() && output.contains("PF266C_EXIT=0 EXPECTED=0") : mode.equals("server-foreground") ? output.contains("PF269A_SERVER_SOCKET_CLEANED") && output.contains("PF266C_EXIT=0 EXPECTED=0") : mode.equals("ntdll") || output.contains("PF266A_AUXV_BASIC_OK");
             return done && process.exitValue()==0 && output.contains(marker) && proof;
         } finally {
             if(process!=null && process.isAlive()) process.destroyForcibly();
@@ -388,7 +421,7 @@ python3 - "$root" "$out" <<'PY'
 import hashlib,pathlib,sys,zipfile
 root,out=map(pathlib.Path,sys.argv[1:])
 with zipfile.ZipFile(out/"isolated-app.apk") as z:
-    for name in ("libpf266b_fixture.so","libpf266b_preloader.so","libpf266c_supervisor.so","libpf267a_probe.so","libplayforge_ntdll260.so","libplayforge_wine260.so"):
+    for name in ("libpf266b_fixture.so","libpf266b_preloader.so","libpf266c_supervisor.so","libpf267a_probe.so","libplayforge_ntdll260.so","libplayforge_wine260.so","libplayforge_native_wineserver.so"):
         raw=(root/"app/src/main/jniLibs/arm64-v8a"/name).read_bytes()
         assert z.namelist().count("lib/arm64-v8a/"+name)==1
         assert z.read("lib/arm64-v8a/"+name)==raw,name
@@ -412,7 +445,7 @@ PY
 cp -a "$root/app/src" "$out/source"
 cp "$root/"{settings.gradle,build.gradle,gradle.properties} "$out/"
 cp "$root/app/build.gradle" "$out/app-build.gradle"
-printf '%s\n' 'Manual isolated ARM64 diagnostic; fixed Wine --version only, no full initialization, WineBoot or Windows PE execution, no policy change or PlayForge update. Android result remains untested.' > "$out/SCOPE.txt"
+printf '%s\n' 'Manual isolated ARM64 diagnostic; fixed Wine and WineServer version and foreground lifecycle in a fresh private prefix. No Windows PE execution, WineBoot, full initialization or policy changes. Android result remains untested.' > "$out/SCOPE.txt"
 (cd "$out"; sha256sum *.apk *.txt > SHA256SUMS)
 echo PF266C_MANUAL_PACKAGE_BUILT
 echo PF266C_ANDROID_RUNTIME_NOT_TESTED

@@ -69,8 +69,19 @@ int main(void) {
 C
 "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -fPIE -pie -Wl,-z,noexecstack,-z,max-page-size=16384 "$out/ntdll-probe.c" -ldl -o "$root/app/src/main/jniLibs/arm64-v8a/libpf267a_probe.so"
 cat > "$root/settings.gradle" <<'EOF'
-pluginManagement { repositories { google(); maven { url = uri('https://repo1.maven.org/maven2/') }; gradlePluginPortal() } }
-dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); maven { url = uri('https://repo1.maven.org/maven2/') } } }
+pluginManagement {
+    repositories {
+        google()
+        maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+    }
+}
 rootProject.name = 'PlayForgeIsolatedResearch266B'
 include ':app'
 EOF

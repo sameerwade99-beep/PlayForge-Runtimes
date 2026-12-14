@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Execute the first observed read-only NtOpenFile after the verified release."""
+"""Execute the observed System32 directory open or reviewed core-file open."""
 from pathlib import Path
 import sys
 root=Path(sys.argv[1])
@@ -55,6 +55,7 @@ static NTSTATUS pf297a_open(const struct pf293a_args *a,ULONG64 host_x18)
     ULONG64 after;
     NTSTATUS status,query_status;
     unsigned int i,count;
+    BOOL directory;
     static const struct { const char *name; ULONG size; } allowed[]={
         {"\\??\\c:\\windows\\system32\\ntdll.dll",3735552},
         {"\\??\\c:\\windows\\system32\\kernelbase.dll",4456448},
@@ -94,7 +95,18 @@ static NTSTATUS pf297a_open(const struct pf293a_args *a,ULONG64 host_x18)
     fprintf(stderr,"PF297A_OPEN_PATH %s\n",ascii);
     for(i=0;i<sizeof(allowed)/sizeof(allowed[0]);i++)
         if(!strcmp(ascii,allowed[i].name)) break;
-    if(i==sizeof(allowed)/sizeof(allowed[0]) ||
+    directory=!strcmp(ascii,"\\??\\c:\\windows\\system32\\") ||
+              !strcmp(ascii,"\\??\\c:\\windows\\system32");
+    if (directory)
+    {
+        if (a->a[1]!=(FILE_TRAVERSE|SYNCHRONIZE) ||
+            a->a[4]!=(FILE_SHARE_READ|FILE_SHARE_WRITE) ||
+            a->a[5]!=(FILE_DIRECTORY_FILE|FILE_SYNCHRONOUS_IO_NONALERT) ||
+            attr.Attributes!=OBJ_CASE_INSENSITIVE)
+        { fprintf(stderr,"PF297B rejected directory access/options\n"); _exit(1); }
+        fprintf(stderr,"PF297B_SYSTEM32_DIRECTORY_REQUEST_OK\n");
+    }
+    else if(i==sizeof(allowed)/sizeof(allowed[0]) ||
        a->a[1]!=(GENERIC_READ|SYNCHRONIZE) ||
        (a->a[4]!=FILE_SHARE_READ && a->a[4]!=(FILE_SHARE_READ|FILE_SHARE_DELETE)) ||
        a->a[5]!=(FILE_SYNCHRONOUS_IO_NONALERT|FILE_NON_DIRECTORY_FILE))
@@ -110,14 +122,18 @@ static NTSTATUS pf297a_open(const struct pf293a_args *a,ULONG64 host_x18)
     memset(&file_info,0,sizeof(file_info));
     query_status=NtQueryInformationFile(handle,&query_io,&file_info,sizeof(file_info),FileStandardInformation);
     if(query_status || query_io.Status || query_io.Information<sizeof(file_info) ||
-       file_info.Directory || file_info.EndOfFile.QuadPart!=allowed[i].size)
+       (directory ? !file_info.Directory :
+        (file_info.Directory || file_info.EndOfFile.QuadPart!=allowed[i].size)))
     {
         fprintf(stderr,"PF297A file handle readback failed status=%08x size=%lld\n",
                 (unsigned int)query_status,(long long)file_info.EndOfFile.QuadPart);
         NtClose(handle);
         _exit(1);
     }
-    fprintf(stderr,"PF297A_FILE_HANDLE_READBACK_OK bytes=%lld\n",(long long)file_info.EndOfFile.QuadPart);
+    if (directory)
+        fprintf(stderr,"PF297B_DIRECTORY_HANDLE_READBACK_OK handle=%p\n",handle);
+    else
+        fprintf(stderr,"PF297A_FILE_HANDLE_READBACK_OK bytes=%lld\n",(long long)file_info.EndOfFile.QuadPart);
     memcpy((void *)a->a[0],&handle,sizeof(handle));
     memcpy((void *)a->a[3],&io,sizeof(io));
     __asm__ volatile("mov %0,x18":"=r"(after));
@@ -125,6 +141,7 @@ static NTSTATUS pf297a_open(const struct pf293a_args *a,ULONG64 host_x18)
     pf297a_open_done=TRUE;
     pf292a_armed=12;
     fprintf(stderr,"PF297A_HOST_X18_UNCHANGED\n");
+    if (directory) fprintf(stderr,"PF297B_DIRECTORY_RETURN_TO_PE\n");
     fprintf(stderr,"PF297A_RETURN_TO_PE\n");
     return status;
 }
@@ -161,4 +178,4 @@ one(r'''    pf295a_stop(pf296a_free_done?"free-return-next-boundary":pf295a_coun
     }
     pf295a_stop(pf297a_open_done?"open-return-next-boundary":pf296a_free_done?"free-return-next-boundary":pf295a_count>=8?"budget-reached":"next-service-not-executed");''')
 p.write_text(s)
-print("PF297A_SOURCE_READY")
+print("PF297B_SOURCE_READY")

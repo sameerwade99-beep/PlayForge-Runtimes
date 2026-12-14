@@ -1,4 +1,5 @@
 /* Fixed diagnostic supervisor, no arbitrary arguments or full Wine initialization. */
+#define _GNU_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
@@ -6,10 +7,79 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <poll.h>
+#include <fcntl.h>
+#include <stdint.h>
 #include <signal.h>
 #include <time.h>
 #include <errno.h>
 #include <limits.h>
+
+/* Receive only the initial documented Wine server protocol greeting.
+ * Never submit a request or start a Windows process. */
+static int protocol_greeting(const char *path,pid_t child) {
+    char dir[4096];
+    if(strlen(path)>=sizeof(dir)) return 0;
+    strcpy(dir,path);
+    char *slash=strrchr(dir,'/');
+    if(!slash) return 0;
+    *slash=0;
+    int cwd=open(".",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    if(cwd<0) return 0;
+    int sock=-1,ok=0,received=0;
+    if(chdir(dir)) goto done;
+    struct sockaddr_un addr={0};
+    addr.sun_family=AF_UNIX;
+    strcpy(addr.sun_path,"socket");
+    sock=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+    if(sock<0 || connect(sock,(struct sockaddr *)&addr,sizeof(addr))) { perror("PF270A_CONNECT"); goto done; }
+    struct ucred cred;
+    socklen_t len=sizeof(cred);
+    if(getsockopt(sock,SOL_SOCKET,SO_PEERCRED,&cred,&len) || len!=sizeof(cred) ||
+       cred.uid!=getuid() || cred.pid!=child) { puts("PF270A_PEER_MISMATCH"); goto done; }
+    puts("PF270A_OWNED_SERVER_CONNECTED");
+    struct pollfd pfd={sock,POLLIN,0};
+    if(poll(&pfd,1,2500)<=0 || !(pfd.revents&POLLIN)) { puts("PF270A_GREETING_TIMEOUT"); goto done; }
+    uint32_t version=0;
+    struct iovec vec={&version,sizeof(version)};
+    union { struct cmsghdr align; char bytes[CMSG_SPACE(8*sizeof(int))]; } control;
+    memset(&control,0,sizeof(control));
+    struct msghdr msg={0};
+    msg.msg_iov=&vec;
+    msg.msg_iovlen=1;
+    msg.msg_control=control.bytes;
+    msg.msg_controllen=sizeof(control.bytes);
+    ssize_t n=recvmsg(sock,&msg,MSG_CMSG_CLOEXEC);
+    if(n<0) { perror("PF270A_RECV"); goto done; }
+    int valid=1;
+    for(struct cmsghdr *c=CMSG_FIRSTHDR(&msg);c;c=CMSG_NXTHDR(&msg,c)) {
+        if(c->cmsg_level!=SOL_SOCKET || c->cmsg_type!=SCM_RIGHTS) continue;
+        if(c->cmsg_len<CMSG_LEN(0)) { valid=0; continue; }
+        size_t bytes=c->cmsg_len-CMSG_LEN(0);
+        if(bytes%sizeof(int)) valid=0;
+        for(size_t i=0;i<bytes/sizeof(int);i++) {
+            int fd;
+            memcpy(&fd,(char *)CMSG_DATA(c)+i*sizeof(int),sizeof(fd));
+            struct stat st;
+            if(fstat(fd,&st) || !S_ISFIFO(st.st_mode) || (fcntl(fd,F_GETFL)&O_ACCMODE)!=O_WRONLY) valid=0;
+            close(fd);
+            received++;
+        }
+    }
+    printf("PF270A_PROTOCOL_VERSION=%u EXPECTED=930\n",version);
+    if(n==(ssize_t)sizeof(version) && !(msg.msg_flags&(MSG_CTRUNC|MSG_TRUNC)) && valid && received==1 && version==930) {
+        puts("PF270A_REQUEST_PIPE_RECEIVED");
+        puts("PF270A_GREETING_OK_NO_REQUEST_SENT");
+        ok=1;
+    } else puts("PF270A_GREETING_INVALID");
+done:
+    if(sock>=0) close(sock);
+    if(fchdir(cwd)) ok=0;
+    close(cwd);
+    return ok;
+}
 
 int main(int argc,char **argv) {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -60,7 +130,7 @@ int main(int argc,char **argv) {
         fprintf(stderr,"PF266C_EXEC_FAILED errno=%d %s\n",e,strerror(e));
         _exit(125);
     }
-    int status=0, timed_out=0, socket_seen=0, observed_tick=-1, stop_requested=0;
+    int status=0, timed_out=0, socket_seen=0, observed_tick=-1, stop_requested=0, greeting_attempted=0, greeting_ok=0;
     const struct timespec tick={0,100000000};
     pid_t got=0;
     for(int i=0;i<120;i++) {
@@ -75,7 +145,11 @@ int main(int argc,char **argv) {
         got=waitpid(pid,&status,WNOHANG);
         if(got==pid) break;
         if(got<0 && errno!=EINTR) { perror("waitpid"); return 5; }
-        if(server_foreground && got==0 && socket_seen && !stop_requested && i-observed_tick>=15) {
+        if(server_foreground && got==0 && socket_seen && !greeting_attempted && i-observed_tick>=15) {
+            greeting_attempted=1;
+            greeting_ok=protocol_greeting(socket_path,pid);
+        }
+        if(server_foreground && got==0 && greeting_attempted && !stop_requested && i-observed_tick>=25) {
             struct stat st;
             if(!lstat(socket_path,&st) && S_ISSOCK(st.st_mode) && st.st_uid==getuid() && !(st.st_mode&077)) {
                 puts("PF269C_SERVER_STABLE");
@@ -104,13 +178,13 @@ int main(int argc,char **argv) {
     if(server_foreground) {
         struct stat st;
         int code=WEXITSTATUS(status);
-        if(timed_out || !stop_requested || !socket_seen || (code!=0 && code!=1) ||
+        if(timed_out || !greeting_ok || !socket_seen || (code!=0 && !(stop_requested && code==1)) ||
            !lstat(socket_path,&st) || errno!=ENOENT) {
             puts("PF269A_SERVER_LIFECYCLE_PROOF_FAILED"); return 9;
         }
-        printf("PF269C_CONTROLLED_EXIT=%d\n",code);
+        printf("PF270A_SERVER_EXIT_AFTER_GREETING=%d\n",code);
         puts("PF269A_SERVER_SOCKET_CLEANED");
-        puts("PF269C_SERVER_CONTROLLED_SHUTDOWN_OK");
+        puts("PF270A_SERVER_CLEAN_EXIT_OK");
         return 0;
     }
     return !timed_out && WEXITSTATUS(status)==(expected)?0:8;

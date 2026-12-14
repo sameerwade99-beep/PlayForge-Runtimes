@@ -225,7 +225,7 @@ android {
     namespace 'org.playforge.research.bionic266b'
     compileSdk 35
     defaultConfig {
-        applicationId 'org.playforge.research.bionic266b'
+        applicationId 'org.playforge.research.bionic266b.pf317a'
         minSdk 31
         targetSdk 35
         versionCode 63
@@ -248,7 +248,7 @@ dependencies {
 EOF
 cat > "$root/app/src/main/AndroidManifest.xml" <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <application android:label="PlayForge Research 317A" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
+  <application android:label="PlayForge 317A (Separate Test)" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
     <activity android:name=".ResearchActivity" android:exported="true">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
@@ -320,7 +320,7 @@ public final class ResearchActivity extends Activity {
         LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(-1,buttonHeight);
         copyParams.bottomMargin=margin;
         TextView heading=new TextView(this);
-        heading.setText("PlayForge Research 317A");
+        heading.setText("PlayForge 317A — Separate Test");
         heading.setTextSize(22);
         heading.setTextColor(0xff172033);
         heading.setPadding(0,0,0,margin);
@@ -690,7 +690,7 @@ public final class HandoffTest {
     }
     @Test public void fixedBionicHandoff() throws Exception {
         Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
-        assertEquals("org.playforge.research.bionic266b",context.getPackageName());
+        assertEquals("org.playforge.research.bionic266b.pf317a",context.getPackageName());
         assertTrue(android.os.Process.is64Bit());
         assertEquals("aarch64",android.system.Os.uname().machine);
         assertTrue(Arrays.asList(Build.SUPPORTED_64_BIT_ABIS).contains("arm64-v8a"));
@@ -738,8 +738,8 @@ for apk in "$out/"*.apk; do
   "$tools/apksigner" verify --print-certs "$apk" > "$apk.signing.txt"
   "$tools/aapt" dump badging "$apk" > "$apk.badging.txt"
 done
-grep -q "package: name='org.playforge.research.bionic266b'" "$out/isolated-app.apk.badging.txt"
-grep -q "targetPackage='org.playforge.research.bionic266b'" "$out/isolated-test.apk.badging.txt" || "$tools/aapt" dump xmltree "$out/isolated-test.apk" AndroidManifest.xml | grep -F 'org.playforge.research.bionic266b'
+grep -q "package: name='org.playforge.research.bionic266b.pf317a'" "$out/isolated-app.apk.badging.txt"
+grep -q "targetPackage='org.playforge.research.bionic266b.pf317a'" "$out/isolated-test.apk.badging.txt" || "$tools/aapt" dump xmltree "$out/isolated-test.apk" AndroidManifest.xml | grep -F 'org.playforge.research.bionic266b.pf317a'
 python3 - "$out" <<'PY'
 import pathlib,re,sys
 p=pathlib.Path(sys.argv[1])
@@ -751,7 +751,7 @@ PY
 cp -a "$root/app/src" "$out/source"
 cp "$root/"{settings.gradle,build.gradle,gradle.properties} "$out/"
 cp "$root/app/build.gradle" "$out/app-build.gradle"
-printf '%s\n' 'Manual isolated ARM64 diagnostic: retain 316A and previous proofs; compare only verified image mappings using the real NtAreMappedFilesTheSame status, and stop at the next PE boundary. No DLL entry call, WineBoot or normal CMD execution. Android result untested.' > "$out/SCOPE.txt"
+printf '%s\n' 'Manual isolated ARM64 diagnostic: retain 316A and previous proofs; compare only verified image mappings using the real NtAreMappedFilesTheSame status, and stop at the next PE boundary. No DLL entry call, WineBoot or normal CMD execution. Android result untested. Separate package; disposable test key; not an update of 316A.' > "$out/SCOPE.txt"
 (cd "$out"; sha256sum *.apk *.txt > SHA256SUMS)
 echo PF266C_MANUAL_PACKAGE_BUILT
 echo PF266C_ANDROID_RUNTIME_NOT_TESTED

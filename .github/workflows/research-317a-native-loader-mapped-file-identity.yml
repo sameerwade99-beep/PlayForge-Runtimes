@@ -1,7 +1,7 @@
-name: Research 317A - native loader mapped file identity
+name: Research 317A - side-by-side diagnostic
 on:
   push:
-    branches: [research-317a-native-loader-mapped-file-identity]
+    branches: [research-317a-side-by-side-diagnostic]
     paths: ['.github/workflows/research-317a-native-loader-mapped-file-identity.yml', '.github/scripts/prepare-loader-mapped-file-identity-317a.py', '.github/scripts/build-manual-handoff-266c.sh']
   workflow_dispatch:
 permissions:
@@ -23,45 +23,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
-      - name: Restore and verify pinned research signing key
-        env:
-          PF316A_KEYSTORE_B64: ${{ secrets.PLAYFORGE_RESEARCH_316A_DEBUG_KEYSTORE_B64 }}
-          PF_RESEARCH_KEYSTORE_B64: ${{ secrets.PLAYFORGE_RESEARCH_PERMANENT_DEBUG_KEYSTORE_B64 }}
-          PF_RESEARCH_CERT: ${{ vars.PLAYFORGE_RESEARCH_PERMANENT_CERT_SHA256 }}
-          PF_ALLOW_MIGRATION: ${{ vars.PLAYFORGE_RESEARCH_ALLOW_SIGNING_MIGRATION }}
+      - name: Generate disposable signing key for separate diagnostic package
         run: |
           set -euo pipefail
-          oldcert=0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204
-          mode=update
-          expected="$oldcert"
-          if [ -n "$PF316A_KEYSTORE_B64" ]; then
-            selected="$PF316A_KEYSTORE_B64"
-          elif [ "$PF_ALLOW_MIGRATION" = "true" ] && [ -n "$PF_RESEARCH_KEYSTORE_B64" ]; then
-            mode=migration
-            expected=$(printf '%s' "$PF_RESEARCH_CERT" | tr 'A-F' 'a-f')
-            [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::PF317A_PINNED_MIGRATION_CERT_REQUIRED"; exit 1; }
-            test "$expected" != "$oldcert"
-            selected="$PF_RESEARCH_KEYSTORE_B64"
-          else
-            echo "::error::PF317A_ORIGINAL_SIGNING_KEY_REQUIRED: original key unavailable; migration requires explicit repository opt-in, permanent key and pinned certificate"
-            exit 1
-          fi
           umask 077
           keydir="$HOME/.android"
           mkdir -p "$keydir"
-          tmp=$(mktemp "$keydir/pf317a.XXXXXX")
-          trap 'rm -f "$tmp"' EXIT
-          printf '%s' "$selected" | base64 --decode > "$tmp"
-          unset selected PF316A_KEYSTORE_B64 PF_RESEARCH_KEYSTORE_B64
-          keytool -J-Duser.language=en -J-Duser.country=US -list -v -keystore "$tmp" -storepass android -alias androiddebugkey | grep 'PrivateKeyEntry' >/dev/null
-          cert=$(keytool -exportcert -keystore "$tmp" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
-          if [ "$cert" != "$expected" ]; then
-            echo "::error::PF317A_PINNED_SIGNING_CERT_MISMATCH"
-            exit 1
-          fi
-          install -m 600 "$tmp" "$keydir/debug.keystore"
-          printf '%s\n' "ANDROID_USER_HOME=$keydir" "PF317A_SIGNING_MODE=$mode" "PF317A_EXPECTED_CERT=$expected" >> "$GITHUB_ENV"
-          echo "PF317A_PINNED_SIGNING_CERT_VERIFIED mode=$mode"
+          test ! -e "$keydir/debug.keystore" || rm -f "$keydir/debug.keystore"
+          keytool -genkeypair -noprompt -keystore "$keydir/debug.keystore" -storetype JKS -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 365 -dname "CN=PlayForge 317A Isolated Diagnostic"
+          cert=$(keytool -exportcert -keystore "$keydir/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
+          [[ "$cert" =~ ^[0-9a-f]{64}$ ]]
+          test "$cert" != 0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204
+          printf '%s\n' "ANDROID_USER_HOME=$keydir" "PF317A_DIAGNOSTIC_CERT=$cert" >> "$GITHUB_ENV"
+          echo PF317A_DISPOSABLE_DIAGNOSTIC_CERT_READY
       - uses: actions/download-artifact@v4
         with:
           name: research-266a-bionic-fixture-report
@@ -369,67 +343,50 @@ jobs:
           bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-exe-services-280a.sh" "$d"
           (cd "$d"; sha256sum libpf273a_ntdll.so libpf273a_wine.so locale.nls l_intl.nls 273a-complete.patch pf278a.exe pf278a.s pf278a-disassembly.txt pf279a.exe pf279a.s pf279a.def pf279a-disassembly.txt pf280a.exe pf280a.s pf280a.def pf280a-disassembly.txt > SHA256SUMS; sha256sum --strict -c SHA256SUMS)
           echo PF273A_NATIVE_PROBE_BUILD_OK
-      - uses: actions/download-artifact@v4
-        with:
-          name: research-316a-manual-handoff-apks
-          run-id: 49395172518
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/prior316a
       - name: Verify installed Android SDK and build research APK pair
         run: |
           set -euo pipefail
           test -s "$ANDROID_HOME/platforms/android-35/android.jar"
           bash .github/scripts/build-manual-handoff-266c.sh
-      - name: Verify package and pinned signing identity before publishing
+      - name: Verify separate package and matching diagnostic signatures before publishing
         run: |
           set -euo pipefail
-          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -Vr | head -1)
-          "$tools/apksigner" verify --print-certs "$RUNNER_TEMP/prior316a/isolated-app.apk" > "$RUNNER_TEMP/prior316a-cert.txt"
-          "$tools/aapt" dump badging "$RUNNER_TEMP/prior316a/isolated-app.apk" > "$RUNNER_TEMP/prior316a-badging.txt"
           python3 - "$RUNNER_TEMP" <<'PY'
           import pathlib,re,sys,os
-          root=pathlib.Path(sys.argv[1])
-          out=root/"266c-report"
+          out=pathlib.Path(sys.argv[1])/"266c-report"
           def cert(p):
               return re.findall(r"certificate SHA-256 digest: ([0-9a-fA-F]+)",p.read_text())
-          old=cert(root/"prior316a-cert.txt")
-          new=cert(out/"isolated-app.apk.signing.txt")
-          test=cert(out/"isolated-test.apk.signing.txt")
           def package(p):
               m=re.search(r"package: name='([^']+)' versionCode='([^']+)'",p.read_text())
               return m.groups() if m else None
-          old_id=package(root/"prior316a-badging.txt")
-          new_id=package(out/"isolated-app.apk.badging.txt")
-          expected=os.environ["PF317A_EXPECTED_CERT"]
-          mode=os.environ["PF317A_SIGNING_MODE"]
-          old_expected="0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204"
-          valid=(old==[old_expected] and new==test==[expected] and old_id==("org.playforge.research.bionic266b","62") and new_id==("org.playforge.research.bionic266b","63"))
-          valid=valid and ((mode=="update" and expected==old_expected) or (mode=="migration" and expected!=old_expected))
-          if not valid:
-              for apk in out.glob("*.apk"): apk.unlink()
-              raise SystemExit("PF317A_UPDATE_SIGNATURE_OR_PACKAGE_MISMATCH: APK publication blocked")
-          marker="PF317A_UPDATE_SIGNATURE_AND_PACKAGE_MATCH_OK" if mode=="update" else "PF317A_PERMANENT_SIGNING_MIGRATION_VERIFIED_NOT_AN_UPDATE"
-          print(marker)
-          (out/"signing-mode.txt").write_text(marker+"\ncertificate_sha256="+expected+"\npackage="+new_id[0]+"\nversionCode="+new_id[1]+"\n")
+          expected=os.environ["PF317A_DIAGNOSTIC_CERT"]
+          old_cert="0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204"
+          assert expected!=old_cert
+          assert cert(out/"isolated-app.apk.signing.txt")==cert(out/"isolated-test.apk.signing.txt")==[expected]
+          assert package(out/"isolated-app.apk.badging.txt")==("org.playforge.research.bionic266b.pf317a","63")
+          assert package(out/"isolated-test.apk.badging.txt")[0]=="org.playforge.research.bionic266b.pf317a.test"
+          print("PF317A_SIDE_BY_SIDE_IDENTITY_AND_SIGNING_OK")
+          (out/"signing-mode.txt").write_text("DISPOSABLE RESEARCH ONLY; NOT AN UPDATE OF 316A\npackage=org.playforge.research.bionic266b.pf317a\ncertificate_sha256="+expected+"\nNo old app removal or data migration. Future builds need separate identifiers or a protected persistent signing key.\n")
           PY
+          (cd "$RUNNER_TEMP/266c-report"; sha256sum *.apk *.txt > SHA256SUMS; sha256sum --strict -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: research-317a-${{ env.PF317A_SIGNING_MODE }}-manual-handoff-apks
+          name: research-317a-side-by-side-manual-handoff-apks
           path: ${{ runner.temp }}/266c-report/
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: research-317a-${{ env.PF317A_SIGNING_MODE }}-manual-app-only
+          name: research-317a-side-by-side-manual-app-only
           path: ${{ runner.temp }}/266c-report/isolated-app.apk
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: research-317a-build-diagnostics
+          name: research-317a-side-by-side-build-diagnostics
           path: |
             ${{ runner.temp }}/266c-report/
             ${{ runner.temp }}/report/
@@ -437,7 +394,7 @@ jobs:
             !${{ runner.temp }}/report/**/*.apk
           if-no-files-found: warn
           retention-days: 14
-      - name: Remove restored signing key
+      - name: Remove disposable diagnostic signing key
         if: always()
         run: rm -f "$HOME/.android/debug.keystore"
 

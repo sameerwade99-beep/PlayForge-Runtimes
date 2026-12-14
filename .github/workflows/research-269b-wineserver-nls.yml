@@ -1,0 +1,209 @@
+name: Research 269B - packaged WineServer NLS data
+on:
+  push:
+    branches: [research-269b-wineserver-nls]
+    paths: ['.github/workflows/research-269b-wineserver-nls.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 37a43999db9f3640f5ef30dcb1ef624bedb5d387
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - uses: actions/download-artifact@v4
+        with:
+          name: research-266a-bionic-fixture-report
+          run-id: 49179046268
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/fixture266a
+      - uses: actions/download-artifact@v4
+        with:
+          name: research-262d2-preloader-direct-link-report
+          run-id: 49169510579
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/preloader266b
+      - uses: actions/download-artifact@v4
+        with:
+          name: research-265b-startup-source-review-report
+          run-id: 49178262235
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ntdll267a
+      - name: Install host build prerequisites
+        run: |
+          apt_opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_opts[@]}" -o Acquire::Retries=3 update
+          sudo apt-get "${apt_opts[@]}" -o Acquire::Retries=3 install -y --no-install-recommends build-essential flex bison clang lld llvm gcc-mingw-w64-x86-64 pkg-config patchelf
+      - name: Acquire upstream Wine 11.0 release source and record provenance
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/wine-source" "$RUNNER_TEMP/report" "$RUNNER_TEMP/wine-host" "$RUNNER_TEMP/wine-android"
+          git -C "$RUNNER_TEMP/wine-source" init
+          git -C "$RUNNER_TEMP/wine-source" fetch --depth=1 https://github.com/wine-mirror/wine.git refs/tags/wine-11.0
+          git -C "$RUNNER_TEMP/wine-source" checkout --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/wine-source" rev-parse HEAD | tee "$RUNNER_TEMP/report/wine-source-commit.txt"
+          test "$(cat "$RUNNER_TEMP/report/wine-source-commit.txt")" = db11d0fe6a169c457e23d007e20404643d067aa8
+          cat "$RUNNER_TEMP/wine-source/VERSION" | tee "$RUNNER_TEMP/report/wine-version.txt"
+          grep -q 'version 11.0' "$RUNNER_TEMP/report/wine-version.txt"
+          test -f "$RUNNER_TEMP/wine-source/configure"
+      - name: Add explicit private NLS data lookup on Android only
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/wine-source"
+          mkdir -p "$RUNNER_TEMP/server269b"
+          python3 - "$d/server/unicode.c" <<'PY'
+          import pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          s=p.read_text()
+          anchor='#include <unistd.h>'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,anchor+'\n#include <sys/stat.h>\n#include <stdlib.h>')
+          anchor='    char *p, *dir, *ret;\n\n#if defined(__linux__)'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,'''    char *p, *dir, *ret;
+          #ifdef __ANDROID__
+              const char *requested = getenv("PF269B_NLS_DIR");
+              if (requested && *requested)
+              {
+                  struct stat st;
+                  char *resolved = realpath(requested, NULL);
+                  if (!resolved || requested[0] != '/' || strcmp(requested, resolved) ||
+                      stat(resolved, &st) || !S_ISDIR(st.st_mode) ||
+                      st.st_uid != getuid() || (st.st_mode & 077))
+                      fatal_error("PF269B invalid private NLS directory\\n");
+                  fprintf(stderr, "PF269B_NLS_DIR_SELECTED\\n");
+                  return resolved;
+              }
+          #endif
+
+          #if defined(__linux__)''')
+          p.write_text(s)
+          PY
+          git -C "$d" diff --check
+          test "$(git -C "$d" diff --name-only)" = server/unicode.c
+          git -C "$d" diff > "$RUNNER_TEMP/server269b/server-nls.patch"
+          test -s "$d/nls/l_intl.nls"
+          cp "$d/nls/l_intl.nls" "$RUNNER_TEMP/server269b/"
+      - name: Verify Android NDK ARM64 compilation baseline
+        run: |
+          set -euo pipefail
+          version=27.2.12479018
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk" && test -d "$sdk" || { echo "Android SDK missing"; exit 1; }
+          ndk="$sdk/ndk/$version"
+          compiler_rel=toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang
+          # Prefer the requested NDK; otherwise use an already installed, usable SDK NDK.
+          if [ ! -x "$ndk/$compiler_rel" ]; then
+            echo "Requested NDK $version unavailable; inspecting preinstalled NDKs."
+            if [ -d "$sdk/ndk" ]; then
+              while IFS= read -r candidate; do
+                if [ -x "$candidate/$compiler_rel" ] && [ -s "$candidate/source.properties" ]; then
+                  ndk="$candidate"
+                  break
+                fi
+              done < <(find "$sdk/ndk" -mindepth 1 -maxdepth 1 -type d | sort -Vr)
+            fi
+          fi
+          # Install only if no usable preinstalled NDK exists, using an absolute SDK tool path.
+          if [ ! -x "$ndk/$compiler_rel" ]; then
+            manager="$(command -v sdkmanager || true)"
+            if [ -z "$manager" ] && [ -d "$sdk/cmdline-tools" ]; then
+              manager="$(find "$sdk/cmdline-tools" -type f -path "*/bin/sdkmanager" | sort -V | tail -1)"
+            fi
+            test -n "$manager" && test -x "$manager" || { echo "No usable preinstalled NDK or sdkmanager found under $sdk"; exit 127; }
+            "$manager" --sdk_root="$sdk" "ndk;$version"
+            ndk="$sdk/ndk/$version"
+          fi
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$bin/aarch64-linux-android28-clang"
+          test -s "$ndk/source.properties"
+          printf "Requested NDK: %s\nSelected NDK: %s\n" "$version" "$(basename "$ndk")" | tee "$RUNNER_TEMP/report/ndk-selection.txt"
+          "$bin/aarch64-linux-android28-clang" --version | tee "$RUNNER_TEMP/report/ndk-compiler-version.txt"
+          echo "WINE_NDK_BIN=$bin" >> "$GITHUB_ENV"
+          cat "$ndk/source.properties" | tee "$RUNNER_TEMP/report/ndk-version.txt"
+          printf '#include <unistd.h>\nint main(void){return sysconf(_SC_PAGESIZE)>0?0:1;}\n' > "$RUNNER_TEMP/ndk-probe.c"
+          "$bin/aarch64-linux-android28-clang" "$RUNNER_TEMP/ndk-probe.c" -o "$RUNNER_TEMP/ndk-probe"
+          readelf -W -h -l -d "$RUNNER_TEMP/ndk-probe" | tee "$RUNNER_TEMP/report/ndk-probe-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/ndk-probe-elf.txt"
+          grep -q '/system/bin/linker64' "$RUNNER_TEMP/report/ndk-probe-elf.txt"
+          echo PLAYFORGE_ANDROID_NDK_ABI_OK
+      - name: Build upstream Wine host tools
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wine-host"
+          "$RUNNER_TEMP/wine-source/configure" --enable-win64 --disable-tests --without-x --without-freetype 2>&1 | tee "$RUNNER_TEMP/report/host-configure.log"
+          make -j2 __tooldeps__ 2>&1 | tee "$RUNNER_TEMP/report/host-tools.log"
+          test -x tools/makedep
+          test -x tools/winebuild/winebuild
+          echo PLAYFORGE_WINE_HOST_TOOLS_OK
+      - name: Configure Wine for Android ARM64 Bionic
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wine-android"
+          export CC="$WINE_NDK_BIN/aarch64-linux-android28-clang"
+          export CXX="$WINE_NDK_BIN/aarch64-linux-android28-clang++"
+          export AR="$WINE_NDK_BIN/llvm-ar"
+          export RANLIB="$WINE_NDK_BIN/llvm-ranlib"
+          export STRIP="$WINE_NDK_BIN/llvm-strip"
+          # Scoped compile-only candidate. No Android policy changes or device execution.
+          "$RUNNER_TEMP/wine-source/configure" --host=aarch64-linux-android \
+            --with-wine-tools="$RUNNER_TEMP/wine-host" --enable-archs=aarch64 \
+            --with-mingw=clang --disable-tests --without-x --without-freetype \
+            2>&1 | tee "$RUNNER_TEMP/report/android-configure.log"
+          echo PLAYFORGE_WINE_ANDROID_CONFIGURE_OK
+      - name: Compile native ARM64 Wine server only (no guest execution)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/wine-android"
+          make -j2 server/wineserver 2>&1 | tee "$RUNNER_TEMP/report/android-server-build.log"
+          test -s server/wineserver
+          readelf -W -h -l -d server/wineserver | tee "$RUNNER_TEMP/report/wineserver-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/wineserver-elf.txt"
+          grep -q '/system/bin/linker64' "$RUNNER_TEMP/report/wineserver-elf.txt"
+          sha256sum server/wineserver | tee "$RUNNER_TEMP/report/wineserver-sha256.txt"
+          echo PLAYFORGE_WINE_ANDROID_NATIVE_SERVER_BUILD_OK
+          echo "Build feasibility only. No runtime compatibility demonstrated, no Windows x86 support, no APK publication."
+      - name: Stage corrected WineServer and verified NLS data
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/server269b"
+          cp "$RUNNER_TEMP/wine-android/server/wineserver" "$d/wineserver"
+          (cd "$d"; sha256sum wineserver l_intl.nls server-nls.patch > SHA256SUMS; sha256sum --strict -c SHA256SUMS)
+      - name: Verify installed Android SDK and build research APK pair
+        run: |
+          set -euo pipefail
+          test -s "$ANDROID_HOME/platforms/android-35/android.jar"
+          bash .github/scripts/build-manual-handoff-266c.sh
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: research-269b-manual-handoff-apks
+          path: ${{ runner.temp }}/266c-report/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: research-269b-manual-app-only
+          path: ${{ runner.temp }}/266c-report/isolated-app.apk
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: research-269b-build-diagnostics
+          path: ${{ runner.temp }}/266c-report/
+          if-no-files-found: warn
+          retention-days: 14

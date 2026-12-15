@@ -1,8 +1,8 @@
-name: Research 331A - manifest handle and IO status contract
+name: Research 332A - native locale mapping and user locale
 on:
   push:
-    branches: [research-331a-manifest-handle-contract]
-    paths: ['.github/workflows/research-317a-native-loader-mapped-file-identity.yml', '.github/scripts/prepare-loader-mapped-file-identity-317a.py', '.github/scripts/prepare-loader-mapped-file-batch-318a.py', '.github/scripts/prepare-loader-image-protect-319a.py', '.github/scripts/prepare-loader-image-protect-batch-320a.py', '.github/scripts/prepare-loader-image-protect-complete-321a.py', '.github/scripts/prepare-loader-relocation-restore-322a.py', '.github/scripts/prepare-loader-kernelbase-open-323a.py', '.github/scripts/prepare-loader-kernelbase-map-batch-324a.py', '.github/scripts/prepare-loader-kernelbase-relocation-325a.py', '.github/scripts/prepare-loader-native-iat-326a.py', '.github/scripts/prepare-loader-unified-327a.py', '.github/scripts/prepare-loader-section-close-iat-328a.py', '.github/scripts/prepare-loader-forwarded-exports-329a.py', '.github/scripts/prepare-loader-activation-context-330a.py', '.github/scripts/build-manual-handoff-266c.sh']
+    branches: [research-332a-native-locale-mapping]
+    paths: ['.github/workflows/research-317a-native-loader-mapped-file-identity.yml', '.github/scripts/prepare-loader-mapped-file-identity-317a.py', '.github/scripts/prepare-loader-mapped-file-batch-318a.py', '.github/scripts/prepare-loader-image-protect-319a.py', '.github/scripts/prepare-loader-image-protect-batch-320a.py', '.github/scripts/prepare-loader-image-protect-complete-321a.py', '.github/scripts/prepare-loader-relocation-restore-322a.py', '.github/scripts/prepare-loader-kernelbase-open-323a.py', '.github/scripts/prepare-loader-kernelbase-map-batch-324a.py', '.github/scripts/prepare-loader-kernelbase-relocation-325a.py', '.github/scripts/prepare-loader-native-iat-326a.py', '.github/scripts/prepare-loader-unified-327a.py', '.github/scripts/prepare-loader-section-close-iat-328a.py', '.github/scripts/prepare-loader-forwarded-exports-329a.py', '.github/scripts/prepare-loader-activation-context-330a.py', '.github/scripts/prepare-loader-locale-332a.py', '.github/scripts/loader-locale-332a.c', '.github/scripts/build-manual-handoff-266c.sh']
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,14 +27,14 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          keydir="$RUNNER_TEMP/pf331a-android"
+          keydir="$RUNNER_TEMP/pf332a-android"
           mkdir -m 700 "$keydir"
-          keytool -genkeypair -noprompt -keystore "$keydir/debug.keystore" -storetype JKS -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 365 -dname "CN=PlayForge 331A Isolated Diagnostic"
+          keytool -genkeypair -noprompt -keystore "$keydir/debug.keystore" -storetype JKS -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 365 -dname "CN=PlayForge 332A Isolated Diagnostic"
           cert=$(keytool -exportcert -keystore "$keydir/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
           [[ "$cert" =~ ^[0-9a-f]{64}$ ]]
           test "$cert" != 0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204
-          printf '%s\n' "ANDROID_USER_HOME=$keydir" "PF331A_DIAGNOSTIC_CERT=$cert" >> "$GITHUB_ENV"
-          echo PF331A_DISPOSABLE_DIAGNOSTIC_CERT_READY
+          printf '%s\n' "ANDROID_USER_HOME=$keydir" "PF332A_DIAGNOSTIC_CERT=$cert" >> "$GITHUB_ENV"
+          echo PF332A_DISPOSABLE_DIAGNOSTIC_CERT_READY
       - uses: actions/download-artifact@v4
         with:
           name: research-266a-bionic-fixture-report
@@ -205,6 +205,8 @@ jobs:
           python3 .github/scripts/prepare-loader-forwarded-exports-329a.py "$d"
           python3 -m py_compile .github/scripts/prepare-loader-activation-context-330a.py
           python3 .github/scripts/prepare-loader-activation-context-330a.py "$d"
+          python3 -m py_compile .github/scripts/prepare-loader-locale-332a.py
+          python3 .github/scripts/prepare-loader-locale-332a.py "$d"
           grep -F '#include "winioctl.h"' "$d/dlls/ntdll/unix/signal_arm64.c"
           grep -F 'C_ASSERT(sizeof(FILE_FS_DEVICE_INFORMATION)==8)' "$d/dlls/ntdll/unix/signal_arm64.c"
           git -C "$d" diff --check
@@ -377,6 +379,16 @@ jobs:
           assert "PF331A_NATIVE_MISSING_HANDLE_NULL_OK" in symbols
           assert "PF331A_NATIVE_IO_STATUS_MATCH_OK" in symbols
           assert "PF331A_PERSISTENT_IAT_OK" in symbols and "PF331A_ALL_IAT_READBACK_OK" in symbols and "PF331A_NATIVE_OPEN_SERVICE_MATCH_OK" in symbols and "PF331A_OWNED_MANIFEST_LOOKUP_OK" in symbols and "PF331A_REAL_MISSING_MANIFEST_STATUS_OK" in symbols and "PF331A_GUEST_OUTPUT_READBACK_OK" in symbols and "PF331A_HOST_X18_UNCHANGED" in symbols and "PF331A_RETURN_TO_PE" in symbols and "PF331A_NATIVE_FRONTIER" in symbols and "PF331A_FIXED_ACTCTX_LOOKUP_BATCH_OK" in symbols
+          assert "PF332A_INIT_SERVICE_AND_SLOTS_OK" in symbols
+          assert "PF332A_INIT_STATUS" in symbols
+          assert "PF332A_LOCALE_RO_NX_BYTES_OK" in symbols
+          assert "PF332A_INIT_READBACK_SIZE_UNCHANGED_OK" in symbols
+          assert "PF332A_PE_LOCALE_CACHE_OK" in symbols
+          assert "PF332A_QUERY_STATUS" in symbols
+          assert "PF332A_USER_LOCALE_READBACK_OK" in symbols
+          assert "PF332A_HOST_X18_UNCHANGED" in symbols
+          assert "PF332A_NATIVE_FRONTIER" in symbols
+          assert "PF332A_FIXED_LOCALE_BATCH_OK" in symbols
           PY
           bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-exe-278a.sh" "$d"
           bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-import-279a.sh" "$d"
@@ -403,15 +415,15 @@ jobs:
           def package(p):
               m=re.search(r"package: name='([^']+)' versionCode='([^']+)'",p.read_text())
               return m.groups() if m else None
-          expected=os.environ["PF331A_DIAGNOSTIC_CERT"]
+          expected=os.environ["PF332A_DIAGNOSTIC_CERT"]
           old_cert="0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204"
           assert expected!=old_cert
           assert cert(out/"isolated-app.apk.signing.txt")==cert(out/"isolated-test.apk.signing.txt")==[expected]
-          assert package(out/"isolated-app.apk.badging.txt")==("org.playforge.research.bionic266b.pf331a","77")
+          assert package(out/"isolated-app.apk.badging.txt")==("org.playforge.research.bionic266b.pf332a","78")
           test_name=re.search(r"(?m)^package: name='([^']+)'", (out/"isolated-test.apk.badging.txt").read_text())
-          assert test_name and test_name.group(1)=="org.playforge.research.bionic266b.pf331a.test", "PF331A_TEST_PACKAGE_MISMATCH"
-          print("PF331A_SIDE_BY_SIDE_IDENTITY_AND_SIGNING_OK")
-          (out/"signing-mode.txt").write_text("DISPOSABLE RESEARCH ONLY; NOT AN UPDATE OF EARLIER RESEARCH PACKAGES\npackage=org.playforge.research.bionic266b.pf331a\ncertificate_sha256="+expected+"\nNo old app removal or data migration. Future builds need separate identifiers or a protected persistent signing key.\n")
+          assert test_name and test_name.group(1)=="org.playforge.research.bionic266b.pf332a.test", "PF332A_TEST_PACKAGE_MISMATCH"
+          print("PF332A_SIDE_BY_SIDE_IDENTITY_AND_SIGNING_OK")
+          (out/"signing-mode.txt").write_text("DISPOSABLE RESEARCH ONLY; NOT AN UPDATE OF EARLIER RESEARCH PACKAGES\npackage=org.playforge.research.bionic266b.pf332a\ncertificate_sha256="+expected+"\nNo old app removal or data migration. Future builds need separate identifiers or a protected persistent signing key.\n")
           PY
           cd "$RUNNER_TEMP/266c-report"
           sha256sum *.apk *.txt > SHA256SUMS
@@ -420,21 +432,21 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: research-331a-unified-manual-handoff-apks
+          name: research-332a-unified-manual-handoff-apks
           path: ${{ runner.temp }}/266c-report/
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: research-331a-unified-manual-app-only
+          name: research-332a-unified-manual-app-only
           path: ${{ runner.temp }}/266c-report/isolated-app.apk
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: research-331a-unified-build-diagnostics
+          name: research-332a-unified-build-diagnostics
           path: |
             ${{ runner.temp }}/266c-report/
             ${{ runner.temp }}/report/
@@ -444,4 +456,4 @@ jobs:
           retention-days: 14
       - name: Remove disposable diagnostic signing key
         if: always()
-        run: rm -f "$RUNNER_TEMP/pf331a-android/debug.keystore"
+        run: rm -f "$RUNNER_TEMP/pf332a-android/debug.keystore"

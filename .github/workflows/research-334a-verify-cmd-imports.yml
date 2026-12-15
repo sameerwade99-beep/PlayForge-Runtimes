@@ -1,0 +1,89 @@
+name: Research 334A - inspect pinned ARM64 CMD imports
+on:
+  push:
+    branches: [research-334a-native-import-open]
+    paths: ['.github/workflows/research-334a-verify-cmd-imports.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  imports:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: research-262b-normalized-native-candidate
+          run-id: 49168131784
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/core272a
+      - name: Verify core and inspect the pinned PE import order without running it
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/core272a"
+          sha256sum --strict -c SHA256SUMS
+          python3 - <<'PY'
+          import hashlib, json, pathlib, struct, zipfile
+
+          def inspect(image, off):
+              u32 = lambda i: struct.unpack_from("<I",image,i)[0]
+              u16 = lambda i: struct.unpack_from("<H",image,i)[0]
+              start = off+24+u16(off+20)
+              sections = range(start,start+40*u16(off+6),40)
+              def locate(rva,n):
+                  for s in sections:
+                      delta = rva-u32(s+12)
+                      pos = u32(s+20)+delta
+                      if 0<=delta<=u32(s+16)-n and pos+n<=len(image):
+                          return pos
+                  raise ValueError("unmapped RVA")
+              imports,size = struct.unpack_from("<II",image,off+24+120)
+              names = []
+              for i in range(min(size//20,64)):
+                  pos = locate(imports+20*i,20)
+                  if not any(image[pos:pos+20]):
+                      return names
+                  assert u32(pos+16)
+                  name = locate(u32(pos+12),1)
+                  names.append(image[name:image.index(0,name,name+128)].decode("ascii").lower())
+              raise ValueError("unterminated imports")
+
+          p = pathlib.Path("arm64-windows-data262.zip")
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == json.loads(pathlib.Path("linkage.json").read_text())["data_sha256"]
+          with zipfile.ZipFile(p) as z:
+              pins = {r["path"]:r for r in map(json.loads,z.read("manifest.jsonl").splitlines())}
+              assert len(pins)==841
+              def read(name):
+                  path = "aarch64-windows/"+name
+                  row = pins[path]
+                  assert 0<z.getinfo(path).file_size==row["bytes"]<=64*1024*1024
+                  b=z.read(path)
+                  assert hashlib.sha256(b).hexdigest()==row["sha256"]
+                  offset=struct.unpack_from("<I",b,60)[0]
+                  assert b[:2]==b"MZ" and b[offset:offset+6]==b"PE\0\0\x64\xaa"
+                  assert struct.unpack_from("<H",b,offset+24)[0]==0x20b
+                  print("PF334A_PE",name,len(b),row["sha256"])
+                  return b,offset
+              names=inspect(*read("cmd.exe"))
+              assert names
+              print("PF334A_CMD_IMPORTS",names)
+              for name in names:
+                  if "aarch64-windows/"+name in pins:
+                      read(name)
+              b,offset=read("ntdll.dll")
+              assert hashlib.sha256(b).hexdigest()=="053e83e87a22e76c9f892f9cd8017c167868a8fba7d6d1829471d4555570745f"
+              start=offset+24+struct.unpack_from("<H",b,offset+20)[0]
+              for i in range(struct.unpack_from("<H",b,offset+6)[0]):
+                  s=start+40*i
+                  if b[s:s+6]!=b".text\0": continue
+                  addr,size,pos=struct.unpack_from("<III",b,s+12)
+                  for j in range(32,size-4,4):
+                      op=struct.unpack_from("<I",b,pos+j)[0]
+                      if op>>26!=37: continue
+                      target=addr+j+(((op&0x3ffffff)^0x2000000)-0x2000000)*4
+                      if addr<=target<=addr+size-4:
+                          mov=struct.unpack_from("<I",b,pos+target-addr)[0]
+                          if mov in (0xd2800008|(0x33<<5),0xd2800008|(0x39<<5)):
+                              print("PF334A_CALL",hex((mov>>5)&65535),hex(target),hex(addr+j+4),b[pos+j-32:pos+j].hex())
+          PY

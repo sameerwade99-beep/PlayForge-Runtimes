@@ -25,11 +25,11 @@ static void *pf332a_slot(unsigned int rva, SIZE_T bytes)
 
 /* Wine VM metadata and the Android mapping must both be read-only and NX.
  * A file view can span multiple adjacent host VMAs. */
-static BOOL pf332a_readonly(const void *addr)
+static BOOL pf332a_readonly(const void *addr, SIZE_T bytes)
 {
     MEMORY_BASIC_INFORMATION info;
     SIZE_T len;
-    unsigned long lo,hi,pos=(unsigned long)addr,end=pos+PF332A_FILE_SIZE;
+    unsigned long lo,hi,pos=(unsigned long)addr,end=pos+bytes;
     FILE *maps;
     char line[512],perms[5];
 
@@ -37,7 +37,7 @@ static BOOL pf332a_readonly(const void *addr)
        NtQueryVirtualMemory(NtCurrentProcess(),addr,MemoryBasicInformation,&info,sizeof(info),&len) ||
        len!=sizeof(info) || info.BaseAddress!=addr || info.AllocationBase!=addr ||
        info.Type!=MEM_MAPPED || info.State!=MEM_COMMIT || info.Protect!=PAGE_READONLY ||
-       info.RegionSize<PF332A_FILE_SIZE) return FALSE;
+       info.RegionSize<bytes) return FALSE;
     if(!(maps=fopen("/proc/self/maps","r"))) return FALSE;
     while(pos<end && fgets(line,sizeof(line),maps))
     {
@@ -49,24 +49,24 @@ static BOOL pf332a_readonly(const void *addr)
     return pos>=end;
 }
 
-/* Compare every mapped byte with the private locale.nls verified by the app.
+/* Compare every mapped byte with the private NLS file verified by the app.
  * No filename, length or path comes from the PE call. */
-static void pf332a_check_bytes(const void *addr)
+static void pf332a_check_bytes(const void *addr, const char *name, SIZE_T bytes)
 {
     struct stat st;
     char path[4096],buf[4096];
     int fd,n;
     SIZE_T off=0;
     if(build_dir || !data_dir) pf332a_fail("unexpected-data-directory");
-    n=snprintf(path,sizeof(path),"%s/nls/locale.nls",data_dir);
+    n=snprintf(path,sizeof(path),"%s/nls/%s",data_dir,name);
     if(n<0 || (SIZE_T)n>=sizeof(path)) pf332a_fail("data-path");
     fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
     if(fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_uid!=getuid() ||
-       (st.st_mode & (S_IWGRP|S_IWOTH)) || st.st_size!=PF332A_FILE_SIZE)
+       (st.st_mode & (S_IWGRP|S_IWOTH)) || st.st_size!=(off_t)bytes)
         pf332a_fail("locale-file");
-    while(off<PF332A_FILE_SIZE)
+    while(off<bytes)
     {
-        SIZE_T chunk=PF332A_FILE_SIZE-off;
+        SIZE_T chunk=bytes-off;
         ssize_t got;
         if(chunk>sizeof(buf)) chunk=sizeof(buf);
         got=read(fd,buf,chunk);
@@ -100,7 +100,7 @@ static void pf332a_check_cache(void)
 {
     const NLS_LOCALE_HEADER *table;
     const void *strings;
-    if(!pf332a_readonly(pf332a_mapping)) pf332a_fail("mapping-protection");
+    if(!pf332a_readonly(pf332a_mapping,PF332A_FILE_SIZE)) pf332a_fail("mapping-protection");
     table=pf332a_table();
     strings=(const char *)table+table->strings_offset;
     if(memcmp(pf332a_slot(PF332A_CACHE,8),&pf332a_mapping,8) ||
@@ -138,8 +138,8 @@ static NTSTATUS pf332a_init(const struct pf293a_args *a, ULONG64 host_x18)
     status=NtInitializeNlsFiles(&addr,&system,&size);
     fprintf(stderr,"PF332A_INIT_STATUS=%08x lcid=%08x\n",(unsigned int)status,(unsigned int)system);
     if(status || !system || size.QuadPart!=prior.QuadPart) pf332a_fail("init-result");
-    if(!pf332a_readonly(addr)) pf332a_fail("init-mapping");
-    pf332a_check_bytes(addr);
+    if(!pf332a_readonly(addr,PF332A_FILE_SIZE)) pf332a_fail("init-mapping");
+    pf332a_check_bytes(addr,"locale.nls",PF332A_FILE_SIZE);
     pf332a_mapping=addr;
     pf332a_system=system;
     pf332a_table();
@@ -178,7 +178,7 @@ static NTSTATUS pf332a_query(const struct pf293a_args *a, ULONG64 host_x18)
     return status;
 }
 
-static void pf332a_finish(unsigned int kind, ULONG_PTR service, ULONG_PTR caller, ULONG_PTR lr)
+static void pf332a_verify_return(unsigned int kind, ULONG_PTR service, ULONG_PTR caller, ULONG_PTR lr)
 {
     ULONG_PTR base=(ULONG_PTR)pf292a_ntdll_base;
     LCID neutral=pf332a_user & 0x3ff;
@@ -190,5 +190,4 @@ static void pf332a_finish(unsigned int kind, ULONG_PTR service, ULONG_PTR caller
        memcmp(pf332a_slot(PF332A_NEUTRAL,4),&neutral,4)) pf332a_fail("pe-user-locale");
     pf330a_verify_all_iats();
     fprintf(stderr,"PF332A_FIXED_LOCALE_BATCH_OK\n");
-    pf295a_stop("locale-next-boundary");
 }

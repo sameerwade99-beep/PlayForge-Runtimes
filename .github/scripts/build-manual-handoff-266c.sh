@@ -106,7 +106,7 @@ with zipfile.ZipFile(archive) as z:
         p.parent.mkdir(parents=True,exist_ok=True)
         p.write_bytes(b)
         manifest.append(f"{name}\t{len(b)}\t{row['sha256']}\n")
-    for name in ("l_intl.nls","locale.nls"):
+    for name in ("l_intl.nls","locale.nls","c_1252.nls","c_437.nls"):
         b=(src.parent/"map273a"/name).read_bytes()
         assert 4096<len(b)<=64*1024*1024
         path="share/wine/nls/"+name
@@ -133,6 +133,13 @@ with zipfile.ZipFile(archive) as z:
 # The 332A output slots and return sites belong to this ARM64 PE build.
 assert hashlib.sha256((dst/"aarch64-windows/ntdll.dll").read_bytes()).hexdigest()=="053e83e87a22e76c9f892f9cd8017c167868a8fba7d6d1829471d4555570745f"
 assert hashlib.sha256((dst/"share/wine/nls/locale.nls").read_bytes()).hexdigest()=="868e5d3a3f115c2649706f566f9741aa3e2c6927c10b3f07d5e4c76b0e403115"
+for name,digest in {
+    "l_intl.nls": "ad190cb85aa387d3d92a9d97ff254e20bf982a2ea9c11c2cad651ba0f8d20584",
+    "c_1252.nls": "e2634ee32da7977d762d2d45be2053309ee718572a7d8bb0034180dc1b0b6b76",
+    "c_437.nls": "04d741575060dfcd57d8650f70e65db154944bae95e8dfbe058fadee639e21d0",
+}.items():
+    assert hashlib.sha256((dst/"share/wine/nls"/name).read_bytes()).hexdigest()==digest,name
+print("PF333A_NLS_INPUTS_VERIFIED")
 print("PF272A_CORE_DATA_BUILD_VERIFIED")
 PY
 
@@ -228,11 +235,11 @@ android {
     namespace 'org.playforge.research.bionic266b'
     compileSdk 35
     defaultConfig {
-        applicationId 'org.playforge.research.bionic266b.pf332a'
+        applicationId 'org.playforge.research.bionic266b.pf333a'
         minSdk 31
         targetSdk 35
-        versionCode 78
-        versionName '332A-research'
+        versionCode 79
+        versionName '333A-research'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -251,7 +258,7 @@ dependencies {
 EOF
 cat > "$root/app/src/main/AndroidManifest.xml" <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <application android:label="PlayForge 332A (Separate Test)" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
+  <application android:label="PlayForge 333A (Separate Test)" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
     <activity android:name=".ResearchActivity" android:exported="true">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
@@ -342,7 +349,7 @@ public final class ResearchActivity extends Activity {
         LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(-1,buttonHeight);
         copyParams.bottomMargin=margin;
         TextView heading=new TextView(this);
-        heading.setText("PlayForge 332A — Separate Test");
+        heading.setText("PlayForge 333A — Separate Test");
         heading.setTextSize(22);
         heading.setTextColor(0xff172033);
         heading.setPadding(0,0,0,margin);
@@ -361,7 +368,7 @@ public final class ResearchActivity extends Activity {
         });
         summary.setOnClickListener(v->{
             String full=report.getText().toString();
-            StringBuilder shortResult=new StringBuilder("PlayForge Research 332A — unified result\n");
+            StringBuilder shortResult=new StringBuilder("PlayForge Research 333A — unified result\n");
             StringBuilder cases=new StringBuilder(),latest=new StringBuilder(),errors=new StringBuilder(),proofs=new StringBuilder();
             for(String line:full.split("\\r?\\n")) {
                 if(line.startsWith("PF327A_CASE ") || line.startsWith("PF327A_SUITE_") || line.startsWith("PF327A_MISSING_COUNT"))
@@ -371,15 +378,15 @@ public final class ResearchActivity extends Activity {
                         line.startsWith("PF327A_FORWARDER") || line.startsWith("PF327A_INCOMPLETE") || line.startsWith("PF328A_UNSUPPORTED") || line.startsWith("PF328A_INCOMPLETE") || line.startsWith("PF328A_BUDGET") || line.startsWith("PF329A_UNSUPPORTED") || line.startsWith("PF329A_UNRESOLVED") || line.startsWith("PF329A_INCOMPLETE") || line.startsWith("PF331A_UNSUPPORTED") || line.startsWith("PF331A_REJECTED") || line.startsWith("PF331A_UNEXPECTED") || line.startsWith("PF331A_INCOMPLETE") ||
                         line.contains("_MISMATCH") || line.contains("_FAILED") || line.startsWith("PF266C_ERROR"))
                     { if(errors.length()<1800) errors.append(line).append('\n'); }
-                else if(line.startsWith("PF332A_") || line.startsWith("PF331A_") || line.startsWith("PF329A_") || line.startsWith("PF328A_") || line.startsWith("PF327A_") || line.startsWith("PF326A_") || line.startsWith("PF295A_STOP"))
-                    { latest.append(line).append('\n'); if(latest.length()>2600) latest.delete(0,latest.indexOf("\n",latest.length()-2300)+1); }
+                else if(line.startsWith("PF333A_") || line.startsWith("PF332A_") || line.startsWith("PF331A_") || line.startsWith("PF329A_") || line.startsWith("PF328A_") || line.startsWith("PF327A_") || line.startsWith("PF326A_") || line.startsWith("PF295A_STOP"))
+                    { latest.append(line).append('\n'); if(latest.length()>3300) latest.delete(0,latest.indexOf("\n",latest.length()-2900)+1); }
                 else if(line.contains("_VERIFIED") || line.startsWith("PF268A_FULL_WINE_INITIALIZATION=") ||
                         line.startsWith("PF278A_NORMAL_WINDOWS_PROCESS_START=") || line.startsWith("PF266C_WINEBOOT_NOT_AUTHORIZED"))
                     { proofs.append(line).append('\n'); if(proofs.length()>1200) proofs.delete(0,proofs.indexOf("\n",proofs.length()-1000)+1); }
             }
             shortResult.append(cases).append(errors).append(latest).append(proofs);
             android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
-            clipboard.setPrimaryClip(ClipData.newPlainText("332A summary",shortResult.toString()));
+            clipboard.setPrimaryClip(ClipData.newPlainText("333A summary",shortResult.toString()));
         });
         start.setOnClickListener(v->{
             start.setEnabled(false);
@@ -557,6 +564,7 @@ public final class ResearchActivity extends Activity {
         append("PF329A_FIXED_FORWARD_BATCH_VERIFIED");
         append("PF331A_FIXED_ACTCTX_LOOKUP_BATCH_VERIFIED");
         append("PF332A_FIXED_LOCALE_BATCH_VERIFIED");
+        append("PF333A_FIXED_NLS_SECTIONS_VERIFIED");
     }
     private String hashBytes(byte[] data) throws Exception {
         StringBuilder hex=new StringBuilder();
@@ -571,7 +579,8 @@ public final class ResearchActivity extends Activity {
         if(!hashBytes(manifest).equals("PF272A_MANIFEST_PIN")) throw new IOException("Core data manifest hash mismatch");
         java.util.Set<String> expected=new java.util.HashSet<>(java.util.Arrays.asList(
             "aarch64-windows/ntdll.dll","aarch64-windows/apisetschema.dll","aarch64-windows/kernelbase.dll",
-            "aarch64-windows/kernel32.dll","aarch64-windows/wineboot.exe","aarch64-windows/cmd.exe","share/wine/wine.inf","share/wine/nls/l_intl.nls","share/wine/nls/locale.nls","aarch64-windows/pf278a.exe","aarch64-windows/pf279a.exe","aarch64-windows/pf280a.exe"));
+            "aarch64-windows/kernel32.dll","aarch64-windows/wineboot.exe","aarch64-windows/cmd.exe","share/wine/wine.inf","share/wine/nls/l_intl.nls","share/wine/nls/locale.nls",
+            "share/wine/nls/c_1252.nls","share/wine/nls/c_437.nls","aarch64-windows/pf278a.exe","aarch64-windows/pf279a.exe","aarch64-windows/pf280a.exe"));
         for(String line:new String(manifest,StandardCharsets.UTF_8).split("\n")) {
             String[] row=line.split("\t");
             if(row.length!=3 || !expected.remove(row[0])) throw new IOException("Unexpected core data path");
@@ -614,7 +623,7 @@ public final class ResearchActivity extends Activity {
             append("PF272A_CORE_DATA_OK "+row[0]+" bytes="+total);
         }
         if(!expected.isEmpty()) throw new IOException("Missing core data");
-        append("PF280A_CORE_DATA_ROOT_READY files=12");
+        append("PF280A_CORE_DATA_ROOT_READY files=14");
         return dir;
     }
     private void pf327aMissingMap(String output) {
@@ -755,7 +764,7 @@ public final class ResearchActivity extends Activity {
         if(!(output.contains("PF266C_TIMEOUT=0"))) { missing++; append("PF327A_MISSING mode=map condition="+"(\"PF266C_TIMEOUT=0\")"); }
         append("PF327A_MISSING_COUNT mode=map missing="+missing+" total=134");
     }
-    private static final String[] PF332A_REQUIRED = {
+    private static final String[] PF_LOCALE_REQUIRED = {
         "PF331A_NATIVE_FRONTIER kind=1 service=9e ",
         "PF332A_INIT_SERVICE_AND_SLOTS_OK",
         "PF332A_INIT_STATUS=00000000",
@@ -767,7 +776,14 @@ public final class ResearchActivity extends Activity {
         "PF332A_HOST_X18_UNCHANGED",
         "PF332A_NATIVE_FRONTIER kind=1 service=9b",
         "PF332A_FIXED_LOCALE_BATCH_OK",
-        "PF295A_STOP reason=locale-next-boundary "
+        "PF333A_RO_NX_BYTES_AND_READBACK_OK index=1 id=0",
+        "PF333A_RO_NX_BYTES_AND_READBACK_OK index=2 id=1252",
+        "PF333A_RO_NX_BYTES_AND_READBACK_OK index=3 id=437",
+        "PF333A_NATIVE_FRONTIER kind=1 ",
+        "PF333A_PEB_AND_VIEWS_OK",
+        "PF333A_PE_NLS_TABLES_OK",
+        "PF333A_FIXED_NLS_SECTIONS_OK",
+        "PF295A_STOP reason=nls-next-boundary "
     };
     private void pf327aMissingStartup(String output) {
         int missing=0;
@@ -1150,10 +1166,10 @@ public final class ResearchActivity extends Activity {
         if(!output.contains("PF331A_RETURN_TO_PE")) { missing++; append("PF327A_MISSING mode=startup marker=PF331A_RETURN_TO_PE"); }
         if(!output.contains("PF331A_NATIVE_FRONTIER kind=1")) { missing++; append("PF327A_MISSING mode=startup marker=PF331A_NATIVE_FRONTIER kind=1"); }
         if(!output.contains("PF331A_FIXED_ACTCTX_LOOKUP_BATCH_OK")) { missing++; append("PF327A_MISSING mode=startup marker=PF331A_FIXED_ACTCTX_LOOKUP_BATCH_OK"); }
-        for(String required:PF332A_REQUIRED) {
+        for(String required:PF_LOCALE_REQUIRED) {
             if(!output.contains(required)) { missing++; append("PF327A_MISSING mode=startup marker="+required); }
         }
-        append("PF327A_MISSING_COUNT mode=startup missing="+missing+" total="+(379+PF332A_REQUIRED.length));
+        append("PF327A_MISSING_COUNT mode=startup missing="+missing+" total="+(379+PF_LOCALE_REQUIRED.length));
     }
     private boolean runFixed(File executable,String mode,String marker) throws Exception {
         File log=File.createTempFile("pf266c-", ".log",getCacheDir());
@@ -1258,7 +1274,7 @@ public final class ResearchActivity extends Activity {
             if(mode.equals("wine-startup")) proof=proof && output.contains("PF329A_FORWARD_HOP") && output.contains("PF329A_FORWARD_RESOLVED") && output.contains("PF329A_KNOWN_FORWARD_RESOLVED_OK slot=109") && output.contains("PF329A_FORWARD_IAT_READBACK_OK entries=798") && output.contains("PF329A_FIXED_FORWARD_BATCH_OK") && output.contains("PF327A_IAT_PAIR_OK pair=2 entries=798 total_entries=1225");
             if(mode.equals("wine-startup")) proof=proof && output.contains("PF331A_PERSISTENT_IAT_OK pair=1 entries=427") && output.contains("PF331A_PERSISTENT_IAT_OK pair=2 entries=798") && output.contains("PF331A_PERSISTENT_IAT_OK pair=3 entries=122") && output.contains("PF331A_ALL_IAT_READBACK_OK entries=1347") && output.contains("PF331A_NATIVE_OPEN_SERVICE_MATCH_OK") && output.contains("PF331A_OWNED_MANIFEST_LOOKUP_OK") && output.contains("PF331A_NATIVE_MISSING_HANDLE_NULL_OK") && output.contains("PF331A_NATIVE_IO_STATUS_MATCH_OK") && output.contains("PF331A_REAL_MISSING_MANIFEST_STATUS_OK") && output.contains("PF331A_GUEST_OUTPUT_READBACK_OK") && output.contains("PF331A_HOST_X18_UNCHANGED") && output.contains("PF331A_RETURN_TO_PE") && output.contains("PF331A_NATIVE_FRONTIER kind=1") && output.contains("PF331A_FIXED_ACTCTX_LOOKUP_BATCH_OK");
             if(mode.equals("wine-startup")) {
-                for(String required:PF332A_REQUIRED) proof=proof && output.contains(required);
+                for(String required:PF_LOCALE_REQUIRED) proof=proof && output.contains(required);
             }
             boolean ok=done && process.exitValue()==0 && output.contains(marker) && proof;
             if(!ok) {
@@ -1317,7 +1333,7 @@ public final class HandoffTest {
     }
     @Test public void fixedBionicHandoff() throws Exception {
         Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
-        assertEquals("org.playforge.research.bionic266b.pf332a",context.getPackageName());
+        assertEquals("org.playforge.research.bionic266b.pf333a",context.getPackageName());
         assertTrue(android.os.Process.is64Bit());
         assertEquals("aarch64",android.system.Os.uname().machine);
         assertTrue(Arrays.asList(Build.SUPPORTED_64_BIT_ABIS).contains("arm64-v8a"));
@@ -1365,8 +1381,8 @@ for apk in "$out/"*.apk; do
   "$tools/apksigner" verify --print-certs "$apk" > "$apk.signing.txt"
   "$tools/aapt" dump badging "$apk" > "$apk.badging.txt"
 done
-grep -q "package: name='org.playforge.research.bionic266b.pf332a'" "$out/isolated-app.apk.badging.txt"
-grep -q "targetPackage='org.playforge.research.bionic266b.pf332a'" "$out/isolated-test.apk.badging.txt" || "$tools/aapt" dump xmltree "$out/isolated-test.apk" AndroidManifest.xml | grep -F 'org.playforge.research.bionic266b.pf332a'
+grep -q "package: name='org.playforge.research.bionic266b.pf333a'" "$out/isolated-app.apk.badging.txt"
+grep -q "targetPackage='org.playforge.research.bionic266b.pf333a'" "$out/isolated-test.apk.badging.txt" || "$tools/aapt" dump xmltree "$out/isolated-test.apk" AndroidManifest.xml | grep -F 'org.playforge.research.bionic266b.pf333a'
 python3 - "$out" <<'PY'
 import pathlib,re,sys
 p=pathlib.Path(sys.argv[1])
@@ -1378,7 +1394,7 @@ PY
 cp -a "$root/app/src" "$out/source"
 cp "$root/"{settings.gradle,build.gradle,gradle.properties} "$out/"
 cp "$root/app/build.gradle" "$out/app-build.gradle"
-printf '%s\n' 'Manual isolated ARM64 diagnostic: retain 316A and previous proofs; compare only verified image mappings using the real NtAreMappedFilesTheSame status, permit at most four additional comparisons, then complete all twelve verified kernel32 section protection requests and recheck the original protection ledger; snapshot checked DIR64 relocations, verify original PE loader relocation readback, restore twelve original protections, validate kernelbase open, object identity, image section, query, file close and mapped PE headers/entry; continue kernelbase comparisons, bounded writable section pass, independent DIR64 readback and original protection restoration; verify first native kernelbase-to-ntdll IAT descriptor and up to 32 direct import pairs across pinned modules, preserve independent export readback and protection restoration, collect independent case outcomes and missing proof markers; close only owned image section handles, validate mapped image survival, continue bounded IAT checks including independent forwarder name and ordinal resolution in the three pinned images, verify all three linked IATs again after section closes; permit only bounded read-only lookup of absent associated manifests, return genuine native status and verify null failure handle and matching IO status, then validate the pinned read-only locale.nls mapping, the unchanged size slot, PE locale cache and native default user locale. Stop before the first NtGetNlsSectionPtr call or on unsupported requests. No DLL entry call, WineBoot or normal CMD execution. Android result untested. Separate package; disposable test key; not an update of earlier research packages.' > "$out/SCOPE.txt"
+printf '%s\n' 'Manual isolated ARM64 diagnostic: retain 316A and previous proofs; compare only verified image mappings using the real NtAreMappedFilesTheSame status, permit at most four additional comparisons, then complete all twelve verified kernel32 section protection requests and recheck the original protection ledger; snapshot checked DIR64 relocations, verify original PE loader relocation readback, restore twelve original protections, validate kernelbase open, object identity, image section, query, file close and mapped PE headers/entry; continue kernelbase comparisons, bounded writable section pass, independent DIR64 readback and original protection restoration; verify first native kernelbase-to-ntdll IAT descriptor and up to 32 direct import pairs across pinned modules, preserve independent export readback and protection restoration, collect independent case outcomes and missing proof markers; close only owned image section handles, validate mapped image survival, continue bounded IAT checks including independent forwarder name and ordinal resolution in the three pinned images, verify all three linked IATs again after section closes; permit only bounded read-only lookup of absent associated manifests, return genuine native status and verify null failure handle and matching IO status, then validate the pinned read-only locale.nls mapping, the unchanged size slot, PE locale cache and native default user locale. Verify three fixed NtGetNlsSectionPtr views, their PEB pointers and the initialized ANSI, OEM and case tables. Stop at the next service or on unsupported requests. No DLL entry call, WineBoot or normal CMD execution. Android result untested. Separate package; disposable test key; not an update of earlier research packages.' > "$out/SCOPE.txt"
 (cd "$out"; sha256sum *.apk *.txt > SHA256SUMS)
 echo PF266C_MANUAL_PACKAGE_BUILT
 echo PF266C_ANDROID_RUNTIME_NOT_TESTED

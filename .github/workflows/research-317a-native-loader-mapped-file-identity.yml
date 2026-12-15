@@ -1,7 +1,7 @@
-name: Research 335A - native shell32 map and relocation readback
+name: Research 335B - verify shell32 dynamic base and both relocation passes
 on:
   push:
-    branches: [research-335a-native-shell32-map]
+    branches: [research-335b-shell32-dynamic-base]
     paths: ['.github/workflows/research-317a-native-loader-mapped-file-identity.yml', '.github/scripts/prepare-loader-mapped-file-identity-317a.py', '.github/scripts/prepare-loader-mapped-file-batch-318a.py', '.github/scripts/prepare-loader-image-protect-319a.py', '.github/scripts/prepare-loader-image-protect-batch-320a.py', '.github/scripts/prepare-loader-image-protect-complete-321a.py', '.github/scripts/prepare-loader-relocation-restore-322a.py', '.github/scripts/prepare-loader-kernelbase-open-323a.py', '.github/scripts/prepare-loader-kernelbase-map-batch-324a.py', '.github/scripts/prepare-loader-kernelbase-relocation-325a.py', '.github/scripts/prepare-loader-native-iat-326a.py', '.github/scripts/prepare-loader-unified-327a.py', '.github/scripts/prepare-loader-section-close-iat-328a.py', '.github/scripts/prepare-loader-forwarded-exports-329a.py', '.github/scripts/prepare-loader-activation-context-330a.py', '.github/scripts/prepare-loader-locale-332a.py', '.github/scripts/loader-locale-332a.c', '.github/scripts/loader-nls-333a.c', '.github/scripts/prepare-loader-shell32-334a.py', '.github/scripts/prepare-loader-shell32-335a.py', '.github/scripts/loader-shell32-335a.c', '.github/scripts/build-manual-handoff-266c.sh']
   workflow_dispatch:
 permissions:
@@ -27,14 +27,14 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          keydir="$RUNNER_TEMP/pf335a-android"
+          keydir="$RUNNER_TEMP/pf335b-android"
           mkdir -m 700 "$keydir"
-          keytool -genkeypair -noprompt -keystore "$keydir/debug.keystore" -storetype JKS -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 365 -dname "CN=PlayForge 335A Isolated Diagnostic"
+          keytool -genkeypair -noprompt -keystore "$keydir/debug.keystore" -storetype JKS -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 365 -dname "CN=PlayForge 335B Isolated Diagnostic"
           cert=$(keytool -exportcert -keystore "$keydir/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
           [[ "$cert" =~ ^[0-9a-f]{64}$ ]]
           test "$cert" != 0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204
-          printf '%s\n' "ANDROID_USER_HOME=$keydir" "PF335A_DIAGNOSTIC_CERT=$cert" >> "$GITHUB_ENV"
-          echo PF335A_DISPOSABLE_DIAGNOSTIC_CERT_READY
+          printf '%s\n' "ANDROID_USER_HOME=$keydir" "PF335B_DIAGNOSTIC_CERT=$cert" >> "$GITHUB_ENV"
+          echo PF335B_DISPOSABLE_DIAGNOSTIC_CERT_READY
       - uses: actions/download-artifact@v4
         with:
           name: research-266a-bionic-fixture-report
@@ -447,6 +447,12 @@ jobs:
           assert "PF335A_OWNED_SECTION_OK" in symbols
           assert "PF335A_FAILED" in symbols
           assert "PF335A_RELOCATION_MISMATCH" in symbols
+          assert "PF335B_BASES" in symbols
+          assert "PF335B_SECTION_BASE_AND_STATUS_OK" in symbols
+          assert "PF335B_HEADER" in symbols
+          assert "PF335B_MAPPED_HEADER_BASE_OK" in symbols
+          assert "PF335B_FIXUP_MISMATCH" in symbols
+          assert "PF335B_DISK_TO_SERVER_TO_VIEW_OK" in symbols
           PY
           bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-exe-278a.sh" "$d"
           bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-import-279a.sh" "$d"
@@ -473,22 +479,22 @@ jobs:
           def package(p):
               m=re.search(r"package: name='([^']+)' versionCode='([^']+)'",p.read_text())
               return m.groups() if m else None
-          expected=os.environ["PF335A_DIAGNOSTIC_CERT"]
+          expected=os.environ["PF335B_DIAGNOSTIC_CERT"]
           old_cert="0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204"
           assert expected!=old_cert
           assert cert(out/"isolated-app.apk.signing.txt")==cert(out/"isolated-test.apk.signing.txt")==[expected]
-          assert package(out/"isolated-app.apk.badging.txt")==("org.playforge.research.bionic266b.pf335a","81")
+          assert package(out/"isolated-app.apk.badging.txt")==("org.playforge.research.bionic266b.pf335b","82")
           badging=(out/"isolated-app.apk.badging.txt").read_text()
           assert "native-code: 'arm64-v8a'" in badging
           assert not re.search(r"(?m)^uses-permission",badging)
           for apk in ("isolated-app.apk", "isolated-test.apk"):
               assert "Verified using v2 scheme (APK Signature Scheme v2): true" in (out/(apk+".signing.txt")).read_text()
-          print("PF335A_CERTIFICATE_SHA256",expected)
-          print("PF335A_ARM64_NO_PERMISSIONS_AND_V2_OK")
+          print("PF335B_CERTIFICATE_SHA256",expected)
+          print("PF335B_ARM64_NO_PERMISSIONS_AND_V2_OK")
           test_name=re.search(r"(?m)^package: name='([^']+)'", (out/"isolated-test.apk.badging.txt").read_text())
-          assert test_name and test_name.group(1)=="org.playforge.research.bionic266b.pf335a.test", "PF335A_TEST_PACKAGE_MISMATCH"
-          print("PF335A_SIDE_BY_SIDE_IDENTITY_AND_SIGNING_OK")
-          (out/"signing-mode.txt").write_text("DISPOSABLE RESEARCH ONLY; NOT AN UPDATE OF EARLIER RESEARCH PACKAGES\npackage=org.playforge.research.bionic266b.pf335a\ncertificate_sha256="+expected+"\nNo old app removal or data migration. Future builds need separate identifiers or a protected persistent signing key.\n")
+          assert test_name and test_name.group(1)=="org.playforge.research.bionic266b.pf335b.test", "PF335B_TEST_PACKAGE_MISMATCH"
+          print("PF335B_SIDE_BY_SIDE_IDENTITY_AND_SIGNING_OK")
+          (out/"signing-mode.txt").write_text("DISPOSABLE RESEARCH ONLY; NOT AN UPDATE OF EARLIER RESEARCH PACKAGES\npackage=org.playforge.research.bionic266b.pf335b\ncertificate_sha256="+expected+"\nNo old app removal or data migration. Future builds need separate identifiers or a protected persistent signing key.\n")
           PY
           cd "$RUNNER_TEMP/266c-report"
           sha256sum *.apk *.txt > SHA256SUMS
@@ -497,40 +503,40 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: research-335a-unified-manual-handoff-apks
+          name: research-335b-unified-manual-handoff-apks
           path: ${{ runner.temp }}/266c-report/
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: research-335a-unified-manual-app-only
+          name: research-335b-unified-manual-app-only
           path: ${{ runner.temp }}/266c-report/isolated-app.apk
           if-no-files-found: error
           retention-days: 14
       - uses: actions/download-artifact@v4
         with:
-          name: research-335a-unified-manual-app-only
-          path: ${{ runner.temp }}/redownload335a
+          name: research-335b-unified-manual-app-only
+          path: ${{ runner.temp }}/redownload335b
       - uses: actions/download-artifact@v4
         with:
-          name: research-335a-unified-manual-handoff-apks
-          path: ${{ runner.temp }}/recheck335a
+          name: research-335b-unified-manual-handoff-apks
+          path: ${{ runner.temp }}/recheck335b
       - name: Verify the published standalone APK and the handoff checksums
         run: |
           set -euo pipefail
-          apk="$RUNNER_TEMP/redownload335a/isolated-app.apk"
+          apk="$RUNNER_TEMP/redownload335b/isolated-app.apk"
           cmp "$RUNNER_TEMP/266c-report/isolated-app.apk" "$apk"
-          cmp "$RUNNER_TEMP/266c-report/SHA256SUMS" "$RUNNER_TEMP/recheck335a/SHA256SUMS"
-          (cd "$RUNNER_TEMP/recheck335a" && sha256sum --strict -c SHA256SUMS)
-          cmp "$RUNNER_TEMP/recheck335a/isolated-app.apk" "$apk"
+          cmp "$RUNNER_TEMP/266c-report/SHA256SUMS" "$RUNNER_TEMP/recheck335b/SHA256SUMS"
+          (cd "$RUNNER_TEMP/recheck335b" && sha256sum --strict -c SHA256SUMS)
+          cmp "$RUNNER_TEMP/recheck335b/isolated-app.apk" "$apk"
           unzip -tq "$apk"
           sha256sum "$apk"
-          echo PF335A_ARTIFACT_ROUNDTRIP_OK
+          echo PF335B_ARTIFACT_ROUNDTRIP_OK
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: research-335a-unified-build-diagnostics
+          name: research-335b-unified-build-diagnostics
           path: |
             ${{ runner.temp }}/266c-report/
             ${{ runner.temp }}/report/
@@ -540,4 +546,4 @@ jobs:
           retention-days: 14
       - name: Remove disposable diagnostic signing key
         if: always()
-        run: rm -f "$RUNNER_TEMP/pf335a-android/debug.keystore"
+        run: rm -f "$RUNNER_TEMP/pf335b-android/debug.keystore"

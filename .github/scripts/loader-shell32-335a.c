@@ -9,12 +9,91 @@ static ULONG pf335a_old[12];
 static ULONG_PTR pf335a_begin[12],pf335a_end[12];
 static ULONG64 pf335a_delta;
 static struct { ULONG_PTR address; ULONG64 expected; } pf335a_reloc[2140];
+static ULONG64 pf335b_image_base;
 
 static void __attribute__((noreturn)) pf335a_fail(const char *reason)
 {
     fprintf(stderr,"PF335A_FAILED reason=%s writes=%u restores=%u\n",
             reason,pf335a_write_count,pf335a_restore_count);
     _exit(1);
+}
+
+/* Wine 11 map_image_into_view rebases the header and the DIR64 targets
+ * to the server's map_addr before the PE loader sees the mapped view.
+ * Read the existing section with SECTION_QUERY. Never assign an address. */
+static void pf335b_query_base(const void *base,NTSTATUS map_status)
+{
+    struct pe_image_info image={0};
+    NTSTATUS status;
+    BOOL valid=FALSE;
+    ULONG64 expected;
+    if(!pf334a_section || pf335b_image_base) pf335a_fail("section-state");
+    SERVER_START_REQ( get_mapping_info )
+    {
+        req->handle=wine_server_obj_handle(pf334a_section);
+        req->access=SECTION_QUERY;
+        wine_server_set_reply(req,&image,sizeof(image));
+        status=wine_server_call(req);
+        if(!status && (reply->flags&SEC_IMAGE) && wine_server_reply_size(reply)==sizeof(image))
+            valid=TRUE;
+    }
+    SERVER_END_REQ;
+    fprintf(stderr,"PF335B_BASES status=%08x disk=%llx assigned=%llx view=%p\n",
+            (unsigned int)status,(unsigned long long)image.base,
+            (unsigned long long)image.map_addr,base);
+    if(!valid || image.base!=0x180000000ULL || image.map_size!=0xbe0000 ||
+       image.machine!=IMAGE_FILE_MACHINE_ARM64 || image.image_charact!=0x2022 ||
+       image.file_size!=12976128 || image.entry_point!=0x8551c ||
+       !(image.image_flags&IMAGE_FLAGS_ImageDynamicallyRelocated))
+        pf335a_fail("section-metadata");
+    expected=image.map_addr ? image.map_addr : image.base;
+    if((expected&0xffff) || expected>~(ULONG64)0-image.map_size ||
+       map_status!=((ULONG_PTR)base==expected ? STATUS_SUCCESS : STATUS_IMAGE_NOT_AT_BASE))
+        pf335a_fail("section-map-status");
+    pf335b_image_base=expected;
+    fprintf(stderr,"PF335B_SECTION_BASE_AND_STATUS_OK\n");
+}
+
+/* Compare all original and intermediate pointers before returning the
+ * last RW/NX request to the PE loader. For this pinned DLL, the raw file
+ * offsets of .rdata, .data and .reloc are identical to their RVAs. */
+static void pf335b_check_fixups(void)
+{
+    int fd,needs_close;
+    unsigned int i;
+    ULONG_PTR view=(ULONG_PTR)pf335a_base,prev=0;
+    ULONG64 original,current,rva;
+    unsigned char bytes[512];
+    SIZE_T off,chunk;
+    if(!view || !pf335b_image_base || pf335a_reloc_count!=ARRAY_SIZE(pf335a_reloc) ||
+       pf335a_delta!=view-pf335b_image_base ||
+       server_get_unix_fd(pf334a_section,0,&fd,&needs_close,NULL,NULL))
+        pf335a_fail("relocation-source");
+    for(off=0;off<0x11b8;off+=chunk)
+    {
+        chunk=0x11b8-off;
+        if(chunk>sizeof(bytes)) chunk=sizeof(bytes);
+        if(pread(fd,bytes,chunk,0x8d0000+off)!=(ssize_t)chunk ||
+           memcmp(bytes,(const void *)(view+0x8d0000+off),chunk))
+            pf335a_fail("relocation-source-table");
+    }
+    for(i=0;i<pf335a_reloc_count;i++)
+    {
+        ULONG_PTR addr=pf335a_reloc[i].address;
+        if(addr<view+0x90000 || addr>view+0xe0000-sizeof(original) || (addr&7) || addr<=prev ||
+           pread(fd,&original,sizeof(original),addr-view)!=(ssize_t)sizeof(original))
+            pf335a_fail("relocation-source-slot");
+        prev=addr;
+        rva=original-0x180000000ULL;
+        memcpy(&current,(const void *)addr,sizeof(current));
+        if(rva>=0xbe0000 || current!=pf335b_image_base+rva || pf335a_reloc[i].expected!=view+rva)
+        {
+            fprintf(stderr,"PF335B_FIXUP_MISMATCH index=%u rva=%lx\n",i,(unsigned long)(addr-view));
+            pf335a_fail("relocation-values");
+        }
+    }
+    if(needs_close) close(fd);
+    fprintf(stderr,"PF335B_DISK_TO_SERVER_TO_VIEW_OK entries=%u\n",pf335a_reloc_count);
 }
 
 /* Check that the mapped sections agree with the exact PE used for the APK.
@@ -43,14 +122,21 @@ static void pf335a_check_image(const void *base, SIZE_T size)
        mbi.Type!=MEM_IMAGE || mbi.State!=MEM_COMMIT || mbi.Protect!=PAGE_READONLY ||
        mbi.RegionSize<0x10000) pf335a_fail("header-region");
     memcpy(&nt,image+0x78,sizeof(nt));
+    fprintf(stderr,"PF335B_HEADER base=%llx timestamp=%08x flags=%04x sections=%u headers=%lx directories=%lu\n",
+            (unsigned long long)nt.OptionalHeader.ImageBase,(unsigned int)nt.FileHeader.TimeDateStamp,
+            (unsigned int)nt.FileHeader.Characteristics,(unsigned int)nt.FileHeader.NumberOfSections,
+            (unsigned long)nt.OptionalHeader.SizeOfHeaders,(unsigned long)nt.OptionalHeader.NumberOfRvaAndSizes);
+    if(!pf335b_image_base || nt.OptionalHeader.ImageBase!=pf335b_image_base)
+        pf335a_fail("server-header-base");
     if(nt.Signature!=IMAGE_NT_SIGNATURE || nt.FileHeader.Machine!=IMAGE_FILE_MACHINE_ARM64 ||
        nt.FileHeader.NumberOfSections!=12 || nt.FileHeader.TimeDateStamp!=0x6b13fb21 ||
        nt.FileHeader.Characteristics!=0x2022 || nt.FileHeader.SizeOfOptionalHeader!=sizeof(nt.OptionalHeader) ||
        nt.OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
        nt.OptionalHeader.SizeOfImage!=size || nt.OptionalHeader.SizeOfHeaders!=0x10000 ||
-       nt.OptionalHeader.ImageBase!=0x180000000ULL || nt.OptionalHeader.AddressOfEntryPoint!=0x8551c ||
+       nt.OptionalHeader.AddressOfEntryPoint!=0x8551c ||
        nt.OptionalHeader.NumberOfRvaAndSizes<=IMAGE_DIRECTORY_ENTRY_BASERELOC)
         pf335a_fail("pinned-headers");
+    fprintf(stderr,"PF335B_MAPPED_HEADER_BASE_OK\n");
     reloc=nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC];
     if(reloc.VirtualAddress!=0x8d0000 || reloc.Size!=0x11b8) pf335a_fail("relocation-directory");
     for(i=0;i<12;i++)

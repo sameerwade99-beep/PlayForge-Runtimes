@@ -160,7 +160,10 @@ assert word(image,0x78+40)==0x8551c and word(image,0x78+80)==0xbe0000
 assert image[0x8551c:0x8552c].hex()=="8bedfe17e30100b0e60100d0e40301aa"
 assert struct.unpack_from("<II",image,0x78+24+112+40)==(0x8d0000,0x11b8)
 cursor=0x8d0000
+assert struct.unpack_from("<Q",image,0x78+48)[0]==0x180000000
+assert struct.unpack_from("<H",image,0x78+94)[0]&0x40
 targets=set()
+previous=0
 while cursor<0x8d11b8:
     page,size=struct.unpack_from("<II",image,cursor)
     assert size>=8 and size%4==0 and cursor+size<=0x8d11b8
@@ -168,10 +171,15 @@ while cursor<0x8d11b8:
         if entry>>12==0: continue
         target=page+(entry&4095)
         assert entry>>12==10 and 0x90000<=target<=0xe0000-8 and target not in targets
+        assert not target&7 and target>previous
+        previous=target
+        original=struct.unpack_from("<Q",image,target)[0]
+        assert 0x180000000<=original<0x180be0000
         targets.add(target)
     cursor+=size
 assert len(targets)==2140
 print("PF335A_PINNED_MAP_SITES_AND_DIR64_OK")
+print("PF335B_DISK_IMAGE_BASE_AND_POINTERS_OK")
 print("PF272A_CORE_DATA_BUILD_VERIFIED")
 PY
 
@@ -267,11 +275,11 @@ android {
     namespace 'org.playforge.research.bionic266b'
     compileSdk 35
     defaultConfig {
-        applicationId 'org.playforge.research.bionic266b.pf335a'
+        applicationId 'org.playforge.research.bionic266b.pf335b'
         minSdk 31
         targetSdk 35
-        versionCode 81
-        versionName '335A-research'
+        versionCode 82
+        versionName '335B-research'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -290,7 +298,7 @@ dependencies {
 EOF
 cat > "$root/app/src/main/AndroidManifest.xml" <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <application android:label="PlayForge 335A (Separate Test)" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
+  <application android:label="PlayForge 335B (Separate Test)" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true">
     <activity android:name=".ResearchActivity" android:exported="true">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
@@ -381,7 +389,7 @@ public final class ResearchActivity extends Activity {
         LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(-1,buttonHeight);
         copyParams.bottomMargin=margin;
         TextView heading=new TextView(this);
-        heading.setText("PlayForge 335A — Separate Test");
+        heading.setText("PlayForge 335B — Separate Test");
         heading.setTextSize(22);
         heading.setTextColor(0xff172033);
         heading.setPadding(0,0,0,margin);
@@ -400,7 +408,7 @@ public final class ResearchActivity extends Activity {
         });
         summary.setOnClickListener(v->{
             String full=report.getText().toString();
-            StringBuilder shortResult=new StringBuilder("PlayForge Research 335A — unified result\n");
+            StringBuilder shortResult=new StringBuilder("PlayForge Research 335B — unified result\n");
             StringBuilder cases=new StringBuilder(),latest=new StringBuilder(),errors=new StringBuilder(),proofs=new StringBuilder();
             for(String line:full.split("\\r?\\n")) {
                 if(line.startsWith("PF327A_CASE ") || line.startsWith("PF327A_SUITE_") || line.startsWith("PF327A_MISSING_COUNT"))
@@ -410,6 +418,7 @@ public final class ResearchActivity extends Activity {
                         line.startsWith("PF327A_FORWARDER") || line.startsWith("PF327A_INCOMPLETE") || line.startsWith("PF328A_UNSUPPORTED") || line.startsWith("PF328A_INCOMPLETE") || line.startsWith("PF328A_BUDGET") || line.startsWith("PF329A_UNSUPPORTED") || line.startsWith("PF329A_UNRESOLVED") || line.startsWith("PF329A_INCOMPLETE") || line.startsWith("PF331A_UNSUPPORTED") || line.startsWith("PF331A_REJECTED") || line.startsWith("PF331A_UNEXPECTED") || line.startsWith("PF331A_INCOMPLETE") ||
                         line.contains("_MISMATCH") || line.contains("_FAILED") || line.startsWith("PF266C_ERROR"))
                     { if(errors.length()<1800) errors.append(line).append('\n'); }
+                else if(line.startsWith("PF335B_")) latest.append(line).append('\n');
                 else if(line.startsWith("PF335A_") && !line.contains("index=") &&
                         !line.contains("_REQUEST") && !line.contains("PROTECT_STATUS") &&
                         !line.contains("OWNED_SECTION_OK") && !line.contains("RW_NX_READBACK") &&
@@ -423,7 +432,7 @@ public final class ResearchActivity extends Activity {
             }
             shortResult.append(cases).append(errors).append(latest).append(proofs);
             android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
-            clipboard.setPrimaryClip(ClipData.newPlainText("335A summary",shortResult.toString()));
+            clipboard.setPrimaryClip(ClipData.newPlainText("335B summary",shortResult.toString()));
         });
         start.setOnClickListener(v->{
             start.setEnabled(false);
@@ -613,8 +622,10 @@ public final class ResearchActivity extends Activity {
             caseResult("SHELL32_MAP_RESTORE","BLOCKED");
             return;
         }
-        if(runCase(supervisor,"SHELL32_MAP_RESTORE","wine-startup","PF335A_NATIVE_MAP_SITE_AND_SERVICE_OK"))
+        if(runCase(supervisor,"SHELL32_MAP_RESTORE","wine-startup","PF335A_NATIVE_MAP_SITE_AND_SERVICE_OK")) {
             append("PF335A_FIXED_SHELL32_MAP_RESTORE_VERIFIED");
+            append("PF335B_DYNAMIC_BASE_VERIFIED");
+        }
     }
     private String hashBytes(byte[] data) throws Exception {
         StringBuilder hex=new StringBuilder();
@@ -859,6 +870,9 @@ public final class ResearchActivity extends Activity {
         "PF335A_NATIVE_MAP_SITE_AND_SERVICE_OK",
         "PF335A_OWNED_SECTION_AND_TEN_ARGS_OK",
         "PF335A_NATIVE_MAP_STATUS=",
+        "PF335B_SECTION_BASE_AND_STATUS_OK",
+        "PF335B_MAPPED_HEADER_BASE_OK",
+        "PF335B_DISK_TO_SERVER_TO_VIEW_OK entries=2140",
         "PF335A_MAPPED_PE_HEADERS_OK machine=aa64 image_size=be0000 entry_rva=8551c",
         "PF335A_MAPPED_ENTRY_RX_OK",
         "PF335A_PINNED_IMAGE_AND_ENTRY_BYTES_OK sections=12",
@@ -1377,8 +1391,8 @@ public final class ResearchActivity extends Activity {
                 for(String required:PF_LOCALE_REQUIRED) proof=proof && output.contains(required);
                 for(String required:endProofs) proof=proof && output.contains(required);
                 if(shellMap) proof=proof && !output.contains("PF334A_SECTION_RELEASED_BEFORE_MAP_OK") &&
-                        !output.contains("PF335A_FAILED") && !output.contains("PF335A_RELOCATION_MISMATCH");
-                else proof=proof && !output.contains("PF335A_");
+                        !output.contains("PF335A_FAILED") && !output.contains("PF335A_RELOCATION_MISMATCH") && !output.contains("PF335B_FIXUP_MISMATCH");
+                else proof=proof && !output.contains("PF335A_") && !output.contains("PF335B_");
             }
             boolean ok=done && process.exitValue()==0 && output.contains(marker) && proof;
             if(!ok) {
@@ -1437,7 +1451,7 @@ public final class HandoffTest {
     }
     @Test public void fixedBionicHandoff() throws Exception {
         Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
-        assertEquals("org.playforge.research.bionic266b.pf335a",context.getPackageName());
+        assertEquals("org.playforge.research.bionic266b.pf335b",context.getPackageName());
         assertTrue(android.os.Process.is64Bit());
         assertEquals("aarch64",android.system.Os.uname().machine);
         assertTrue(Arrays.asList(Build.SUPPORTED_64_BIT_ABIS).contains("arm64-v8a"));
@@ -1483,6 +1497,7 @@ with zipfile.ZipFile(out/"isolated-app.apk") as z:
     dex=b"".join(z.read(n) for n in z.namelist() if n.endswith(".dex"))
     assert b"PF334A_FIXED_SHELL32_METADATA_OK" in dex and b"shell32-before-map" in dex
     assert b"PF335A_FIXED_SHELL32_MAP_RESTORE_OK" in dex and b"shell32-relocated-next-boundary" in dex
+    assert b"PF335B_DISK_TO_SERVER_TO_VIEW_OK entries=2140" in dex and b"PF335B_DYNAMIC_BASE_VERIFIED" in dex
     assert b"PF335A_SHELL32_MAP" in dex and b"SHELL32_MAP_RESTORE" in dex
 print("PF334A_APK_IMPORT_BYTES_AND_PROOFS_OK")
 print("PF266B_EXACT_NATIVE_BYTES_OK")
@@ -1493,8 +1508,8 @@ for apk in "$out/"*.apk; do
   "$tools/apksigner" verify --verbose --print-certs "$apk" > "$apk.signing.txt"
   "$tools/aapt" dump badging "$apk" > "$apk.badging.txt"
 done
-grep -q "package: name='org.playforge.research.bionic266b.pf335a'" "$out/isolated-app.apk.badging.txt"
-grep -q "targetPackage='org.playforge.research.bionic266b.pf335a'" "$out/isolated-test.apk.badging.txt" || "$tools/aapt" dump xmltree "$out/isolated-test.apk" AndroidManifest.xml | grep -F 'org.playforge.research.bionic266b.pf335a'
+grep -q "package: name='org.playforge.research.bionic266b.pf335b'" "$out/isolated-app.apk.badging.txt"
+grep -q "targetPackage='org.playforge.research.bionic266b.pf335b'" "$out/isolated-test.apk.badging.txt" || "$tools/aapt" dump xmltree "$out/isolated-test.apk" AndroidManifest.xml | grep -F 'org.playforge.research.bionic266b.pf335b'
 python3 - "$out" <<'PY'
 import pathlib,re,sys
 p=pathlib.Path(sys.argv[1])
@@ -1506,7 +1521,7 @@ PY
 cp -a "$root/app/src" "$out/source"
 cp "$root/"{settings.gradle,build.gradle,gradle.properties} "$out/"
 cp "$root/app/build.gradle" "$out/app-build.gradle"
-printf '%s\n' 'Manual isolated ARM64 diagnostic: retain 316A and previous proofs; compare only verified image mappings using the real NtAreMappedFilesTheSame status, permit at most four additional comparisons, then complete all twelve verified kernel32 section protection requests and recheck the original protection ledger; snapshot checked DIR64 relocations, verify original PE loader relocation readback, restore twelve original protections, validate kernelbase open, object identity, image section, query, file close and mapped PE headers/entry; continue kernelbase comparisons, bounded writable section pass, independent DIR64 readback and original protection restoration; verify first native kernelbase-to-ntdll IAT descriptor and up to 32 direct import pairs across pinned modules, preserve independent export readback and protection restoration, collect independent case outcomes and missing proof markers; close only owned image section handles, validate mapped image survival, continue bounded IAT checks including independent forwarder name and ordinal resolution in the three pinned images, verify all three linked IATs again after section closes; permit only bounded read-only lookup of absent associated manifests, return genuine native status and verify null failure handle and matching IO status, then validate the pinned read-only locale.nls mapping, the unchanged size slot, PE locale cache and native default user locale. Verify three fixed NtGetNlsSectionPtr views, their PEB pointers and the initialized ANSI, OEM and case tables. Open only the pinned private shell32.dll import for reading, verify its native file ID and ARM64 image section, close the file and release the section before mapping. After those 13 tests pass, repeat startup in a fresh prefix to map exactly this shell32 image, check 2140 DIR64 relocations, restore 12 original section protections and close the section. Stop before dispatching the next service. No DLL entry call, WineBoot or normal CMD execution. Android result untested. Separate package; disposable test key; not an update of earlier research packages.' > "$out/SCOPE.txt"
+printf '%s\n' 'Manual isolated ARM64 diagnostic: retain 316A and previous proofs; compare only verified image mappings using the real NtAreMappedFilesTheSame status, permit at most four additional comparisons, then complete all twelve verified kernel32 section protection requests and recheck the original protection ledger; snapshot checked DIR64 relocations, verify original PE loader relocation readback, restore twelve original protections, validate kernelbase open, object identity, image section, query, file close and mapped PE headers/entry; continue kernelbase comparisons, bounded writable section pass, independent DIR64 readback and original protection restoration; verify first native kernelbase-to-ntdll IAT descriptor and up to 32 direct import pairs across pinned modules, preserve independent export readback and protection restoration, collect independent case outcomes and missing proof markers; close only owned image section handles, validate mapped image survival, continue bounded IAT checks including independent forwarder name and ordinal resolution in the three pinned images, verify all three linked IATs again after section closes; permit only bounded read-only lookup of absent associated manifests, return genuine native status and verify null failure handle and matching IO status, then validate the pinned read-only locale.nls mapping, the unchanged size slot, PE locale cache and native default user locale. Verify three fixed NtGetNlsSectionPtr views, their PEB pointers and the initialized ANSI, OEM and case tables. Open only the pinned private shell32.dll import for reading, verify its native file ID and ARM64 image section, close the file and release the section before mapping. After those 13 tests pass, repeat startup in a fresh prefix to map exactly this shell32 image, verify the Wine-assigned image base with a read-only section query, check all 2140 original, intermediate and final DIR64 values, restore 12 original section protections and close the section. Stop before dispatching the next service. No DLL entry call, WineBoot or normal CMD execution. Android result untested. Separate package; disposable test key; not an update of earlier research packages.' > "$out/SCOPE.txt"
 (cd "$out"; sha256sum *.apk *.txt > SHA256SUMS)
 echo PF266C_MANUAL_PACKAGE_BUILT
 echo PF266C_ANDROID_RUNTIME_NOT_TESTED

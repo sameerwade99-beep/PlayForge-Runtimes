@@ -65,7 +65,8 @@ for old, new in [
     assert old in mapped
     mapped = mapped.replace(old, new)
 mapped = replace_once(mapped, "    memcpy((void *)a->a[2],&base,sizeof(base));",
-                      "    pf335a_check_image(base,size);\n    memcpy((void *)a->a[2],&base,sizeof(base));")
+                      "    pf335b_query_base(base,status);\n    pf335a_check_image(base,size);\n"
+                      "    memcpy((void *)a->a[2],&base,sizeof(base));")
 
 signatures = ["BOOL pf325a_query_range", "BOOL pf325a_owned", "void pf325a_snapshot_relocations",
               "void pf325a_verify_relocations", "NTSTATUS pf325a_protect", "NTSTATUS pf325a_restore",
@@ -96,6 +97,8 @@ batch = replace_once(batch, "if(!pf335a_owned(target,sizeof(before)) ||",
                      "if(target<image+0x90000 || target>image+0xe0000-sizeof(before) ||\n"
                      "               !pf335a_owned(target,sizeof(before)) ||")
 assert not any(x in mapped+batch for x in ("pf324a_", "pf325a_", "pf321a_", "pf320a_", "kernelbase"))
+batch = replace_once(batch, "pf335a_snapshot_relocations(); pf292a_armed=65;",
+                     "pf335a_snapshot_relocations(); pf335b_check_fixups(); pf292a_armed=65;")
 code = Path(__file__).with_name("loader-shell32-335a.c").read_text()
 code = replace_once(code, "/* PF335A_HANDLERS */", mapped + "\n" + batch)
 anchor = "static NTSTATUS __attribute__((used,noinline)) pf293a_first_service("

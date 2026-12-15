@@ -1,7 +1,7 @@
-name: Research 330A - unified activation context lookup
+name: Research 331A - manifest handle and IO status contract
 on:
   push:
-    branches: [research-330a-unified-activation-context]
+    branches: [research-331a-manifest-handle-contract]
     paths: ['.github/workflows/research-317a-native-loader-mapped-file-identity.yml', '.github/scripts/prepare-loader-mapped-file-identity-317a.py', '.github/scripts/prepare-loader-mapped-file-batch-318a.py', '.github/scripts/prepare-loader-image-protect-319a.py', '.github/scripts/prepare-loader-image-protect-batch-320a.py', '.github/scripts/prepare-loader-image-protect-complete-321a.py', '.github/scripts/prepare-loader-relocation-restore-322a.py', '.github/scripts/prepare-loader-kernelbase-open-323a.py', '.github/scripts/prepare-loader-kernelbase-map-batch-324a.py', '.github/scripts/prepare-loader-kernelbase-relocation-325a.py', '.github/scripts/prepare-loader-native-iat-326a.py', '.github/scripts/prepare-loader-unified-327a.py', '.github/scripts/prepare-loader-section-close-iat-328a.py', '.github/scripts/prepare-loader-forwarded-exports-329a.py', '.github/scripts/prepare-loader-activation-context-330a.py', '.github/scripts/build-manual-handoff-266c.sh']
   workflow_dispatch:
 permissions:
@@ -30,12 +30,12 @@ jobs:
           keydir="$HOME/.android"
           mkdir -p "$keydir"
           test ! -e "$keydir/debug.keystore" || rm -f "$keydir/debug.keystore"
-          keytool -genkeypair -noprompt -keystore "$keydir/debug.keystore" -storetype JKS -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 365 -dname "CN=PlayForge 330A Isolated Diagnostic"
+          keytool -genkeypair -noprompt -keystore "$keydir/debug.keystore" -storetype JKS -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 365 -dname "CN=PlayForge 331A Isolated Diagnostic"
           cert=$(keytool -exportcert -keystore "$keydir/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
           [[ "$cert" =~ ^[0-9a-f]{64}$ ]]
           test "$cert" != 0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204
-          printf '%s\n' "ANDROID_USER_HOME=$keydir" "PF330A_DIAGNOSTIC_CERT=$cert" >> "$GITHUB_ENV"
-          echo PF330A_DISPOSABLE_DIAGNOSTIC_CERT_READY
+          printf '%s\n' "ANDROID_USER_HOME=$keydir" "PF331A_DIAGNOSTIC_CERT=$cert" >> "$GITHUB_ENV"
+          echo PF331A_DISPOSABLE_DIAGNOSTIC_CERT_READY
       - uses: actions/download-artifact@v4
         with:
           name: research-266a-bionic-fixture-report
@@ -309,132 +309,4 @@ jobs:
               return t,max(aligns)
           n=d/"libpf273a_ntdll.so"
           _,align=check(n)
-          subprocess.run(["patchelf","--page-size",str(align),"--set-soname",n.name,str(n)],check=True)
-          t,_=check(n)
-          assert "libpf273a_ntdll.so" in t
-          assert "/system/bin/linker64" in check(d/"libpf273a_wine.so")[0]
-          symbols=subprocess.check_output(["strings",str(n)],text=True)
-          assert "PF278A_STOP_BEFORE_NORMAL_PROCESS_START_AND_WINEBOOT" in symbols
-          assert "PF274A_DIR64_READBACK_OK" in symbols and "PF274A_EXPORT_LOOKUP_OK_NOT_CALLED" in symbols
-          assert "PF275A_FIXED_EXPORT_CALL_OK" in symbols and "PF275A_EXPORT_RX_VERIFIED" in symbols
-          assert "PF276A_FIXED_SERVICE_LINK_OK" in symbols and "PF276A_NATIVE_PROCESS_ID_MATCH_OK" in symbols
-          assert "PF277A_FIXED_PE_QUERY_BRIDGE_OK" in symbols and "PF277A_HOST_X18_UNCHANGED" in symbols
-          assert "PF278A_FIXED_EXE_ENTRY_OK" in symbols and "PF278A_EXE_ENTRY_RX_AND_BYTES_OK" in symbols
-          assert "PF279A_FIXED_IMPORTED_EXE_OK" in symbols and "PF279A_IAT_BIND_READBACK_OK" in symbols
-          assert "PF280A_FIXED_EXE_SERVICES_OK" in symbols and "PF280A_PROCESS_ID_MATCH_OK" in symbols
-          assert "PF281A_CORE_DEPENDENCIES_OK" in symbols and "PF281A_DLL_ENTRY_NOT_CALLED_IAT_NOT_WRITTEN" in symbols
-          assert "PF282A_FIXED_CORE_IAT_OK" in symbols and "PF282A_DLL_RELOC_OK" in symbols and "PF282A_IAT_NX_PERMISSIONS_OK" in symbols
-          assert "PF283A_FIXED_CORE_EXECUTION_OK" in symbols and "PF283A_LEAF_RX_BYTES_OK" in symbols and "PF283A_HOST_X18_UNCHANGED" in symbols
-          assert "PF284A_FIXED_IDENTITY_OK" in symbols and "PF284A_TEB_SERVER_MATCH_OK" in symbols and "PF284A_HOST_X18_RESTORED" in symbols
-          assert "PF285A_FIXED_PEB_OK" in symbols and "PF285A_PE_PEB_POINTER_MATCH_OK" in symbols and "PF285A_HOST_X18_RESTORED" in symbols
-          assert "PF286A_FIXED_PROCESS_PARAMS_OK" in symbols and "PF286A_PEB_PARAMS_LINK_OK" in symbols and "PF286A_NATIVE_VM_RELEASE_OK" in symbols
-          assert "PF287A_FIXED_LOADER_DATA_OK" in symbols and "PF287A_PEB_LDR_LINK_OK" in symbols and "PF287A_NATIVE_VM_RELEASE_OK" in symbols
-          assert "PF288A_FIXED_PROCESS_HEAP_OK" in symbols and "PF288A_CREATE_HEAP_AND_PEB_LINK_OK" in symbols and "PF288A_LARGE_VM_RELEASE_OK" in symbols
-          assert "PF289A_NATIVE_STARTUP_PREFLIGHT_OK" in symbols and "PF289A_WINEBOOT_SKIPPED_BY_TEST_DESIGN" in symbols and "PF290A_PREFLIGHT_BOUNDARY_NO_PE_ENTRY" in symbols
-          assert "PF289B_MAIN_IMAGE_SEARCH_STATUS=" in symbols
-          assert "PF290A_NATIVE_SIGNAL_SYSCALL_CONTEXT_OK" in symbols and "PF290A_SERVER_PEB_TEB_READBACK_OK" in symbols and "PF290A_STOP_BEFORE_SIGNAL_START_THREAD" in symbols and "PF290A_FIXED_SERVER_REGISTRATION_OK" in symbols
-          assert "PF291A_NATIVE_STARTUP_CONTEXT_OK" in symbols and "PF291A_LOADER_HANDOFF_FRAME_OK" in symbols and "PF291A_NATIVE_CONTEXT_READBACK_OK" in symbols and "PF291A_STOP_BEFORE_LOADER_PE_EXECUTION" in symbols and "PF291A_FIXED_LOADER_CONTEXT_OK" in symbols
-          assert "PF292A_NATIVE_DISPATCHER_RETURN_BEGIN" in symbols and "PF292A_FIRST_PE_BOUNDARY" in symbols and "PF292A_PE_NTDLL_ORIGIN_RX_OK" in symbols and "PF295A_STOP reason=" in symbols and "PF292A_FIXED_LOADER_FIRST_BOUNDARY_OK" in symbols
-          assert "PF293A_NATIVE_ALLOCATE_SERVICE_MATCH_OK" in symbols and "PF293A_NATIVE_ALLOCATION_READBACK_OK" in symbols and "PF293A_RETURN_TO_ORIGINAL_PE_STUB" in symbols and "PF293A_NEXT_PE_BOUNDARY" in symbols and "PF293A_FIXED_FIRST_SERVICE_RETURN_OK" in symbols
-          assert "PF294A_SECOND_SERVICE_MATCH_OK" in symbols and "PF294A_COMMIT_WITHIN_RESERVATION_OK" in symbols and "PF294A_NATIVE_COMMIT_STATUS=" in symbols and "PF294A_COMMITTED_RW_NX_READBACK_OK" in symbols and "PF294A_RETURN_TO_ORIGINAL_PE_STUB" in symbols and "PF294A_NEXT_PE_BOUNDARY" in symbols and "PF294A_FIXED_SECOND_SERVICE_RETURN_OK" in symbols
-          assert "PF295A_REQUEST index=" in symbols and "PF295A_NATIVE_STATUS index=" in symbols and "PF295A_ALLOCATION_READBACK_OK" in symbols and "PF295A_RETURN_TO_PE" in symbols and "PF295A_PE_RESUMED" in symbols and "PF295A_FIXED_MEMORY_BATCH_OK" in symbols
-          assert "PF295B_ARGS process=" in symbols and "PF295B_OUTPUT_SLOT_OK" in symbols and "PF295B_NULL_BASE_COMMIT_ACCEPTED" in symbols and "PF295B_OWNED_ALLOCATION_READBACK_OK" in symbols
-          assert "PF296A_NATIVE_FREE_SERVICE_MATCH_OK" in symbols and "PF296A_FREE_OWNED_RANGE_OK" in symbols and "PF296A_NATIVE_FREE_STATUS=" in symbols and "PF296A_FREE_READBACK_OK" in symbols and "PF296A_RETURN_TO_PE" in symbols and "PF296A_NEXT_PE_BOUNDARY" in symbols and "PF296A_FIXED_FREE_RETURN_OK" in symbols
-          assert "PF296B_INITIAL_PARAMS_OWNED_OK" in symbols and "PF296B_PEB_REPLACEMENT_PARAMS_OK" in symbols and "PF296B_INITIAL_PARAMS_RELEASE_AUTHORIZED" in symbols and "PF296B_INITIAL_PARAMS_RELEASE_READBACK_OK" in symbols
-          assert "PF297A_NATIVE_OPEN_SERVICE_MATCH_OK" in symbols and "PF297A_OPEN_PATH" in symbols and "PF297A_READONLY_PACKAGED_PATH_OK" in symbols and "PF297A_NATIVE_OPEN_STATUS=" in symbols and "PF297A_FILE_HANDLE_READBACK_OK" in symbols and "PF297A_HOST_X18_UNCHANGED" in symbols and "PF297A_RETURN_TO_PE" in symbols and "PF297A_NEXT_PE_BOUNDARY" in symbols and "PF297A_FIXED_OPEN_RETURN_OK" in symbols
-          assert "PF297B_SYSTEM32_DIRECTORY_REQUEST_OK" in symbols and "PF297B_DIRECTORY_HANDLE_READBACK_OK" in symbols and "PF297B_DIRECTORY_RETURN_TO_PE" in symbols
-          assert "PF298A_NATIVE_VOLUME_SERVICE_MATCH_OK" in symbols and "PF298A_OWNED_DIRECTORY_AND_OUTPUTS_OK" in symbols and "PF298A_NATIVE_VOLUME_STATUS=" in symbols and "PF298A_DEVICE_INFO_OK" in symbols and "PF298A_GUEST_OUTPUT_READBACK_OK" in symbols and "PF298A_HOST_X18_UNCHANGED" in symbols and "PF298A_RETURN_TO_PE" in symbols and "PF298A_NEXT_PE_BOUNDARY" in symbols and "PF298A_FIXED_VOLUME_RETURN_OK" in symbols
-          assert "PF299A_NATIVE_KEY_SERVICE_MATCH_OK" in symbols and "PF299A_KEY_PATH" in symbols and "PF299A_READONLY_REGISTRY_REQUEST_OK" in symbols and "PF299A_NATIVE_KEY_STATUS=" in symbols and "PF299A_EXISTING_KEY_READBACK_OK" in symbols and "PF299A_MISSING_KEY_NATIVE_STATUS_OK" in symbols and "PF299A_GUEST_KEY_OUTPUT_READBACK_OK" in symbols and "PF299A_HOST_X18_UNCHANGED" in symbols and "PF299A_RETURN_TO_PE" in symbols and "PF299A_NEXT_PE_BOUNDARY" in symbols and "PF299A_FIXED_KEY_RETURN_OK" in symbols
-          assert "PF300A_NATIVE_SYSTEM_SERVICE_MATCH_OK" in symbols and "PF300A_SYSTEM_REQUEST" in symbols and "PF300A_NTDLL_DATA_RW_NX_OK" in symbols and "PF300A_NATIVE_SYSTEM_STATUS=" in symbols and "PF300A_NATIVE_VERSION_FIELDS_OK" in symbols and "PF300A_GUEST_VERSION_READBACK_OK" in symbols and "PF300A_HOST_X18_UNCHANGED" in symbols and "PF300A_RETURN_TO_PE" in symbols and "PF300A_NEXT_PE_BOUNDARY" in symbols and "PF300A_FIXED_SYSTEM_RETURN_OK" in symbols
-          assert "PF301A_NATIVE_TOKEN_SERVICE_MATCH_OK" in symbols and "PF301A_TOKEN_REQUEST" in symbols and "PF301A_EFFECTIVE_TOKEN_AND_OUTPUTS_OK" in symbols and "PF301A_NATIVE_TOKEN_STATUS=" in symbols and "PF301A_NATIVE_SID_OK" in symbols and "PF301A_GUEST_SID_POINTER_READBACK_OK" in symbols and "PF301A_HOST_X18_UNCHANGED" in symbols and "PF301A_RETURN_TO_PE" in symbols and "PF301A_NEXT_PE_BOUNDARY" in symbols and "PF301A_FIXED_TOKEN_RETURN_OK" in symbols
-          assert "PF302A_NATIVE_KEY_SERVICE_MATCH_OK" in symbols and "PF302A_KEY_REQUEST" in symbols and "PF302A_USER_SID_PATH_SHAPE_OK" in symbols and "PF302A_KEY_ARGUMENTS_OBSERVED_OK" in symbols and "PF302A_HOST_X18_UNCHANGED" in symbols
-          assert "PF303A_EXACT_USER_SID_PATH_OK" in symbols and "PF303A_NATIVE_KEY_STATUS=" in symbols and "PF303A_GUEST_HANDLE_READBACK_OK" in symbols and "PF303A_HOST_X18_UNCHANGED" in symbols and "PF303A_RETURN_TO_PE" in symbols and "PF303A_NEXT_PE_BOUNDARY" in symbols and "PF303A_FIXED_KEY_RETURN_OK" in symbols and "PF303A_KEY_NAME_READBACK_OK" in symbols and "PF303A_NATIVE_MISSING_PATH_OK" in symbols
-          assert "PF304A_NATIVE_OPEN_SERVICE_MATCH_OK" in symbols and "PF304A_OPEN_REQUEST" in symbols and "PF304A_VERIFIED_USER_ROOT_AND_RELATIVE_PATH_OK" in symbols and "PF304A_NATIVE_OPEN_STATUS=" in symbols and "PF304A_GUEST_HANDLE_READBACK_OK" in symbols and "PF304A_HOST_X18_UNCHANGED" in symbols and "PF304A_RETURN_TO_PE" in symbols and "PF304A_NEXT_PE_BOUNDARY" in symbols and "PF304A_FIXED_CONFIG_RETURN_OK" in symbols and "PF304A_EXISTING_CONFIG_READBACK_OK" in symbols and "PF304A_MISSING_CONFIG_NATIVE_STATUS_OK" in symbols
-          assert "PF305A_NATIVE_CLOSE_SERVICE_MATCH_OK" in symbols and "PF305A_CLOSE_REQUEST" in symbols and "PF305A_VERIFIED_USER_ROOT_HANDLE_OK" in symbols and "PF305A_NATIVE_CLOSE_STATUS=" in symbols and "PF305A_POST_CLOSE_QUERY_STATUS=" in symbols and "PF305A_CLOSED_HANDLE_READBACK_OK" in symbols and "PF305A_HOST_X18_UNCHANGED" in symbols and "PF305A_RETURN_TO_PE" in symbols and "PF305A_NEXT_PE_BOUNDARY" in symbols and "PF305A_FIXED_CLOSE_RETURN_OK" in symbols
-          assert "PF306A_NATIVE_OPEN_SERVICE_MATCH_OK" in symbols and "PF306A_OPEN_REQUEST" in symbols and "PF306A_EXACT_VERSION_PATH_OK" in symbols and "PF306A_NATIVE_OPEN_STATUS" in symbols and "PF306A_GUEST_HANDLE_READBACK_OK" in symbols and "PF306A_HOST_X18_UNCHANGED" in symbols and "PF306A_RETURN_TO_PE" in symbols and "PF306A_NEXT_PE_BOUNDARY" in symbols and "PF306A_FIXED_VERSION_BATCH_OK" in symbols and "PF306A_EXISTING_VERSION_KEY_OK" in symbols and "PF306A_MISSING_VERSION_KEY_OK" in symbols and "PF306A_NT_MISSING_FALLBACK_BOUNDARY_OK" in symbols
-          assert "PF307A_NATIVE_QUERY_SERVICE_MATCH_OK" in symbols and "PF307A_QUERY_REQUEST" in symbols and "PF307A_EXACT_VALUE_AND_OWNED_KEY_OK" in symbols and "PF307A_NATIVE_QUERY_STATUS" in symbols and "PF307A_NATIVE_VALUE_LAYOUT_OK" in symbols and "PF307A_MISSING_VALUE_NATIVE_STATUS_OK" in symbols and "PF307A_GUEST_VALUE_READBACK_OK" in symbols and "PF307A_HOST_X18_UNCHANGED" in symbols and "PF307A_RETURN_TO_PE" in symbols and "PF307A_NEXT_PE_BOUNDARY" in symbols and "PF307A_FIXED_VALUE_BATCH_OK" in symbols
-          assert "PF308A_NATIVE_CLOSE_SERVICE_MATCH_OK" in symbols and "PF308A_CLOSE_REQUEST" in symbols and "PF308A_NT_KEY_IDENTITY_OK" in symbols and "PF308A_NATIVE_CLOSE_STATUS=" in symbols and "PF308A_POST_CLOSE_QUERY_STATUS=" in symbols and "PF308A_CLOSED_HANDLE_READBACK_OK" in symbols and "PF308A_CLOSE_HOST_X18_UNCHANGED" in symbols and "PF308A_CLOSE_RETURN_TO_PE" in symbols and "PF308A_CLOSE_NEXT_PE_BOUNDARY_OK" in symbols and "PF308A_NATIVE_OPEN_SERVICE_MATCH_OK" in symbols and "PF308A_OPEN_REQUEST" in symbols and "PF308A_EXACT_FALLBACK_PATH_OK" in symbols and "PF308A_NATIVE_OPEN_STATUS=" in symbols and "PF308A_GUEST_HANDLE_READBACK_OK" in symbols and "PF308A_OPEN_HOST_X18_UNCHANGED" in symbols and "PF308A_OPEN_RETURN_TO_PE" in symbols and "PF308A_NEXT_PE_BOUNDARY" in symbols and "PF308A_FIXED_FALLBACK_BATCH_OK" in symbols and "PF308A_EXISTING_FALLBACK_KEY_OK" in symbols and "PF308A_MISSING_FALLBACK_KEY_OK" in symbols
-          assert "PF309A_NATIVE_DIRECTORY_SERVICE_MATCH_OK" in symbols and "PF309A_DIRECTORY_REQUEST" in symbols and "PF309A_EXACT_KNOWNDLLS_PATH_OK" in symbols and "PF309A_NTDLL_OUTPUT_RW_NX_OK" in symbols and "PF309A_NATIVE_DIRECTORY_STATUS=" in symbols and "PF309A_GUEST_HANDLE_READBACK_OK" in symbols and "PF309A_HOST_X18_UNCHANGED" in symbols and "PF309A_RETURN_TO_PE" in symbols and "PF309A_NEXT_PE_BOUNDARY" in symbols and "PF309A_FIXED_DIRECTORY_RETURN_OK" in symbols and "PF309A_DIRECTORY_NAME_AND_TYPE_OK" in symbols and "PF309A_MISSING_DIRECTORY_NATIVE_STATUS_OK" in symbols
-          assert "PF310A_NATIVE_IMAGE_SERVICE_MATCH_OK" in symbols and "PF310A_IMAGE_REQUEST" in symbols and "PF310A_CURRENT_PROCESS_AND_OUTPUT_OK" in symbols and "PF310A_NATIVE_IMAGE_STATUS=" in symbols and "PF310A_IMAGE_FIELDS" in symbols and "PF310A_NATIVE_MAIN_IMAGE_MATCH_OK" in symbols and "PF310A_GUEST_IMAGE_READBACK_OK" in symbols and "PF310A_HOST_X18_UNCHANGED" in symbols and "PF310A_RETURN_TO_PE" in symbols and "PF310A_NEXT_PE_BOUNDARY" in symbols and "PF310A_FIXED_IMAGE_RETURN_OK" in symbols
-          assert "PF311A_NATIVE_MEMORY_SERVICE_MATCH_OK" in symbols and "PF311A_MEMORY_REQUEST" in symbols and "PF311A_ORIGINAL_NTDLL_ENTRY_AND_OUTPUT_OK" in symbols and "PF311A_NATIVE_MEMORY_STATUS=" in symbols and "PF311A_MEMORY_FIELDS" in symbols and "PF311A_NTDLL_IMAGE_BASE_AND_RX_OK" in symbols and "PF311A_GUEST_MEMORY_READBACK_OK" in symbols and "PF311A_HOST_X18_UNCHANGED" in symbols and "PF311A_RETURN_TO_PE" in symbols and "PF311A_NEXT_PE_BOUNDARY" in symbols and "PF311A_FIXED_MEMORY_RETURN_OK" in symbols
-          assert "PF312A_NATIVE_OPEN_SERVICE_MATCH_OK" in symbols and "PF312A_OPEN_REQUEST" in symbols and "PF312A_OPEN_PATH" in symbols and "PF312A_EXACT_KERNEL32_READONLY_PATH_OK" in symbols and "PF312A_NATIVE_OPEN_STATUS=" in symbols and "PF312A_PINNED_FILE_SIZE_OK" in symbols and "PF312A_GUEST_HANDLE_AND_IO_READBACK_OK" in symbols and "PF312A_HOST_X18_UNCHANGED" in symbols and "PF312A_RETURN_TO_PE" in symbols and "PF312A_NEXT_PE_BOUNDARY" in symbols and "PF312A_FIXED_KERNEL32_OPEN_RETURN_OK" in symbols
-          assert "PF313A_NATIVE_FSCTL_SERVICE_MATCH_OK" in symbols and "PF313A_FSCTL_REQUEST" in symbols and "PF313A_OWNED_HANDLE_AND_TEN_ARGS_OK" in symbols and "PF313A_NATIVE_FSCTL_STATUS=" in symbols and "PF313A_NATIVE_OBJECT_ID_MATCH_OK" in symbols and "PF313A_GUEST_OBJECT_ID_AND_IO_READBACK_OK" in symbols and "PF313A_HOST_X18_UNCHANGED" in symbols and "PF313A_RETURN_TO_PE" in symbols and "PF313A_NEXT_PE_BOUNDARY" in symbols and "PF313A_FIXED_OBJECT_ID_RETURN_OK" in symbols
-          assert "PF314A_NATIVE_SECTION_SERVICE_MATCH_OK" in symbols and "PF314A_SECTION_REQUEST" in symbols and "PF314A_OWNED_FILE_AND_IMAGE_ARGS_OK" in symbols and "PF314A_NATIVE_SECTION_STATUS=" in symbols and "PF314A_NATIVE_SECTION_IMAGE_FLAG_OK" in symbols and "PF314A_NATIVE_ARM64_DLL_METADATA_OK" in symbols and "PF314A_GUEST_SECTION_HANDLE_READBACK_OK" in symbols and "PF314A_HOST_X18_UNCHANGED" in symbols and "PF314A_RETURN_TO_PE" in symbols and "PF314A_NEXT_PE_BOUNDARY" in symbols and "PF314A_FIXED_SECTION_RETURN_OK" in symbols
-          assert "PF315A_NATIVE_QUERY_SERVICE_MATCH_OK" in symbols and "PF315A_OWNED_SECTION_AND_OUTPUT_OK" in symbols and "PF315A_NATIVE_QUERY_STATUS=" in symbols and "PF315A_NATIVE_IMAGE_METADATA_OK" in symbols and "PF315A_GUEST_IMAGE_READBACK_OK" in symbols and "PF315A_QUERY_HOST_X18_UNCHANGED" in symbols and "PF315A_QUERY_RETURN_TO_PE" in symbols and "PF315A_QUERY_NEXT_PE_BOUNDARY_OK" in symbols and "PF315A_NATIVE_CLOSE_SERVICE_MATCH_OK" in symbols and "PF315A_OWNED_FILE_IDENTITY_OK" in symbols and "PF315A_NATIVE_CLOSE_STATUS=" in symbols and "PF315A_POST_CLOSE_QUERY_STATUS=" in symbols and "PF315A_CLOSED_FILE_READBACK_OK" in symbols and "PF315A_SECTION_SURVIVES_FILE_CLOSE_OK" in symbols and "PF315A_CLOSE_HOST_X18_UNCHANGED" in symbols and "PF315A_CLOSE_RETURN_TO_PE" in symbols and "PF315A_NEXT_PE_BOUNDARY" in symbols and "PF315A_FIXED_QUERY_CLOSE_BATCH_OK" in symbols
-          assert "PF316A_NATIVE_MAP_SERVICE_MATCH_OK" in symbols and "PF316A_OWNED_SECTION_AND_TEN_ARGS_OK" in symbols and "PF316A_NATIVE_MAP_STATUS=" in symbols and "PF316A_MAPPED_PE_HEADERS_OK" in symbols and "PF316A_MAPPED_ENTRY_RX_OK" in symbols and "PF316A_GUEST_MAP_OUTPUT_READBACK_OK" in symbols and "PF316A_HOST_X18_UNCHANGED" in symbols and "PF316A_RETURN_TO_PE" in symbols and "PF316A_NEXT_PE_BOUNDARY" in symbols and "PF316A_FIXED_KERNEL32_MAP_RETURN_OK" in symbols
-          assert "PF317A_NATIVE_COMPARE_SERVICE_MATCH_OK" in symbols and "PF317A_COMPARE_REQUEST" in symbols and "PF317A_VERIFIED_IMAGE_PAIR_OK" in symbols and "PF317A_NATIVE_SELF_STATUS=" in symbols and "PF317A_NATIVE_COMPARE_STATUS=" in symbols and "PF317A_DISTINCT_IMAGE_STATUS_OK" in symbols and "PF317A_HOST_X18_UNCHANGED" in symbols and "PF317A_RETURN_TO_PE" in symbols and "PF317A_NEXT_PE_BOUNDARY" in symbols and "PF317A_FIXED_COMPARE_RETURN_OK" in symbols
-          assert "PF318A_NATIVE_COMPARE_SERVICE_MATCH_OK" in symbols and "PF318A_COMPARE_REQUEST" in symbols and "PF318A_VERIFIED_IMAGE_PAIR_OK" in symbols and "PF318A_NATIVE_SELF_STATUS" in symbols and "PF318A_NATIVE_COMPARE_STATUS" in symbols and "PF318A_HOST_X18_UNCHANGED" in symbols and "PF318A_RETURN_TO_PE" in symbols and "PF318A_NEXT_PE_BOUNDARY" in symbols and "PF318A_FIXED_COMPARE_BATCH_OK" in symbols and "PF318A_NEXT_DISTINCT_SERVICE_OBSERVED" in symbols and "PF318A_COMPARE_BUDGET_REACHED" in symbols
-          assert "PF319A_NATIVE_PROTECT_SERVICE_MATCH_OK" in symbols and "PF319A_PROTECT_REQUEST" in symbols and "PF319A_OWNED_FIRST_SECTION_OK" in symbols and "PF319A_NATIVE_PROTECT_STATUS=" in symbols and "PF319A_NATIVE_RW_NX_READBACK_OK" in symbols and "PF319A_GUEST_OUTPUT_READBACK_OK" in symbols and "PF319A_HOST_X18_UNCHANGED" in symbols and "PF319A_RETURN_TO_PE" in symbols and "PF319A_NEXT_PE_BOUNDARY" in symbols and "PF319A_FIXED_PROTECT_RETURN_OK" in symbols
-          assert "PF320A_NATIVE_PROTECT_SERVICE_MATCH_OK" in symbols and "PF320A_PROTECT_REQUEST" in symbols and "PF320A_OWNED_NEXT_SECTION_OK" in symbols and "PF320A_NATIVE_PROTECT_STATUS" in symbols and "PF320A_NATIVE_RW_NX_READBACK_OK" in symbols and "PF320A_GUEST_OUTPUT_READBACK_OK" in symbols and "PF320A_HOST_X18_UNCHANGED" in symbols and "PF320A_RETURN_TO_PE" in symbols and "PF320A_NEXT_PE_BOUNDARY" in symbols and "PF320A_FIXED_PROTECT_BATCH_OK" in symbols and "PF320A_ALL_SECTIONS_WRITABLE_OK" in symbols and "PF320A_PROTECT_BUDGET_REACHED" in symbols and "PF320A_NEXT_DISTINCT_SERVICE_OBSERVED" in symbols
-          assert "PF321A_NATIVE_PROTECT_SERVICE_MATCH_OK" in symbols and "PF321A_PROTECT_REQUEST" in symbols and "PF321A_OWNED_NEXT_SECTION_OK" in symbols and "PF321A_NATIVE_PROTECT_STATUS" in symbols and "PF321A_NATIVE_RW_NX_READBACK_OK" in symbols and "PF321A_GUEST_OUTPUT_READBACK_OK" in symbols and "PF321A_HOST_X18_UNCHANGED" in symbols and "PF321A_RETURN_TO_PE" in symbols and "PF321A_NEXT_PE_BOUNDARY" in symbols and "PF321A_SECTION_LEDGER_OK" in symbols and "PF321A_ALL_SECTIONS_WRITABLE_OK" in symbols and "PF321A_FIXED_PROTECT_COMPLETE_OK" in symbols
-          assert "PF322A_RELOCATION_SNAPSHOT_OK" in symbols and "PF322A_NATIVE_DIR64_READBACK_OK" in symbols and "PF322A_NATIVE_RESTORE_SERVICE_MATCH_OK" in symbols and "PF322A_RESTORE_REQUEST" in symbols and "PF322A_OWNED_RESTORE_RANGE_OK" in symbols and "PF322A_NATIVE_RESTORE_STATUS" in symbols and "PF322A_ORIGINAL_PROTECTION_READBACK_OK" in symbols and "PF322A_GUEST_OUTPUT_READBACK_OK" in symbols and "PF322A_HOST_X18_UNCHANGED" in symbols and "PF322A_RETURN_TO_PE" in symbols and "PF322A_NEXT_PE_BOUNDARY" in symbols and "PF322A_FINAL_PROTECTION_LEDGER_OK" in symbols and "PF322A_FIXED_RELOCATION_RESTORE_OK" in symbols
-          assert "PF323A_NATIVE_OPEN_SERVICE_MATCH_OK" in symbols and "PF323A_OPEN_REQUEST" in symbols and "PF323A_OPEN_PATH" in symbols and "PF323A_EXACT_KERNELBASE_READONLY_PATH_OK" in symbols and "PF323A_NATIVE_OPEN_STATUS=" in symbols and "PF323A_PINNED_FILE_SIZE_OK" in symbols and "PF323A_GUEST_HANDLE_AND_IO_READBACK_OK" in symbols and "PF323A_HOST_X18_UNCHANGED" in symbols and "PF323A_RETURN_TO_PE" in symbols and "PF323A_LIVE_KERNELBASE_HANDLE_OK" in symbols and "PF323A_NEXT_PE_BOUNDARY" in symbols and "PF323A_FIXED_KERNELBASE_OPEN_RETURN_OK" in symbols
-          assert "PF324A_NATIVE_FSCTL_SERVICE_MATCH_OK" in symbols and "PF324A_NATIVE_FSCTL_STATUS" in symbols and "PF324A_NATIVE_OBJECT_ID_MATCH_OK" in symbols and "PF324A_GUEST_OBJECT_ID_AND_IO_READBACK_OK" in symbols and "PF324A_NATIVE_SECTION_SERVICE_MATCH_OK" in symbols and "PF324A_NATIVE_SECTION_STATUS" in symbols and "PF324A_NATIVE_ARM64_DLL_METADATA_OK" in symbols and "PF324A_GUEST_SECTION_HANDLE_READBACK_OK" in symbols and "PF324A_NATIVE_QUERY_SERVICE_MATCH_OK" in symbols and "PF324A_NATIVE_QUERY_STATUS" in symbols and "PF324A_GUEST_IMAGE_READBACK_OK" in symbols and "PF324A_NATIVE_CLOSE_SERVICE_MATCH_OK" in symbols and "PF324A_NATIVE_CLOSE_STATUS" in symbols and "PF324A_CLOSED_FILE_READBACK_OK" in symbols and "PF324A_SECTION_SURVIVES_FILE_CLOSE_OK" in symbols and "PF324A_NATIVE_MAP_SERVICE_MATCH_OK" in symbols and "PF324A_NATIVE_MAP_STATUS" in symbols and "PF324A_MAPPED_PE_HEADERS_OK" in symbols and "PF324A_MAPPED_ENTRY_RX_OK" in symbols and "PF324A_GUEST_MAP_OUTPUT_READBACK_OK" in symbols and "PF324A_HOST_X18_UNCHANGED" in symbols and "PF324A_RETURN_TO_PE" in symbols and "PF324A_NEXT_PE_BOUNDARY" in symbols and "PF324A_FIXED_KERNELBASE_MAP_BATCH_OK" in symbols
-          assert "PF325A_NATIVE_COMPARE_SERVICE_MATCH_OK" in symbols and "PF325A_VERIFIED_IMAGE_PAIR_OK" in symbols and "PF325A_NATIVE_SELF_STATUS" in symbols and "PF325A_NATIVE_COMPARE_STATUS" in symbols and "PF325A_NATIVE_PROTECT_SERVICE_MATCH_OK" in symbols and "PF325A_OWNED_SECTION_OK" in symbols and "PF325A_NATIVE_PROTECT_STATUS" in symbols and "PF325A_NATIVE_RW_NX_READBACK_OK" in symbols and "PF325A_WRITE_LEDGER_OK" in symbols and "PF325A_RELOCATION_SNAPSHOT_OK" in symbols and "PF325A_NATIVE_DIR64_READBACK_OK" in symbols and "PF325A_NATIVE_RESTORE_SERVICE_MATCH_OK" in symbols and "PF325A_NATIVE_RESTORE_STATUS" in symbols and "PF325A_ORIGINAL_PROTECTION_READBACK_OK" in symbols and "PF325A_GUEST_OUTPUT_READBACK_OK" in symbols and "PF325A_HOST_X18_UNCHANGED" in symbols and "PF325A_RETURN_TO_PE" in symbols and "PF325A_FINAL_PROTECTION_LEDGER_OK" in symbols and "PF325A_FIXED_KERNELBASE_RELOCATION_RESTORE_OK" in symbols and "PF325A_NEXT_PE_BOUNDARY" in symbols
-          assert "PF326A_NATIVE_IAT_PROTECT_SERVICE_MATCH_OK" in symbols and "PF326A_IAT_PROTECT_REQUEST" in symbols and "PF326A_IMPORT_DESCRIPTOR" in symbols and "PF326A_IAT_SNAPSHOT_OK" in symbols and "PF326A_NATIVE_PROTECT_STATUS" in symbols and "PF326A_NATIVE_IAT_READBACK_OK" in symbols and "PF326A_GUEST_OUTPUT_READBACK_OK" in symbols and "PF326A_HOST_X18_UNCHANGED" in symbols and "PF326A_RETURN_TO_PE" in symbols and "PF326A_IAT_ORIGINAL_PROTECTION_OK" in symbols and "PF326A_FIXED_NATIVE_IAT_OK" in symbols and "PF326A_NEXT_PE_BOUNDARY" in symbols
-          assert "PF327A_IAT_PAIR_OK" in symbols and "PF327A_NATIVE_FRONTIER" in symbols and "PF327A_BOUNDED_IAT_BATCH_OK" in symbols and "PF327A_UNSUPPORTED_IAT_DESCRIPTOR" in symbols
-          assert "PF328A_NATIVE_CLOSE_SERVICE_MATCH_OK" in symbols and "PF328A_OWNED_SECTION_OK" in symbols and "PF328A_NATIVE_CLOSE_STATUS" in symbols and "PF328A_POST_CLOSE_QUERY_STATUS" in symbols and "PF328A_MAPPED_IMAGE_SURVIVES_CLOSE_OK" in symbols and "PF328A_HOST_X18_UNCHANGED" in symbols and "PF328A_RETURN_TO_PE" in symbols and "PF328A_NATIVE_FRONTIER" in symbols and "PF328A_FIXED_SECTION_CLOSE_IAT_BATCH_OK" in symbols
-          assert "PF329A_FORWARD_HOP" in symbols and "PF329A_FORWARD_RESOLVED" in symbols and "PF329A_KNOWN_FORWARD_RESOLVED_OK" in symbols and "PF329A_FORWARD_IAT_READBACK_OK" in symbols and "PF329A_FIXED_FORWARD_BATCH_OK" in symbols
-          assert "PF330A_PERSISTENT_IAT_OK" in symbols and "PF330A_ALL_IAT_READBACK_OK" in symbols and "PF330A_NATIVE_OPEN_SERVICE_MATCH_OK" in symbols and "PF330A_OWNED_MANIFEST_LOOKUP_OK" in symbols and "PF330A_REAL_MISSING_MANIFEST_STATUS_OK" in symbols and "PF330A_GUEST_OUTPUT_READBACK_OK" in symbols and "PF330A_HOST_X18_UNCHANGED" in symbols and "PF330A_RETURN_TO_PE" in symbols and "PF330A_NATIVE_FRONTIER" in symbols and "PF330A_FIXED_ACTCTX_LOOKUP_BATCH_OK" in symbols
-          PY
-          bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-exe-278a.sh" "$d"
-          bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-import-279a.sh" "$d"
-          bash "$GITHUB_WORKSPACE/.github/scripts/build-fixed-exe-services-280a.sh" "$d"
-          (cd "$d"; sha256sum libpf273a_ntdll.so libpf273a_wine.so locale.nls l_intl.nls 273a-complete.patch pf278a.exe pf278a.s pf278a-disassembly.txt pf279a.exe pf279a.s pf279a.def pf279a-disassembly.txt pf280a.exe pf280a.s pf280a.def pf280a-disassembly.txt > SHA256SUMS; sha256sum --strict -c SHA256SUMS)
-          echo PF273A_NATIVE_PROBE_BUILD_OK
-      - name: Verify installed Android SDK and build research APK pair
-        run: |
-          set -euo pipefail
-          test -s "$ANDROID_HOME/platforms/android-35/android.jar"
-          bash .github/scripts/build-manual-handoff-266c.sh
-      - name: Verify separate package and matching diagnostic signatures before publishing
-        run: |
-          set -euo pipefail
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import pathlib,re,sys,os
-          out=pathlib.Path(sys.argv[1])/"266c-report"
-          def cert(p):
-              return re.findall(r"certificate SHA-256 digest: ([0-9a-fA-F]+)",p.read_text())
-          def package(p):
-              m=re.search(r"package: name='([^']+)' versionCode='([^']+)'",p.read_text())
-              return m.groups() if m else None
-          expected=os.environ["PF330A_DIAGNOSTIC_CERT"]
-          old_cert="0bba51ef5f135c17285525935324114d6a7ab994f7b53f1b1589ea58a7c9f204"
-          assert expected!=old_cert
-          assert cert(out/"isolated-app.apk.signing.txt")==cert(out/"isolated-test.apk.signing.txt")==[expected]
-          assert package(out/"isolated-app.apk.badging.txt")==("org.playforge.research.bionic266b.pf330a","76")
-          test_name=re.search(r"(?m)^package: name='([^']+)'", (out/"isolated-test.apk.badging.txt").read_text())
-          assert test_name and test_name.group(1)=="org.playforge.research.bionic266b.pf330a.test", "PF330A_TEST_PACKAGE_MISMATCH"
-          print("PF330A_SIDE_BY_SIDE_IDENTITY_AND_SIGNING_OK")
-          (out/"signing-mode.txt").write_text("DISPOSABLE RESEARCH ONLY; NOT AN UPDATE OF EARLIER RESEARCH PACKAGES\npackage=org.playforge.research.bionic266b.pf330a\ncertificate_sha256="+expected+"\nNo old app removal or data migration. Future builds need separate identifiers or a protected persistent signing key.\n")
-          PY
-          (cd "$RUNNER_TEMP/266c-report"; sha256sum *.apk *.txt > SHA256SUMS; sha256sum --strict -c SHA256SUMS)
-      - uses: actions/upload-artifact@v4
-        if: success()
-        with:
-          name: research-330a-unified-manual-handoff-apks
-          path: ${{ runner.temp }}/266c-report/
-          if-no-files-found: error
-          retention-days: 14
-      - uses: actions/upload-artifact@v4
-        if: success()
-        with:
-          name: research-330a-unified-manual-app-only
-          path: ${{ runner.temp }}/266c-report/isolated-app.apk
-          if-no-files-found: error
-          retention-days: 14
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: research-330a-unified-build-diagnostics
-          path: |
-            ${{ runner.temp }}/266c-report/
-            ${{ runner.temp }}/report/
-            !${{ runner.temp }}/266c-report/**/*.apk
-            !${{ runner.temp }}/report/**/*.apk
-          if-no-files-found: warn
-          retention-days: 14
-      - name: Remove disposable diagnostic signing key
-        if: always()
-        run: rm -f "$HOME/.android/debug.keystore"
-
+          subprocess.

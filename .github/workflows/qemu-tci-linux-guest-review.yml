@@ -16,9 +16,26 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: linux-guest-fixture
-          run-id: 50996657708
+          run-id: 51056901086
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/guest
+      - name: Audit regenerated initramfs separately from historical approval
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/guest"
+          echo 'bcdeda37af0820f6a6e15e8b82536c5dad74fd112237ddde24ce034be95cfefd  initramfs.cpio.gz' | sha256sum -c -
+          gzip -t initramfs.cpio.gz
+          gzip -dc initramfs.cpio.gz | cpio -it > "$RUNNER_TEMP/initramfs-entries.txt"
+          cat "$RUNNER_TEMP/initramfs-entries.txt"
+          printf '%s\n' . dev dev/console init | LC_ALL=C sort > "$RUNNER_TEMP/expected-entries.txt"
+          LC_ALL=C sort "$RUNNER_TEMP/initramfs-entries.txt" | diff -u "$RUNNER_TEMP/expected-entries.txt" -
+          gzip -dc initramfs.cpio.gz | cpio -itv
+          gzip -dc initramfs.cpio.gz | cpio -i --to-stdout init > "$RUNNER_TEMP/recovered-init"
+          readelf -h "$RUNNER_TEMP/recovered-init"
+          readelf -l "$RUNNER_TEMP/recovered-init" > "$RUNNER_TEMP/init-elf.txt"
+          grep -F 'Advanced Micro Devices X86-64' <(readelf -h "$RUNNER_TEMP/recovered-init")
+          ! grep -q INTERP "$RUNNER_TEMP/init-elf.txt"
+          echo PLAYFORGE_RECOVERY_INITRAMFS_AUDIT_OK
       - name: Verify pinned guest bytes and provenance
         run: |
           set -euo pipefail
@@ -52,7 +69,7 @@ jobs:
           done
           cp qemu-10.2.0/COPYING "$RUNNER_TEMP/review/QEMU-COPYING"
           cd "$RUNNER_TEMP/review"
-          printf '%s\n' 'Guest: Ubuntu linux-image-6.8.0-155-generic, 6.8.0-155.155, amd64' 'Original successful workflow: 47554348045, artifact 15946893177; recovery workflow: 50996657708, artifact 17521265630 (exact original guest hashes required)' 'Firmware candidates from QEMU 10.2.0 pc-bios; per-component license and source review required before redistribution.' 'Linux kernel and static initramfs binary source/license review required before redistribution.' 'Research artifact only; not approved for APK inclusion or execution on Android.' > REVIEW.txt
+          printf '%s\n' 'Guest: Ubuntu linux-image-6.8.0-155-generic, 6.8.0-155.155, amd64' 'Original successful workflow: 47554348045, artifact 15946893177; recovery workflow: 51056901086, artifact 17545997069 (exact original guest hashes required)' 'Firmware candidates from QEMU 10.2.0 pc-bios; per-component license and source review required before redistribution.' 'Linux kernel and static initramfs binary source/license review required before redistribution.' 'Research artifact only; not approved for APK inclusion or execution on Android.' > REVIEW.txt
           sha256sum guest/bzImage guest/initramfs.cpio.gz firmware/*.bin > SHA256SUMS
           sha256sum -c SHA256SUMS
           cat SHA256SUMS

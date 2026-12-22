@@ -1,7 +1,7 @@
 name: Review fixed Linux guest for Android integration
 on:
   push:
-    branches: [main]
+    branches: [main, recovery-pf339-dependencies]
     paths: ['.github/workflows/qemu-tci-linux-guest-review.yml']
   workflow_dispatch:
 permissions:
@@ -16,7 +16,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: linux-guest-fixture
-          run-id: 47554348045
+          run-id: 50996657708
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/guest
       - name: Verify pinned guest bytes and provenance
@@ -52,7 +52,7 @@ jobs:
           done
           cp qemu-10.2.0/COPYING "$RUNNER_TEMP/review/QEMU-COPYING"
           cd "$RUNNER_TEMP/review"
-          printf '%s\n' 'Guest: Ubuntu linux-image-6.8.0-155-generic, 6.8.0-155.155, amd64' 'Original successful workflow: 47554348045, artifact 15946893177' 'Firmware candidates from QEMU 10.2.0 pc-bios; per-component license and source review required before redistribution.' 'Linux kernel and static initramfs binary source/license review required before redistribution.' 'Research artifact only; not approved for APK inclusion or execution on Android.' > REVIEW.txt
+          printf '%s\n' 'Guest: Ubuntu linux-image-6.8.0-155-generic, 6.8.0-155.155, amd64' 'Original successful workflow: 47554348045, artifact 15946893177; recovery workflow: 50996657708, artifact 17521265630 (exact original guest hashes required)' 'Firmware candidates from QEMU 10.2.0 pc-bios; per-component license and source review required before redistribution.' 'Linux kernel and static initramfs binary source/license review required before redistribution.' 'Research artifact only; not approved for APK inclusion or execution on Android.' > REVIEW.txt
           sha256sum guest/bzImage guest/initramfs.cpio.gz firmware/*.bin > SHA256SUMS
           sha256sum -c SHA256SUMS
           cat SHA256SUMS
@@ -62,4 +62,4 @@ jobs:
         with:
           name: android-linux-guest-review
           path: ${{ runner.temp }}/review/
-          retention-days: 14
+          retention-days: 90

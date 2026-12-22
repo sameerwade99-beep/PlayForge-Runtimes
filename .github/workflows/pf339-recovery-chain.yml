@@ -644,7 +644,7 @@ jobs:
           cp "$RUNNER_TEMP/report/guest-pins.txt" "$out/"
           cp "$RUNNER_TEMP/report/wine-guest.log.normalized" "$RUNNER_TEMP/report/RAW_AFTER_SHA256" "$out/"
           python3 - "$out" <<'PY'
-          import hashlib,json,pathlib,sys
+          import hashlib,json,pathlib,sys,os
           p=pathlib.Path(sys.argv[1])
           names=["wine-root.ext4.gz","root-bootstrap.cpio.gz","bzImage","firmware/bios-256k.bin","firmware/linuxboot.bin","firmware/linuxboot_dma.bin"]
           entries={}

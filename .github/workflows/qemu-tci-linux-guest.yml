@@ -19,9 +19,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends gcc libc6-dev cpio
           mkdir -p "$RUNNER_TEMP/guest" "$RUNNER_TEMP/kernel-package" "$RUNNER_TEMP/initramfs/dev"
           cd "$RUNNER_TEMP/kernel-package"
-          pkg="$(apt-cache depends linux-image-virtual | awk '/Depends: linux-image-[0-9]/{print $2; exit}')"
+          pkg="linux-image-6.8.0-155-generic"
           [[ "$pkg" =~ ^linux-image-[0-9][a-zA-Z0-9.+~-]*-generic$ ]]
-          apt-get download "$pkg"
+          apt-get download "$pkg=6.8.0-155.155"
           deb=(./*.deb)
           test "${#deb[@]}" = 1
           test "$(dpkg-deb -f "${deb[0]}" Architecture)" = amd64
@@ -31,6 +31,7 @@ jobs:
           images=(extracted/boot/vmlinuz-*)
           test "${#images[@]}" = 1
           cp "${images[0]}" "$RUNNER_TEMP/guest/bzImage"
+          echo '83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd  bzImage' | (cd "$RUNNER_TEMP/guest"; sha256sum -c -)
           cat > "$RUNNER_TEMP/init.c" <<'C'
           #include <sys/utsname.h>
           #include <sys/reboot.h>

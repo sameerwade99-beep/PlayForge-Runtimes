@@ -1,7 +1,7 @@
 name: QEMU TCI ARM64 Linux guest boot research
 on:
   push:
-    branches: [main]
+    branches: [main, recovery-pf339-dependencies]
     paths: ['.github/workflows/qemu-tci-linux-guest.yml']
   workflow_dispatch:
 permissions:
@@ -54,7 +54,7 @@ jobs:
           sudo mknod "$RUNNER_TEMP/initramfs/dev/console" c 5 1
           sudo chmod 600 "$RUNNER_TEMP/initramfs/dev/console"
           cp "$RUNNER_TEMP/init.c" "$RUNNER_TEMP/guest/init.c"
-          (cd "$RUNNER_TEMP/initramfs"; find . -print0 | sort -z | cpio --null -o -H newc --owner=0:0) | gzip -n > "$RUNNER_TEMP/guest/initramfs.cpio.gz"
+          (cd "$RUNNER_TEMP/initramfs"; sudo find . -exec touch -h -d '@0' {} +; find . -print0 | LC_ALL=C sort -z | cpio --null --reproducible -o -H newc --owner=0:0) | gzip -n > "$RUNNER_TEMP/guest/initramfs.cpio.gz"
           cd "$RUNNER_TEMP/guest"
           sha256sum bzImage initramfs.cpio.gz init.c package.txt > SHA256SUMS
           cat package.txt SHA256SUMS
@@ -63,7 +63,7 @@ jobs:
         with:
           name: linux-guest-fixture
           path: ${{ runner.temp }}/guest/
-          retention-days: 1
+          retention-days: 90
   interpreter:
     needs: guest
     runs-on: ubuntu-24.04-arm

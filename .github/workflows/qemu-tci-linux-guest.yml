@@ -56,6 +56,10 @@ jobs:
           sudo chmod 600 "$RUNNER_TEMP/initramfs/dev/console"
           cp "$RUNNER_TEMP/init.c" "$RUNNER_TEMP/guest/init.c"
           (cd "$RUNNER_TEMP/initramfs"; sudo find . -exec touch -h -d '@0' {} +; find . -print0 | LC_ALL=C sort -z | cpio --null --reproducible -o -H newc --owner=0:0) | gzip -n > "$RUNNER_TEMP/guest/initramfs.cpio.gz"
+          (cd "$RUNNER_TEMP/initramfs"; sudo find . -exec touch -h -d '@0' {} +; find . -print0 | LC_ALL=C sort -z | cpio --null --reproducible -o -H newc --owner=0:0) | gzip -n > "$RUNNER_TEMP/guest/initramfs.repeat.cpio.gz"
+          cmp "$RUNNER_TEMP/guest/initramfs.cpio.gz" "$RUNNER_TEMP/guest/initramfs.repeat.cpio.gz"
+          rm "$RUNNER_TEMP/guest/initramfs.repeat.cpio.gz"
+          echo PLAYFORGE_INITRAMFS_REPEAT_BYTES_OK
           cd "$RUNNER_TEMP/guest"
           sha256sum bzImage initramfs.cpio.gz init.c package.txt > SHA256SUMS
           cat package.txt SHA256SUMS

@@ -49,8 +49,8 @@ int main(int argc,char **argv,char **env){
     if(!version&&strcmp(phase,"--pf450-fixed-positive")&&strcmp(phase,"--pf450-fixed-nx"))return deny("ARGS");
     char *end;errno=0;long parent=strtol(argv[2],&end,10);
     if(errno||*end||parent<=1||parent>INT_MAX||getppid()!=parent)return deny("PARENT");
-    if(prctl(PR_SET_PDEATHSIG,SIGKILL)||getppid()!=parent)return deny("PDEATHSIG");
-    int sig=0;if(prctl(PR_GET_PDEATHSIG,&sig)||sig!=SIGKILL)return deny("PDEATHSIG");
+    if(prctl(PR_SET_PDEATHSIG,SIGKILL,0,0,0)||getppid()!=parent)return deny("PDEATHSIG");
+    int sig=0;if(prctl(PR_GET_PDEATHSIG,&sig,0,0,0)||sig!=SIGKILL)return deny("PDEATHSIG");
     if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)||prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1)return deny("NO_NEW_PRIVS");
     if(!inventory(!version))return deny("FD_INVENTORY");
     char path[PATH_MAX],engine[PATH_MAX];

@@ -1,0 +1,51 @@
+name: PF450 asset cache native lifecycle host only
+on:
+  push:
+    branches: [research-450-signed-asset-cache]
+    paths: ['.github/workflows/research-450-signed-asset-cache-lifecycle.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore exact host proof binary and fixed resource
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/asset-lifecycle/native" "$RUNNER_TEMP/asset-lifecycle/report"
+          cd "$RUNNER_TEMP/asset-lifecycle"
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18053785984/zip > retained.zip
+          echo 'f5bc71f82fff9a50e59b32685b84674e630df0e38875e709145f7b0f573e01f6  retained.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import pathlib,zipfile,hashlib
+          p=pathlib.Path
+          with zipfile.ZipFile('retained.zip') as z:
+              for src,dest,sha in [('guest.data','guest.data','22bec939dc3424e75ce91bdd88893a174d4523dc57ea961fc7537142a43fe338'),('build/qemu-x86_64','native/libplayforge_qemu_user_asset_research.so','5027389431b0a36ac93c517e6ca178b2614936dbbada2a1c158133087f660dbc')]:
+                  b=z.read(src);assert hashlib.sha256(b).hexdigest()==sha;p(dest).write_bytes(b)
+              p('pf450-asset-pins.h').write_bytes(z.read('pf450-asset-pins.h'))
+          PY
+          chmod 755 native/libplayforge_qemu_user_asset_research.so
+          chmod 400 guest.data
+      - name: Compile only native lifecycle wrappers and run retained-engine host tests
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/asset-lifecycle"
+          ulimit -c 0
+          src="$GITHUB_WORKSPACE/research/pf450/signed-asset-cache/lifecycle"
+          printf '#define PF_ENGINE_SIZE %s\n#define PF_ENGINE_SHA "%s"\n' "$(stat -c %s native/libplayforge_qemu_user_asset_research.so)" "$(sha256sum native/libplayforge_qemu_user_asset_research.so | cut -d' ' -f1)" > pf_lifecycle_pins.h
+          gcc -Wall -Wextra -Werror -O2 -fPIE -pie -I. -DPF_HOST_NATIVE_DIR=\"$PWD/native\" "$src/fixed-launcher.c" -o native/libplayforge_pf450_launcher.so
+          printf '#define PF_LAUNCHER_SIZE %s\n#define PF_LAUNCHER_SHA "%s"\n' "$(stat -c %s native/libplayforge_pf450_launcher.so)" "$(sha256sum native/libplayforge_pf450_launcher.so | cut -d' ' -f1)" > pf_supervisor_pins.h
+          gcc -Wall -Wextra -Werror -O2 -fPIE -pie -pthread -I. -DPF_HOST_TEST_MAIN -DPF_HOST_NATIVE_DIR=\"$PWD/native\" "$src/native-supervisor.c" -o native/pf450-supervisor
+          python3 "$src/host-lifecycle-proof.py" | tee report/lifecycle.txt
+          grep -qx PF450_NATIVE_HOST_LIFECYCLE_PROOF_COMPLETE_NO_ANDROID_BINDER_OR_APK report/lifecycle.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pf450-asset-cache-native-host-report
+          path: ${{ runner.temp }}/asset-lifecycle/report/
+          retention-days: 14

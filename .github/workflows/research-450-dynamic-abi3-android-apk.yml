@@ -1,0 +1,222 @@
+name: PF450 ABI3 final gate telemetry (wrapper-only; no engine build)
+on:
+  push:
+    branches: [research-450-android-dynamic-capability]
+    paths: ['.github/workflows/research-450-dynamic-abi3-android-apk.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore exact independently retained engine, wrappers, pack and reviewed source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dyn-apk"/{report,assets,lib/arm64-v8a,deliver}
+          cd "$RUNNER_TEMP/dyn-apk"
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18083496831/zip > candidate.zip
+          echo 'bdcebff0ace99c3821fed6a6b2dbec2b5053d255aff90a9da5be642f8ba7ba66  candidate.zip' | sha256sum -c -
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18082274852/zip > engine.zip
+          echo '4ab8841c13131ac6cc37c7246a42a23ff8b19ffb6c7b1b7b47c3d9ed1c0a5140  engine.zip' | sha256sum -c -
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18084285815/zip > cross-report.zip
+          echo '61f9f63918822acf00ec22c685c25b173c14e774e87278d473b4d43630d2fc23  cross-report.zip' | sha256sum -c -
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18082766147/zip > host-gate.zip
+          echo '9bc0392cebd48ffdbf39b00932c2c68fe89bcf3746febb025b2b7405d5cb8696  host-gate.zip' | sha256sum -c -
+          python3 - "$GITHUB_WORKSPACE/research/pf450/dynamic-capability-android" <<'PY'
+          import pathlib,zipfile,hashlib,json,sys,re,struct,xml.etree.ElementTree as E
+          p=pathlib.Path;src=p(sys.argv[1])
+          exact={
+            "libpf450_dyn_engine.so":(14020320,"e13c32bcd16e15395763cc76b1d9ce7aa88121b49b16a038b9f6f9847d345c0d"),
+            "libpf450_dyn_launcher.so":(13968,"e522125cc74160853bebac118c2efc40d13d2ee06c26e4071651d3b74b2740ab"),
+            "libpf450_dyn_jni.so":(38480,"24b15762c36d484c7a57b4aefd26c0dd3670e928107493699dc24a07cf603c0d"),
+            "pack.bin":(278824,"bc5d95f1d68fb4aa59a1dfd881c9aa9fb172b63c723205ca4873864439db8d2e")}
+          with zipfile.ZipFile("candidate.zip") as c,zipfile.ZipFile("engine.zip") as e,zipfile.ZipFile("cross-report.zip") as r,zipfile.ZipFile("host-gate.zip") as h:
+              assert all(z.testzip() is None for z in [c,e,r,h])
+              for name,(size,digest) in exact.items():
+                  b=c.read(name);assert len(b)==size and hashlib.sha256(b).hexdigest()==digest,name
+                  p("assets/fixed-pack.data" if name=="pack.bin" else "lib/arm64-v8a/"+name).write_bytes(b)
+              assert e.read("libpf450_dyn_engine.so")==c.read("libpf450_dyn_engine.so")
+              assert e.read("pack.bin")==c.read("pack.bin")
+              identity=json.loads(e.read("engine-identity.json"))
+              assert identity["corrected_engine_distinct"] and identity["sha256"]==exact["libpf450_dyn_engine.so"][1] and identity["needed"]==["libc.so","libm.so"]
+              assert c.read("pf450-dynamic-pins.h")== (src/"pf450-dynamic-pins.h").read_bytes()
+              assert c.read("pf_lifecycle_pins.h")==f'#define PF_ENGINE_SIZE {exact["libpf450_dyn_engine.so"][0]}\n#define PF_ENGINE_SHA "{exact["libpf450_dyn_engine.so"][1]}"\n'.encode()
+              assert c.read("pf_supervisor_pins.h")==f'#define PF_LAUNCHER_SIZE {exact["libpf450_dyn_launcher.so"][0]}\n#define PF_LAUNCHER_SHA "{exact["libpf450_dyn_launcher.so"][1]}"\n'.encode()
+              for f in ["actual-android-source.sha256","patched-source.sha256","android-gate.diff","bionic-syscall-only.diff","open-flags.diff","open-flags.sha256","open-flags-proof.txt"]:
+                  assert c.read(f)==e.read(f) and c.read(f)==r.read(f)
+                  p("report",f).write_bytes(c.read(f))
+              for f in ["open-flags-engine-binary-proof.txt","open-flags-engine-disassembly.txt"]:
+                  assert c.read(f)==r.read(f)
+                  p("report",f).write_bytes(c.read(f))
+              assert b"allowed 0x98000 directory_bit 16" in c.read("open-flags-engine-binary-proof.txt")
+              config=c.read("config-host.h")
+              assert b"#define CONFIG_TCG_INTERPRETER 1" not in config and b"#define CONFIG_KVM 1" not in config
+              for line in h.read("adapter-source.sha256").decode().splitlines():
+                  digest,n=line.split();data=(src/n).read_bytes()
+                  if n=="fixed-launcher.c":
+                      assert data.count(b'../lifecycle/pf_sha256.h')==1
+                      data=data.replace(b'#include "../lifecycle/pf_sha256.h"',b'#include "../../lifecycle/pf_sha256.h"')
+                  assert hashlib.sha256(data).hexdigest()==digest,n
+              assert len(re.findall(rb'^HOST_RESULT outcome=',h.read("retained-alias.txt"),re.M))==12
+              assert h.read("adapter-new.txt").strip()==b'PF450_DYNAMIC_ANDROID_ADAPTER_HOST_ALIAS_WRONG_BACKING_STALE_OFFSETS_PAGE_NX_OK'
+              assert h.read("retained-dynamic.txt").count(b"PF450_DYN_HOST_NEGATIVE")==6
+              for n in ["retained-alias.txt","adapter-new.txt","retained-dynamic.txt","adapter-source.sha256"]:p("report",n).write_bytes(h.read(n))
+              p("report/engine-identity.json").write_bytes(e.read("engine-identity.json"))
+          a='{http://schemas.android.com/apk/res/android}';r=E.parse(src/"AndroidManifest.xml").getroot()
+          assert r.attrib["package"]=="com.playforge.pf450.dynamicresearch"
+          assert all(x.tag in {"uses-sdk","application"} for x in r) and r.find("uses-sdk").attrib=={a+"minSdkVersion":"34",a+"targetSdkVersion":"36"}
+          app=r.find("application");assert app.attrib[a+"allowBackup"]=="false" and app.attrib[a+"debuggable"]=="false" and app.attrib[a+"extractNativeLibs"]=="true" and app.attrib[a+"usesCleartextTraffic"]=="false"
+          assert set(x.tag for x in app)=={"activity","service"} and len(app.findall("activity"))==1
+          act=app.find("activity");assert act.attrib=={a+"name":".MainActivity",a+"exported":"true"}
+          assert [x.attrib[a+"name"] for x in act.findall("intent-filter/action")]==["android.intent.action.MAIN"]
+          assert [x.attrib[a+"name"] for x in act.findall("intent-filter/category")]==["android.intent.category.LAUNCHER"]
+          sv={x.attrib[a+"name"]:x for x in app.findall("service")};assert set(sv)=={".ProbeService",".OwnerTokenService"}
+          assert all(x.attrib[a+"exported"]=="false" and x.attrib[a+"stopWithTask"]=="true" and not list(x) for x in sv.values())
+          assert sv[".ProbeService"].attrib[a+"isolatedProcess"]=="true" and sv[".OwnerTokenService"].attrib[a+"process"]==":owner_token"
+          java='\n'.join(x.read_text() for x in (src/"java").rglob("*.java"))
+          for forbidden in ['ProcessBuilder','Runtime.getRuntime','ACTION_OPEN_DOCUMENT','getExternalStorage','android.permission.INTERNET','MANAGE_EXTERNAL_STORAGE','getIntent().get']:assert forbidden not in java,forbidden
+          for required in ['getPackageInfo(PKG','getApkContentsSigners()','SignerPin.SHA','getAssets().openFd("fixed-pack.data")','getDeclaredLength()','SIGNED_FIXED_PACK_CLOSED','NativeBridge.readAsset','data.enforceNoDataAvail()','Process.isIsolated()', 'Binder.getCallingUid()', 'linkToDeath', 'Process.killProcess(Process.myPid())','PhaseGate.controls','PhaseGate.result','getApplicationInfo().nativeLibraryDir','NativeBridge.pidfdState']:assert required in java,required
+          print("PF450_DYNAMIC_EXACT_RETAINED_ENGINE_WRAPPERS_PACK_AND_ISOLATED_MANIFEST_SOURCE_OK")
+          PY
+          for f in lib/arm64-v8a/*.so;do readelf -W -h -l -d -s "$f" > "report/$(basename "$f").elf";done
+          python3 - <<'PY'
+          import pathlib,re,struct
+          for b in pathlib.Path("lib/arm64-v8a").glob("*.so"):
+              text=pathlib.Path("report",b.name+".elf").read_text();needed=sorted(set(re.findall(r"Shared library: \[([^\]]+)\]",text)))
+              assert not re.search(r'\b(RPATH|RUNPATH|TEXTREL)\b',text)
+              if b.name.endswith("_engine.so"):assert needed==["libc.so","libm.so"] and "ASharedMemory_" not in text and "/system/bin/linker64" in text
+              elif b.name.endswith("_launcher.so"):assert needed==["libc.so"] and "ASharedMemory_" not in text
+              else:
+                  assert needed==["libandroid.so","libc.so","libdl.so"]
+                  for sym in ["ASharedMemory_create","ASharedMemory_getSize","ASharedMemory_setProt","NativeBridge_readAsset","NativeBridge_run","NativeBridge_controls","NativeBridge_pidfdState"]:assert sym in text,sym
+              with b.open("rb") as f:
+                  h=f.read(64);assert h[:6]==b"\x7fELF\x02\x01" and struct.unpack_from("<HH",h,16)==(3,183)
+                  off=struct.unpack_from("<Q",h,32)[0];size,count=struct.unpack_from("<HH",h,54);assert size==56 and 0<count<256
+                  loads=stack=0
+                  for i in range(count):
+                      f.seek(off+i*size);typ,flags,o,v,pa,fs,ms,a=struct.unpack("<IIQQQQQQ",f.read(56))
+                      if typ==1:loads+=1;assert flags&3!=3 and a>=16384 and o%a==v%a and fs<=ms
+                      elif typ==0x6474e551:stack+=1;assert not flags&1
+                  assert loads>=2 and stack==1
+          print("PF450_DYNAMIC_RETAINED_NATIVE_ELF_16K_WX_DEPENDENCY_OK")
+          PY
+          ! grep -Eq 'UND.*\b(memfd_create|fchmod|chmod)\b' report/libpf450_dyn_launcher.so.elf report/libpf450_dyn_jni.so.elf
+      - name: Derive separate exact reversible identity and re-link only launcher and JNI
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/dyn-apk"
+          original="$GITHUB_WORKSPACE/research/pf450/dynamic-capability-android"
+          src="$RUNNER_TEMP/dyn-apk/variant/dynamic-capability-android"
+          python3 "$original/derive-abi3.py" "$original" "$src" "$PWD/report"
+          python3 "$original/instrument-final-gate.py" "$src" "$PWD/report"
+          gcc -Wall -Wextra -Werror -Wno-misleading-indentation -Wno-unused-function -Wno-format-truncation -O2 -Itelemetry-tests "$original/telemetry-equivalence.c" -o telemetry-test
+          ./telemetry-test | tee report/telemetry-equivalence.txt
+          grep -qx 'PF450_TELEMETRY_PAIRED_MAP_FD_EQUIVALENCE_AND_FIRST_FAILURE_NEGATIVES_OK' report/telemetry-equivalence.txt
+          cc="$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang"
+          test -x "$cc"
+          printf '#define PF_ENGINE_SIZE %s\n#define PF_ENGINE_SHA "%s"\n' "$(stat -c %s lib/arm64-v8a/libpf450_dyn_engine.so)" "$(sha256sum lib/arm64-v8a/libpf450_dyn_engine.so | cut -d' ' -f1)" > pf_lifecycle_pins.h
+          compile_flags=(-Wall -Wextra -Werror -Wno-unused-function -Wno-misleading-indentation -O2 -pthread)
+          link_flags=(-Wl,-z,max-page-size=16384 -Wl,--no-undefined)
+          "$cc" "${compile_flags[@]}" "${link_flags[@]}" -fPIE -pie -nodefaultlibs -I. "$src/fixed-launcher.c" -lc -o lib/arm64-v8a/libpf450_dyn_launcher.so
+          printf '#define PF_LAUNCHER_SIZE %s\n#define PF_LAUNCHER_SHA "%s"\n' "$(stat -c %s lib/arm64-v8a/libpf450_dyn_launcher.so)" "$(sha256sum lib/arm64-v8a/libpf450_dyn_launcher.so | cut -d' ' -f1)" > pf_supervisor_pins.h
+          "$cc" "${compile_flags[@]}" -fPIC -I"$src" -c "$src/asset-slice.c" -o asset-slice.o
+          "$cc" "${compile_flags[@]}" "${link_flags[@]}" -fPIC -shared -I. -I"$src" "$src/jni.c" asset-slice.o -landroid -o lib/arm64-v8a/libpf450_dyn_jni.so
+          python3 "$original/verify-open-flags-binary.py" lib/arm64-v8a/libpf450_dyn_engine.so 0x98000 16 > report/abi3-engine-binary-proof.txt
+          for f in lib/arm64-v8a/*;do readelf -W -h -l -d -s "$f" > "report/abi3-$(basename "$f").elf";done
+          python3 "$original/verify-abi3-wrappers.py" "$PWD" | tee report/abi3-wrapper-proof.txt
+          ! grep -Eq 'UND.*\b(memfd_create|fchmod|chmod)\b' report/abi3-libpf450_dyn_launcher.so.elf report/abi3-libpf450_dyn_jni.so.elf
+          cp pf_lifecycle_pins.h pf_supervisor_pins.h report/
+      - name: Generate independent test signer pin and compile reviewed identity-only Java variant
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/dyn-apk"
+          src="$RUNNER_TEMP/dyn-apk/variant/dynamic-capability-android"
+          sdk="$ANDROID_HOME/platforms/android-36/android.jar"
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          pass=$(openssl rand -hex 16);umask 077;printf %s "$pass" > signer.pass
+          keytool -genkeypair -keystore research-test.jks -storepass "$pass" -keypass "$pass" -alias pf450-research -dname "CN=PF450 Dynamic ABI3 Research Only" -keyalg RSA -keysize 3072 -validity 365 -noprompt
+          keytool -exportcert -keystore research-test.jks -storepass "$pass" -alias pf450-research -file signer.der
+          pin=$(sha256sum signer.der | cut -d' ' -f1)
+          printf '%s\n' "$pin" > report/signer-pin.txt
+          mkdir -p generated classes dex
+          printf 'package com.playforge.pf450.dynamicresearchabi3; final class SignerPin {static final String SHA="%s";private SignerPin(){}}\n' "$pin" > generated/SignerPin.java
+          find "$src/java" generated -name '*.java' -print0 | xargs -0 javac -encoding UTF-8 -source 8 -target 8 -cp "$sdk" -d classes
+          jar cf classes.jar -C classes .
+          "$bt/d8" --min-api 34 --lib "$sdk" --output dex classes.jar
+          "$bt/dexdump" -d dex/classes.dex > report/dexdump.txt
+          for type in MainActivity ProbeService OwnerTokenService NativeBridge PhaseGate Protocol SignerPin;do grep -q "Lcom/playforge/pf450/dynamicresearchabi3/$type;" report/dexdump.txt;done
+          ! grep -Eq 'Ljava/net/|Ljava/lang/ProcessBuilder;|Ljava/lang/Runtime;|NativeBridge.produce' report/dexdump.txt
+          grep -q 'openFd' report/dexdump.txt
+          grep -q 'getDeclaredLength' report/dexdump.txt
+          grep -q 'getApkContentsSigners' report/dexdump.txt
+          ! grep -q 'Lcom/playforge/pf450/dynamicresearch/' report/dexdump.txt
+          grep -Fq 'PF450_DYN_FINAL_GATE role=' report/dexdump.txt
+          for suffix in PROBE RESULT TOKEN;do grep -Fq "com.playforge.pf450.dynamicresearchabi3.$suffix" report/dexdump.txt;done
+          sha256sum assets/* lib/arm64-v8a/* dex/classes.dex > report/assembly-inputs.sha256
+          echo PF450_DYNAMIC_JAVA_DEX_EXACT_ASSET_AND_SIGNER_PIN_OK_NO_ENGINE_BUILD
+      - name: Assemble sign and read exact raw APK archive (research only)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/dyn-apk"
+          src="$RUNNER_TEMP/dyn-apk/variant/dynamic-capability-android"
+          sdk="$ANDROID_HOME/platforms/android-36/android.jar"
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          "$bt/aapt2" link -I "$sdk" --manifest "$src/AndroidManifest.xml" --min-sdk-version 34 --target-sdk-version 36 -A assets -0 data -o unsigned.apk
+          zip -q -0 -j unsigned.apk dex/classes.dex
+          zip -q -0 -r unsigned.apk lib
+          "$bt/zipalign" -P 16 -f 4 unsigned.apk aligned.apk
+          pass=$(cat signer.pass)
+          "$bt/apksigner" sign --ks research-test.jks --ks-key-alias pf450-research --ks-pass "pass:$pass" --key-pass "pass:$pass" --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --out deliver/PF450-dynamic-abi3-research.apk aligned.apk
+          rm research-test.jks signer.pass signer.der
+          "$bt/apksigner" verify --verbose --print-certs deliver/PF450-dynamic-abi3-research.apk | tee report/signer.txt
+          grep -q 'Verified using v3 scheme.*true' report/signer.txt
+          grep -qx "Signer #1 certificate SHA-256 digest: $(cat report/signer-pin.txt)" report/signer.txt
+          grep -qx 'Number of signers: 1' report/signer.txt
+          "$bt/zipalign" -c -P 16 4 deliver/PF450-dynamic-abi3-research.apk
+          "$bt/aapt" dump badging deliver/PF450-dynamic-abi3-research.apk | tee report/badging.txt
+          grep -q "package: name='com.playforge.pf450.dynamicresearchabi3'" report/badging.txt
+          grep -q "targetSdkVersion:'36'" report/badging.txt
+          grep -q "sdkVersion:'34'" report/badging.txt
+          ! grep -q 'uses-permission:' report/badging.txt
+          "$bt/aapt" dump xmltree deliver/PF450-dynamic-abi3-research.apk AndroidManifest.xml > report/manifest-tree.txt
+          grep -q 'isolatedProcess.*0xffffffff' report/manifest-tree.txt
+          grep -Fq 'com.playforge.pf450.dynamicresearchabi3' report/manifest-tree.txt
+          for component in MainActivity ProbeService OwnerTokenService;do grep -q "$component" report/manifest-tree.txt;done
+          ! grep -q 'uses-permission' report/manifest-tree.txt
+          python3 - <<'PY'
+          import hashlib,pathlib,zipfile,struct
+          p=pathlib.Path
+          with zipfile.ZipFile("deliver/PF450-dynamic-abi3-research.apk") as z:
+              assert z.testzip() is None
+              names={n for n in z.namelist() if not n.endswith('/')}
+              expected={"AndroidManifest.xml","classes.dex","assets/fixed-pack.data",*(str(x) for x in p("lib/arm64-v8a").glob("*.so"))}
+              assert names in [expected,expected|{"resources.arsc"}],names
+              for line in p("report/assembly-inputs.sha256").read_text().splitlines():
+                  digest,path=line.split();name="classes.dex" if path=="dex/classes.dex" else path
+                  assert hashlib.sha256(z.read(name)).hexdigest()==digest,name
+                  if path.startswith(("assets/","lib/")):assert z.getinfo(name).compress_type==zipfile.ZIP_STORED
+              a=z.getinfo("assets/fixed-pack.data");raw=p("deliver/PF450-dynamic-abi3-research.apk").read_bytes();n,e=struct.unpack_from("<HH",raw,a.header_offset+26);off=a.header_offset+30+n+e
+              assert a.file_size==278824 and a.compress_size==278824 and raw[off:off+278824]==p("assets/fixed-pack.data").read_bytes()
+              print("PF450_DYNAMIC_SIGNED_FIXED_PACK_UNCOMPRESSED_EXACT_SLICE_OK offset",off)
+          print("PF450_DYNAMIC_ANDROID_SIGNED_STANDALONE_STATIC_OK_NO_DEVICE_NO_WINE")
+          PY
+          sha256sum deliver/PF450-dynamic-abi3-research.apk | tee report/apk.sha256
+          stat -c '%s bytes' deliver/PF450-dynamic-abi3-research.apk | tee report/apk-size.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pf450-dynamic-abi3-research-apk
+          path: ${{ runner.temp }}/dyn-apk/deliver/PF450-dynamic-abi3-research.apk
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pf450-dynamic-abi3-research-apk-proof
+          path: ${{ runner.temp }}/dyn-apk/report/
+          if-no-files-found: error
+          retention-days: 14

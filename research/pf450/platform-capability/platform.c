@@ -97,7 +97,7 @@ static bool two_rights(int fd,const struct handshake *h,bool send,int *a,int *b)
     struct msghdr m={.msg_iov=&io,.msg_iovlen=1,.msg_control=c.buf,.msg_controllen=sizeof(c.buf)};
     if(send){
 #if !defined(__ANDROID__) && defined(PF_HOST_TRUNCATE_RIGHTS)
-    m.msg_controllen=CMSG_SPACE(sizeof(int));struct cmsghdr *x=CMSG_FIRSTHDR(&m);x->cmsg_level=SOL_SOCKET;x->cmsg_type=SCM_RIGHTS;x->cmsg_len=CMSG_LEN(sizeof(int));memcpy(CMSG_DATA(x),a,sizeof(int));return sendmsg(fd,&m,MSG_NOSIGNAL)==1;
+    m.msg_controllen=CMSG_SPACE(sizeof(int));struct cmsghdr *single=CMSG_FIRSTHDR(&m);single->cmsg_level=SOL_SOCKET;single->cmsg_type=SCM_RIGHTS;single->cmsg_len=CMSG_LEN(sizeof(int));memcpy(CMSG_DATA(single),a,sizeof(int));return sendmsg(fd,&m,MSG_NOSIGNAL)==1;
 #endif
     m.msg_controllen=CMSG_SPACE(2*sizeof(int));struct cmsghdr *x=CMSG_FIRSTHDR(&m);x->cmsg_level=SOL_SOCKET;x->cmsg_type=SCM_RIGHTS;x->cmsg_len=CMSG_LEN(2*sizeof(int));int f[2]={*a,*b};memcpy(CMSG_DATA(x),f,sizeof(f));return sendmsg(fd,&m,MSG_NOSIGNAL)==1;}
     marker=0;ssize_t r=recvmsg(fd,&m,MSG_CMSG_CLOEXEC);bool creds=false,rights=false,good=r==1&&marker==(MAGIC&255)&&!(m.msg_flags&(MSG_TRUNC|MSG_CTRUNC));

@@ -1,0 +1,96 @@
+name: PF450 inert producer probe independent readback (no build)
+on:
+  push:
+    branches: [research-450-qemu-linux-user]
+    paths: ['.github/workflows/research-450-inert-producer-probe-independent.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify original signed tiny APK and report artifacts, no execution
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18051686374/zip > apk.zip
+          echo '733d706ee4d0de05092cb5b278f1f24b7999c467b08e3d5c50fd9e15d11d161f  apk.zip' | sha256sum -c -
+          test "$(stat -c %s apk.zip)" = 17726
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18051686377/zip > report.zip
+          echo 'cb9bf6abcb07a7d18b4029ed380f350f7f50c190b5c9ff062c6a506c212a6c3f  report.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import hashlib,pathlib,stat,zipfile
+          p=pathlib.Path
+          with zipfile.ZipFile('apk.zip') as z:
+              assert z.namelist()==['PF450-Producer-Probe.apk'],z.namelist()
+              a=z.infolist()[0];assert a.file_size==41426 and stat.S_IFMT(a.external_attr>>16) in (0,stat.S_IFREG)
+              b=z.read(a);assert hashlib.sha256(b).hexdigest()=='5115a707e9870a079b9d0066c627f68b5f898c9b630c936eed4faf21216744ae'
+              p(a.filename).write_bytes(b)
+          with zipfile.ZipFile('report.zip') as z:
+              names=[n for n in z.namelist() if n.endswith('assembly-inputs.sha256')]
+              assert len(names)==1
+              expected=dict((path,sha) for sha,path in (line.split() for line in z.read(names[0]).decode().splitlines()))
+              ev=[n for n in z.namelist() if n.endswith('host-trace.txt')];assert len(ev)==1
+              text=z.read(ev[0]).decode()
+              assert text.count('PF450_PRODUCER_TRACE_HOST_FAULT stage=')==15 and 'PF450_PRODUCER_TRACE_HOST_FAULTS_15_AND_INPUT_3_OK_NO_GUEST_EXECUTION' in text
+          with zipfile.ZipFile('PF450-Producer-Probe.apk') as z:
+              assert z.testzip() is None
+              names={n for n in z.namelist() if not n.endswith('/')}
+              want={'AndroidManifest.xml','classes.dex','assets/guest.data','assets/fixture.data','lib/arm64-v8a/libpf450_producer_probe.so'}
+              assert names in [want,want|{'resources.arsc'}],names
+              assert len(expected)==4
+              for path,digest in expected.items():
+                  apkpath='classes.dex' if path=='dex/classes.dex' else path
+                  assert hashlib.sha256(z.read(apkpath)).hexdigest()==digest,path
+              assert expected['assets/guest.data']=='e3649073b017bb8d2f525417a55ee1b0882b9f1df0040732264142fc3d390485'
+              assert expected['assets/fixture.data']=='a96347fefd2c52fb6a54bca5690018d87835382ce7c220a79c55e179976c792c'
+              p('probe.so').write_bytes(z.read('lib/arm64-v8a/libpf450_producer_probe.so'))
+          print('PF450_PRODUCER_INDEPENDENT_EXACT_ZIP_APK_ASSETS_NATIVE_DEX_OK')
+          PY
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          "$bt/apksigner" verify --verbose --print-certs PF450-Producer-Probe.apk | tee signer.txt
+          grep -qx 'Number of signers: 1' signer.txt
+          grep -qx 'Signer #1 certificate SHA-256 digest: d218177034073f70a106299c5bfdff7a31b45f5219b45ab177953f4bbc77cc30' signer.txt
+          grep -q 'Verified using v3 scheme.*true' signer.txt
+          "$bt/zipalign" -c -P 16 4 PF450-Producer-Probe.apk
+          "$bt/aapt" dump badging PF450-Producer-Probe.apk | tee badging.txt
+          grep -q "package: name='com.playforge.pf450.producerprobe'" badging.txt
+          grep -qx "targetSdkVersion:'36'" badging.txt
+          grep -qx "sdkVersion:'34'" badging.txt
+          ! grep -q 'uses-permission:' badging.txt
+          "$bt/aapt" dump xmltree PF450-Producer-Probe.apk AndroidManifest.xml | tee manifest.txt
+          python3 - <<'PY'
+          import pathlib,re,struct
+          s=pathlib.Path('manifest.txt').read_text()
+          nodes=[];cur=None
+          for l in s.splitlines():
+              m=re.match(r'^(\s*)E: (\S+)',l)
+              if m:
+                  cur={'tag':m[2],'a':{}}
+                  nodes.append(cur)
+              elif cur:
+                  m=re.match(r'^\s*A: ([^=(]+)(?:\([^)]*\))?=(.*)$',l)
+                  if m:cur['a'][m[1]]=m[2]
+          assert not any(n['tag'].startswith('uses-permission') or n['tag'] in ('service','provider','receiver','activity-alias') for n in nodes)
+          app=[n['a'] for n in nodes if n['tag']=='application'];assert len(app)==1
+          assert app[0]['android:allowBackup'].endswith('0x0') and app[0]['android:debuggable'].endswith('0x0')
+          act=[n['a'] for n in nodes if n['tag']=='activity'];assert len(act)==1 and 'MainActivity' in act[0]['android:name'] and act[0]['android:exported'].endswith('0xffffffff')
+          assert len([n for n in nodes if n['tag']=='intent-filter'])==1
+          with open('probe.so','rb') as f:
+              h=f.read(64);assert h[:6]==b'\x7fELF\x02\x01' and struct.unpack_from('<HH',h,16)==(3,183)
+              off=struct.unpack_from('<Q',h,32)[0];size,count=struct.unpack_from('<HH',h,54)
+              assert size==56 and 0<count<256
+              stack=loads=0
+              for i in range(count):
+                  f.seek(off+i*size);typ,flags,o,v,pa,fs,ms,a=struct.unpack('<IIQQQQQQ',f.read(56))
+                  if typ==1:loads+=1;assert flags&3!=3 and a>=16384 and o%a==v%a and fs<=ms
+                  elif typ==0x6474e551:stack+=1;assert not flags&1
+              assert loads>=2 and stack==1
+          print('PF450_PRODUCER_INDEPENDENT_BINARY_MANIFEST_NO_PERMISSION_NO_SERVICE_16K_WX_OK')
+          PY
+          readelf -W -d -s probe.so > native.txt
+          ! grep -Eq 'RPATH|RUNPATH|TEXTREL|pf450_host_test_fault|UND.*\b(mmap|mprotect|execve|posix_spawn|fork|socket)\b' native.txt
+          echo PF450_PRODUCER_INDEPENDENT_FINAL_SIGNED_PROBE_READBACK_OK_NO_DEVICE

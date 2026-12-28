@@ -1,0 +1,66 @@
+name: PF450 retained signed asset host replay
+on:
+  push:
+    branches: [research-450-signed-asset-cache]
+    paths: ['.github/workflows/research-450-signed-asset-cache-host-replay.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify exact retained host engine and signed model without rebuild
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pf450-asset-replay"
+          cd "$RUNNER_TEMP/pf450-asset-replay"
+          ulimit -c 0
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18053785984/zip > retained.zip
+          echo 'f5bc71f82fff9a50e59b32685b84674e630df0e38875e709145f7b0f573e01f6  retained.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import pathlib,zipfile,struct,hashlib
+          p=pathlib.Path
+          wanted={'guest.data','fixture.bin','pf450-asset-pins.h','model-installed/base-resource.zip','model-cert.pem','model.sig','build/qemu-x86_64'}
+          with zipfile.ZipFile('retained.zip') as z:
+              names=[n for n in z.namelist() if n in wanted or (n.startswith('report/') and not n.endswith('/'))]
+              assert wanted<=set(names) and len(names)==len(set(names)),z.namelist()
+              for n in names:
+                  q=p(n);assert '..' not in q.parts
+                  q.parent.mkdir(parents=True,exist_ok=True);q.write_bytes(z.read(n))
+          bundle=p('model-installed/base-resource.zip')
+          with zipfile.ZipFile(bundle) as z:
+              a=z.getinfo('assets/fixed-guest.data')
+              assert a.compress_type==0 and z.read(a)==p('guest.data').read_bytes()
+          raw=bytearray(bundle.read_bytes());n,e=struct.unpack_from('<HH',raw,a.header_offset+26)
+          off=a.header_offset+30+n+e;raw[off]^=1
+          p('model-installed/altered-resource.zip').write_bytes(raw)
+          assert p('pf450-asset-pins.h').read_text()=='#define PF450_ASSET_SIZE 13632\n#define PF450_ASSET_SHA "22bec939dc3424e75ce91bdd88893a174d4523dc57ea961fc7537142a43fe338"\n'
+          PY
+          echo '5027389431b0a36ac93c517e6ca178b2614936dbbada2a1c158133087f660dbc  build/qemu-x86_64' | sha256sum -c -
+          echo '22bec939dc3424e75ce91bdd88893a174d4523dc57ea961fc7537142a43fe338  guest.data' | sha256sum -c -
+          echo 'a96347fefd2c52fb6a54bca5690018d87835382ce7c220a79c55e179976c792c  fixture.bin' | sha256sum -c -
+          test "$(stat -c %s guest.data)" = 13632
+          sha256sum -c report/model-signed.sha256
+          openssl cms -verify -binary -inform DER -in model.sig -content model-installed/base-resource.zip -CAfile model-cert.pem -purpose any -out /dev/null
+          if openssl cms -verify -binary -inform DER -in model.sig -content model-installed/altered-resource.zip -CAfile model-cert.pem -purpose any -out /dev/null;then exit 1;fi
+          sudo chown root:root model-installed model-installed/base-resource.zip model-installed/altered-resource.zip
+          sudo chmod 0444 model-installed/base-resource.zip model-installed/altered-resource.zip
+          sudo chmod 0555 model-installed
+          test "$(id -u)" != 0
+          chmod 0755 build/qemu-x86_64
+          echo PF450_ASSET_RETAINED_HOST_ENGINE_AND_SIGNED_MODEL_OK_NO_RECOMPILE
+          gcc -Wall -Wextra -Werror -Wno-unused-function -O2 -fPIC -shared -I. "$GITHUB_WORKSPACE/research/pf450/signed-asset-cache/asset-slice.c" -o libasset-reader.so
+          python3 "$GITHUB_WORKSPACE/research/pf450/signed-asset-cache/host-proof.py" | tee report/evidence.txt
+          grep -qx PF450_ASSET_HOST_PROOF_COMPLETE_NO_ANDROID_APK_NO_WINE_NO_FPS report/evidence.txt
+          sha256sum -c report/model-signed.sha256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pf450-signed-asset-host-replay-report
+          path: ${{ runner.temp }}/pf450-asset-replay/report/
+          retention-days: 14

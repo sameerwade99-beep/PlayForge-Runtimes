@@ -85,8 +85,10 @@ static void kill_reap(pid_t pid,int pidfd,int *status,bool *reaped){
        cleanup after pidfd acquisition failed; never a success or continued run. */
     if(pidfd>=0){if(pidfd_send_signal(pidfd,SIGKILL,NULL,0)&&errno!=ESRCH){}}
     else if(pid>1){kill(pid,SIGKILL);}
-    int64_t end=now_ms()+2000;
-    while(now_ms()<end){
+    int64_t start=now_ms();if(start<0)return;
+    int64_t end=start+2000;
+    for(;;){
+        int64_t now=now_ms();if(now<0||now>=end)return;
         pid_t w=waitpid(pid,status,WNOHANG);
         if(w==pid){*reaped=true;return;}
         if(w<0&&errno!=EINTR)return;
@@ -125,12 +127,15 @@ struct pf_result pf450_run(const char *dir,enum pf_mode mode,int guest,int data,
     posix_spawn_file_actions_t act;posix_spawnattr_t attr;bool actok=false,attrok=false;
     char stdout_buf[CAP+1]={0},stderr_buf[CAP+1]={0};size_t used_out=0,used_err=0;
     bool sent=false;int64_t deadline=now_ms();
-    if(deadline<0)goto done;deadline+=timeout_ms;
+    if(deadline<0)goto done;
+    deadline+=timeout_ms;
     if(pipe_make(in)||pipe_make(out)||pipe_make(err))goto done;
     int input[5]={in[0],out[1],err[1],guest,data}, count=has_data?5:3;
     for(int i=0;i<count;i++){held[i]=fcntl(input[i],F_DUPFD_CLOEXEC,16);if(held[i]<0)goto done;}
-    if(posix_spawn_file_actions_init(&act))goto done;actok=true;
-    if(posix_spawnattr_init(&attr))goto done;attrok=true;
+    if(posix_spawn_file_actions_init(&act))goto done;
+    actok=true;
+    if(posix_spawnattr_init(&attr))goto done;
+    attrok=true;
     for(int i=0;i<count;i++)if(posix_spawn_file_actions_adddup2(&act,held[i],i))goto done;
 #ifdef __ANDROID__
     if(posix_spawnattr_setflags(&attr,POSIX_SPAWN_CLOEXEC_DEFAULT))goto done;

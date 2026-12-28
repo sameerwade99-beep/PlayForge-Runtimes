@@ -58,7 +58,7 @@ static int end_dents(struct pfw_session*s,unsigned role,const uint8_t*b,bool com
  wipe(t,sizeof(*t));drop(s,di);return 0;
 }
 static int cwd_set(struct pfw_session*s,unsigned role,uint32_t ni){
- struct node*n=&s->n[ni];if(!n->used||!n->linked)return X_ENOENT;if(n->kind!=PFW_DIR)return X_ENOTDIR;
+ struct node*n=&s->n[ni];if(!n->used||!n->linked)return X_ENOENT;if(n->kind!=PFW_DIR)return X_ENOTDIR;if(s->protocol==PFW_PROTOCOL_V3&&!metadata_perm(n,0100))return X_EACCES;
  if(ni==s->cwd[role])return 0;
  n->refs++;uint32_t old=s->cwd[role];s->cwd[role]=ni;s->n[old].refs--;gc(s,old);return 0;
 }

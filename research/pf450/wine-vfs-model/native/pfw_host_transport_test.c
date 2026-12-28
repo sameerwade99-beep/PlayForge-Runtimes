@@ -154,24 +154,26 @@ static void run_case(const char*self,struct pfw_verified_catalogue*cat,enum test
     assert(!close(gp[0]));
     if(t==CANCEL){assert(write(cp[1],"c",1)==1);}
     struct pfw_transport_result r=pfw_serve_fixed(s,ch,cp[0],t==POSITIVE?9:2,t==POSITIVE?4:2,t==TIMEOUT?100:5000);
-    assert(r.code==expected);
-    if(t==POSITIVE){assert(r.requests[0]==9&&r.requests[1]==4&&r.credentials[0]==9&&r.credentials[1]==4&&r.unexpected_fds==0);assert(write(gp[1],"yy",2)==2);}
-    if(t==REPLAY)assert(r.requests[0]==1&&r.credentials[0]==2);
-    if(t==ANC_FD)assert(r.unexpected_fds==1&&r.closed_fds==1);
-    if(t==ANC_MANY)assert(r.unexpected_fds>0&&r.unexpected_fds==r.closed_fds);
-    if(t==FOREIGN)assert(r.credentials[0]==0&&r.requests[0]==0);
+    bool matches=r.code==expected;
+    if(!matches){fprintf(stderr,"transport mismatch case=%s expected=%u actual=%u role=%u creds=%u,%u requests=%u,%u fds=%u/%u\n",case_names[t],expected,r.code,r.role,r.credentials[0],r.credentials[1],r.requests[0],r.requests[1],r.unexpected_fds,r.closed_fds);}
+    if(matches&&t==POSITIVE){assert(r.requests[0]==9&&r.requests[1]==4&&r.credentials[0]==9&&r.credentials[1]==4&&r.unexpected_fds==0);assert(write(gp[1],"yy",2)==2);}
+    if(matches&&t==REPLAY)assert(r.requests[0]==1&&r.credentials[0]==2);
+    if(matches&&t==ANC_FD)assert(r.unexpected_fds==1&&r.closed_fds==1);
+    if(matches&&t==ANC_MANY)assert(r.unexpected_fds>0&&r.unexpected_fds==r.closed_fds);
+    if(matches&&t==FOREIGN)assert(r.credentials[0]==0&&r.requests[0]==0);
     assert(!close(cp[0])&&!close(cp[1]));
-    for(unsigned i=0;i<2;i++){int st=reap(p[i],pidfd[i],t!=POSITIVE);if(t==POSITIVE)assert(WIFEXITED(st)&&WEXITSTATUS(st)==0);else assert((WIFSIGNALED(st)&&WTERMSIG(st)==SIGKILL)||(t==PEER_LOSS&&i==0&&WIFEXITED(st)&&WEXITSTATUS(st)==0));assert(!close(channels[i][0]));}
+    for(unsigned i=0;i<2;i++){int st=reap(p[i],pidfd[i],t!=POSITIVE||!matches);if(t==POSITIVE&&matches)assert(WIFEXITED(st)&&WEXITSTATUS(st)==0);else assert((WIFSIGNALED(st)&&WTERMSIG(st)==SIGKILL)||(t==PEER_LOSS&&i==0&&WIFEXITED(st)&&WEXITSTATUS(st)==0));assert(!close(channels[i][0]));}
     assert(!close(gp[1]));pfw_session_close(s);assert(inventory(false,false)==before);
-    printf("PF450_NATIVE_TRANSPORT %s code=%u authenticated=%u,%u requests=%u,%u unsolicited=%u closed=%u peer_pidfd_reaped=2 exact_fd_count_restored=1\n",case_names[t],r.code,r.credentials[0],r.credentials[1],r.requests[0],r.requests[1],r.unexpected_fds,r.closed_fds);fflush(stdout);
+    printf("PF450_NATIVE_TRANSPORT %s code=%u authenticated=%u,%u requests=%u,%u unsolicited=%u closed=%u peer_pidfd_reaped=2 exact_fd_count_restored=1\n",case_names[t],r.code,r.credentials[0],r.credentials[1],r.requests[0],r.requests[1],r.unexpected_fds,r.closed_fds);fflush(stdout);assert(matches);
 }
 int main(int argc,char**argv){
     if(argc==4&&!strcmp(argv[1],"--fixed-worker"))return worker((unsigned)strtoul(argv[2],NULL,10),(enum test_case)strtoul(argv[3],NULL,10));
-    assert(argc==2&&argv[0]&&strchr(argv[0],'/'));size_t cn,pn,sn,kn;
+    assert((argc==2||argc==3)&&argv[0]&&strchr(argv[0],'/'));size_t cn,pn,sn,kn;
     uint8_t*cat=readfile(argv[1],"catalogue.bin",&cn),*pack=readfile(argv[1],"pack.bin",&pn),*sig=readfile(argv[1],"catalogue.sig",&sn),*pub=readfile(argv[1],"catalogue.pub",&kn);
     assert(kn==32&&sn==64);struct pfw_verified_catalogue*c=NULL;assert(pfw_catalogue_verify(cat,cn,sig,sn,pub,pack,pn,&c));
     const enum pfw_transport_code expected[]={PFW_TRANSPORT_OK,PFW_TRANSPORT_FRAME,PFW_TRANSPORT_FRAME,PFW_TRANSPORT_OVERSIZE,PFW_TRANSPORT_FRAME,PFW_TRANSPORT_ANCILLARY,PFW_TRANSPORT_ANCILLARY,PFW_TRANSPORT_CREDENTIAL,PFW_TRANSPORT_PEER_LOST,PFW_TRANSPORT_CANCEL,PFW_TRANSPORT_TIMEOUT};
-    for(unsigned t=0;t<=TIMEOUT;t++)run_case(argv[0],c,(enum test_case)t,expected[t]);
+    unsigned first=0,last=TIMEOUT;if(argc==3){char*end=NULL;unsigned long t=strtoul(argv[2],&end,10);assert(end&&!*end&&t<=TIMEOUT);first=last=(unsigned)t;}
+    for(unsigned t=first;t<=last;t++)run_case(argv[0],c,(enum test_case)t,expected[t]);
     pfw_catalogue_close(c);free(cat);free(pack);free(sig);free(pub);
     puts("PF450_NATIVE_CREDENTIALED_TRANSPORT_TYPED_OFFSET_NEGATIVES_CANCEL_PIDFD_CLEANUP_OK_NO_GUEST_EXEC");return 0;
 }

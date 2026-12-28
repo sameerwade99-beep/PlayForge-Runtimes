@@ -34,5 +34,5 @@ static abi_long c0_worker_exec(uint64_t path,uint64_t argv,uint64_t envp){
  if(e||c0_zero(r+4,16)||!c0_zero(r+20,76))pf450_c0_stop("EXEC_FREEZE_DENIED");
  /* Parent observes exact old channel EOF, pidfd exit73 and reaps it.
   * No guest or host execve, no worker-side launch, no old peer reuse. */
- fprintf(stderr,"PF450_C0_FIXED_WRAPPER_FROZEN\\n");_exit(C0_EXIT_FROZEN);
+ fprintf(stderr,"PF450_C0_FIXED_WRAPPER_FROZEN\n");_exit(C0_EXIT_FROZEN);
 }

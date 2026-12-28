@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib, json, lzma, pathlib, re, subprocess, tarfile, zipfile, datetime, email.utils, sys
 P=pathlib.Path
 ROOT=P(sys.argv[1]);ROOT.mkdir(exist_ok=True)
-SNAP="20261228T134700Z"
+SNAP="20261114T000000Z"
 BASE="https://snapshot.ubuntu.com/ubuntu/"+SNAP+"/"
 VERSION="2.39-0ubuntu8.12"
 PACKAGE="pool/main/g/glibc/libc6_"+VERSION+"_amd64.deb"

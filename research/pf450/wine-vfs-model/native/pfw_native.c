@@ -148,7 +148,7 @@ struct waitrec{bool active,deferred;uint8_t token[16];uint16_t kind;uint32_t des
 struct lockrec{bool active;unsigned role;uint32_t node;uint64_t id;};
 struct pfw_session{
 #ifdef PFW_C0_UNIFIED_HOST
- struct c0_provider*c0;bool c0_scope,c0_fault;
+ struct c0_provider*c0;bool c0_scope,c0_fault,c0_worker_bound,c0_worker_pending;uint64_t c0_pending_node;uint8_t c0_pending_challenge[16];
 #endif
  const struct pfw_verified_catalogue*cat;bool dead;uint16_t protocol;uint64_t serial,prefix_bytes,section_bytes,desc_serial,now;uint32_t section_count,dirty,snapshots,cwd[2],role_exe[2];uint16_t umask[2];
  struct transaction tx[2];struct io_tx iotx[2];struct ipc_pair ipc[PFW_V4_PIPE_MAX+PFW_V4_STREAM_MAX];uint32_t pipe_count,stream_count,queue_bytes;struct control ctrl[PFW_V5_CONTROLS];uint32_t listener,socket_path,pending[PFW_V5_BACKLOG],pending_count;bool listening;char server_dir[PFW_PATH_CAP];struct epobj ep[PFW_V6_EPOLL_MAX];struct waitrec wait[2];struct lockrec lock;
@@ -203,6 +203,9 @@ static void clear_session(struct pfw_session*s){
     for(unsigned i=0;i<PFW_NODES_MAX;i++)if(s->n[i].used)freepages(s,&s->n[i]);
     for(unsigned i=0;i<MAX_DESC;i++)snapshot_free(s,&s->d[i]);wipe(s->tx,sizeof(s->tx));wipe(s->cwd,sizeof(s->cwd));wipe(s->role_exe,sizeof(s->role_exe));wipe(s->umask,sizeof(s->umask));
     wipe(s->n,sizeof(s->n));wipe(s->d,sizeof(s->d));wipe(s->h,sizeof(s->h));wipe(s->t,sizeof(s->t));
+#ifdef PFW_C0_UNIFIED_HOST
+    s->c0_worker_pending=false;s->c0_pending_node=0;wipe(s->c0_pending_challenge,16);
+#endif
     s->prefix_bytes=s->section_bytes=s->section_count=s->dirty=0;s->peers[0].active=s->peers[1].active=false;
 }
 bool pfw_session_create(const struct pfw_verified_catalogue*c,pfw_verified_read provider,void*trusted_state,struct pfw_session**out){
@@ -533,6 +536,7 @@ bool pfw_dispatch_frame(struct pfw_session*s,const struct pfw_authenticated_peer
     if(s->protocol==PFW_PROTOCOL_V6&&s->wait[role].active&&s->wait[role].deferred){clear_session(s);return false;}
     bool ok;
 #ifdef PFW_C0_UNIFIED_HOST
+    if(s->c0_worker_pending){clear_session(s);return false;} /* no virtual op while admission pending */
     int special=c0_dispatch_special(s,(unsigned)role,op,req+PFW_HEADER_BYTES,n-PFW_HEADER_BYTES,resp+PFW_HEADER_BYTES+PFW_RESPONSE_PREFIX,&size,&err);
     if(special)ok=special>0;else
 #endif

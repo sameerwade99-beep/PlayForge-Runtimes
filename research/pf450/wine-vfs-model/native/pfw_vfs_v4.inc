@@ -36,6 +36,7 @@ static int pair_new(struct pfw_session*s,unsigned role,bool stream,uint32_t flag
  struct ipc_pair*p=&s->ipc[ix];p->used=true;p->stream=stream;p->alive[0]=p->alive[1]=true;p->write_open[0]=p->write_open[1]=true;p->q[0].buf=one;p->q[1].buf=two;p->node[0]=ni[0];p->node[1]=ni[1];
  s->queue_bytes+=need*PFW_V4_QUEUE_BYTES;if(stream)s->stream_count++;else s->pipe_count++;
  for(unsigned i=0;i<2;i++){struct node*n=&s->n[ni[i]];*n=(struct node){.used=true,.kind=stream?PFW_VSTREAM_ENDPOINT:(i?PFW_VPIPE_WRITE:PFW_VPIPE_READ),.mode=0600,.id=s->serial++,.ipc=(uint16_t)ix,.side=(uint8_t)i};}
+ p->identity=s->n[ni[0]].id;
  int e=open_desc(s,role,ni[0],flags|(stream?PFW_O_RDWR:PFW_O_RDONLY),out);
  if(!e){e=open_desc(s,role,ni[1],flags|(stream?PFW_O_RDWR:PFW_O_WRONLY),out+16);if(e){int j=findhandle(s,role,out);uint32_t di=s->h[j].desc;wipe(&s->h[j],sizeof(s->h[j]));drop(s,di);}}
  if(e){gc(s,ni[0]);gc(s,ni[1]);wipe(out,32);}

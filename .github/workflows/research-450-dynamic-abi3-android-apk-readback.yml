@@ -1,0 +1,120 @@
+name: PF450 ABI3 exact signed distinct APK independent readback (no build or device)
+on:
+  push:
+    branches: [research-450-android-dynamic-capability]
+    paths: ['.github/workflows/research-450-dynamic-abi3-android-apk-readback.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  readback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Read exact retained raw signed APK and independently verify all bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dyn-readback";cd "$RUNNER_TEMP/dyn-readback"
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18084956203/zip > apk.zip
+          echo '2714cdb64adb2d4ed524b42c17bff1f7a163de73b8d93dde0f59dacabe7903d0  apk.zip' | sha256sum -c -
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18084107456/zip > proof.zip
+          echo 'ff571e88614a7981b138cef85262e08785d7cb3ff08714af44026b403c3d7bdc  proof.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import hashlib,pathlib,zipfile,struct,re
+          p=pathlib.Path
+          with zipfile.ZipFile("apk.zip") as z:
+              assert z.namelist()==["PF450-dynamic-abi3-research.apk"] and z.testzip() is None
+              raw=z.read(z.namelist()[0]);assert len(raw)==14418533 and hashlib.sha256(raw).hexdigest()=="e483f60c55321c2ec6216e05359fad36bda706ffe5acfdd6be560e5bb1deda97"
+              p("probe.apk").write_bytes(raw)
+          exact={
+              "lib/arm64-v8a/libpf450_dyn_engine.so":(14020320,"e13c32bcd16e15395763cc76b1d9ce7aa88121b49b16a038b9f6f9847d345c0d"),
+              "lib/arm64-v8a/libpf450_dyn_launcher.so":(13968,"076f1108f4e760c3b4882dc8fc9e07c7fb007fd77acfd04b14dea202b2be69f7"),
+              "lib/arm64-v8a/libpf450_dyn_jni.so":(40160,"2cfc5c2de03dc2c63f7a84d3ef9e9372734392e5137e10be5f549aafbb881e1a"),
+              "assets/fixed-pack.data":(278824,"bc5d95f1d68fb4aa59a1dfd881c9aa9fb172b63c723205ca4873864439db8d2e")}
+          with zipfile.ZipFile("probe.apk") as z,zipfile.ZipFile("proof.zip") as h:
+              assert z.testzip() is None and h.testzip() is None
+              required={"AndroidManifest.xml","classes.dex",*exact}
+              names={n for n in z.namelist() if not n.endswith("/")}
+              assert names in [required,required|{"resources.arsc"}],names
+              for n,(size,sha) in exact.items():
+                  b=z.read(n);assert len(b)==size and hashlib.sha256(b).hexdigest()==sha and z.getinfo(n).compress_type==zipfile.ZIP_STORED
+                  p(n.split("/")[-1]).write_bytes(b);print(n,size,sha)
+              a=z.getinfo("assets/fixed-pack.data");n,x=struct.unpack_from("<HH",raw,a.header_offset+26);off=a.header_offset+30+n+x
+              pack=z.read("assets/fixed-pack.data");assert raw[off:off+len(pack)]==pack and off==1196
+              pins=[(14360,"3086d61d440bc70945f3589dfba402637d79bcaa033cbee8bd82c7bcfce9ce94"),(14360,"bfb53749323304aeaa8fbbe52b2a01bed0d0e3e351a311a6015fcf61c9f5db1f"),(236616,"5fc0940888e9d2e1a00e66d6b1a559c36364ee867683652e1074fa576952cc3f"),(13480,"3fc0fa07a664f795f30fb0780a937c7f78cfe374572666cb4bea46799f596e3c"),(8,"9ac2197d9258257b1ae8463e4214e4cd0a578bc1517f2415928b91be4283fc48")]
+              pos=0
+              for n,sha in pins:assert hashlib.sha256(pack[pos:pos+n]).hexdigest()==sha;pos+=n
+              assert pos==len(pack)
+              launcher=z.read("lib/arm64-v8a/libpf450_dyn_launcher.so");jni=z.read("lib/arm64-v8a/libpf450_dyn_jni.so")
+              assert b"/com.playforge.pf450.dynamicresearchabi3-" in launcher and b"/com.playforge.pf450.dynamicresearch-" not in launcher
+              assert b"e13c32bcd16e15395763cc76b1d9ce7aa88121b49b16a038b9f6f9847d345c0d" in launcher
+              assert b"/com.playforge.pf450.dynamicresearchabi3-" in jni and b"/com.playforge.pf450.dynamicresearchabi3/cache/pf450-sentinel" in jni
+              assert b"/com.playforge.pf450.dynamicresearch-" not in jni and b"/com.playforge.pf450.dynamicresearch/cache/pf450-sentinel" not in jni
+              assert b"076f1108f4e760c3b4882dc8fc9e07c7fb007fd77acfd04b14dea202b2be69f7" in jni
+              assert b"allowed 0x98000 directory_bit 16" in h.read("abi3-engine-binary-proof.txt")
+              assert b"PF450_VARIANT_WRAPPERS_ONLY_LINK_AND_EXACT_ENGINE_PACK_OK" in h.read("abi3-wrapper-proof.txt")
+              assert h.read("telemetry-equivalence.txt").strip()==b"PF450_TELEMETRY_PAIRED_MAP_FD_EQUIVALENCE_AND_FIRST_FAILURE_NEGATIVES_OK"
+              d=h.read("final-gate-telemetry.diff");assert b"PF450_DYN_FINAL_GATE role=" in d and b"gate_role" in d and b"gate_code" in d
+              for line in h.read("assembly-inputs.sha256").decode().splitlines():
+                  digest,path=line.split();name="classes.dex" if path=="dex/classes.dex" else path
+                  assert hashlib.sha256(z.read(name)).hexdigest()==digest,name
+                  if name=="classes.dex":print(name,digest);p(name).write_bytes(z.read(name))
+              assert h.read("signer-pin.txt").decode().strip()=="08d840539365b2b7a6276f83f8a95ace51ee1be8aeec97ef631777b773fc1210"
+              assert h.read("retained-dynamic.txt").count(b"PF450_DYN_HOST_NEGATIVE")==6
+              assert len(re.findall(rb'^HOST_RESULT outcome=',h.read("retained-alias.txt"),re.M))==12
+              assert h.read("adapter-new.txt").strip()==b'PF450_DYNAMIC_ANDROID_ADAPTER_HOST_ALIAS_WRONG_BACKING_STALE_OFFSETS_PAGE_NX_OK'
+          print("PF450_DYNAMIC_INDEPENDENT_RAW_APK_ENGINE_WRAPPERS_PACK_COMPONENTS_OK")
+          PY
+          for f in libpf450_dyn_*.so;do readelf -W -h -l -d -s "$f" > "$f.elf";done
+          python3 - <<'PY'
+          import pathlib,re,struct
+          for b in pathlib.Path(".").glob("libpf450_dyn_*.so"):
+              t=pathlib.Path(b.name+".elf").read_text()
+              deps=sorted(set(re.findall(r"Shared library: \[([^\]]+)\]",t)))
+              assert not re.search(r'\b(RPATH|RUNPATH|TEXTREL)\b',t)
+              if b.name.endswith("_engine.so"):assert deps==["libc.so","libm.so"] and "ASharedMemory_" not in t and "/system/bin/linker64" in t
+              elif b.name.endswith("_launcher.so"):assert deps==["libc.so"] and "ASharedMemory_" not in t
+              else:
+                  assert deps==["libandroid.so","libc.so","libdl.so"] and all(x in t for x in ["ASharedMemory_create","ASharedMemory_setProt","ASharedMemory_getSize"])
+                  for suffix in ("readAsset","controls","run","pidfdState"):
+                      assert "Java_com_playforge_pf450_dynamicresearchabi3_NativeBridge_"+suffix in t
+                  assert "Java_com_playforge_pf450_dynamicresearch_NativeBridge_" not in t
+              with b.open("rb") as f:
+                  h=f.read(64);assert h[:6]==b"\x7fELF\x02\x01" and struct.unpack_from("<HH",h,16)==(3,183)
+                  off=struct.unpack_from("<Q",h,32)[0];sz,n=struct.unpack_from("<HH",h,54);assert sz==56 and 0<n<256;stack=loads=0
+                  for i in range(n):
+                      f.seek(off+i*sz);typ,flags,o,v,pa,fs,ms,a=struct.unpack("<IIQQQQQQ",f.read(56))
+                      if typ==1:loads+=1;assert flags&3!=3 and a>=16384 and o%a==v%a and fs<=ms
+                      elif typ==0x6474e551:stack+=1;assert not flags&1
+                  assert loads>=2 and stack==1
+          print("PF450_DYNAMIC_INDEPENDENT_ELF_NATIVE_NX_WX_16K_DEPENDENCIES_OK")
+          PY
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          "$bt/apksigner" verify --verbose --print-certs probe.apk | tee signer.txt
+          grep -q 'Verified using v3 scheme.*true' signer.txt
+          grep -qx 'Number of signers: 1' signer.txt
+          grep -qx 'Signer #1 certificate SHA-256 digest: 08d840539365b2b7a6276f83f8a95ace51ee1be8aeec97ef631777b773fc1210' signer.txt
+          "$bt/zipalign" -c -P 16 4 probe.apk
+          "$bt/aapt" dump badging probe.apk | tee badging.txt
+          grep -q "package: name='com.playforge.pf450.dynamicresearchabi3'" badging.txt
+          grep -q "targetSdkVersion:'36'" badging.txt
+          grep -q "sdkVersion:'34'" badging.txt
+          ! grep -q 'uses-permission:' badging.txt
+          "$bt/aapt" dump xmltree probe.apk AndroidManifest.xml | tee manifest.txt
+          grep -q 'isolatedProcess.*0xffffffff' manifest.txt
+          ! grep -q 'uses-permission' manifest.txt
+          grep -Fq 'com.playforge.pf450.dynamicresearchabi3' manifest.txt
+          for component in MainActivity ProbeService OwnerTokenService;do grep -q "$component" manifest.txt;done
+          ! grep -Eq 'E: (provider|receiver|uses-permission)' manifest.txt
+          test "$(grep -c 'E: service' manifest.txt)" = 2
+          test "$(grep -c 'E: activity ' manifest.txt)" = 1
+          test "$(grep -Ec 'android:exported.*\(type 0x12\)0x0$' manifest.txt)" = 2
+          "$bt/dexdump" -d classes.dex > dexdump.txt
+          grep -q '08d840539365b2b7a6276f83f8a95ace51ee1be8aeec97ef631777b773fc1210' dexdump.txt
+          for type in MainActivity ProbeService OwnerTokenService NativeBridge PhaseGate Protocol SignerPin;do grep -q "Lcom/playforge/pf450/dynamicresearchabi3/$type;" dexdump.txt;done
+          ! grep -Eq 'Ljava/net/|Ljava/lang/ProcessBuilder;|Ljava/lang/Runtime;|Lcom/playforge/pf450/dynamicresearch/' dexdump.txt
+          for suffix in PROBE RESULT TOKEN;do grep -Fq "com.playforge.pf450.dynamicresearchabi3.$suffix" dexdump.txt;done
+          grep -Fq 'PF450_DYN_FINAL_GATE role=' dexdump.txt
+          echo PF450_DYNAMIC_INDEPENDENT_SIGNED_APK_OK_NO_BUILD_NO_DEVICE

@@ -64,6 +64,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/pf450-lifecycle"
           test "$(grep -c PF450_NATIVE_HOST_LIFECYCLE_PROOF_COMPLETE_NO_ANDROID_BINDER_OR_APK report/host-lifecycle.txt)" = 1
+          grep -qx PF450_NATIVE_EXACT_PIDFD_OBSERVER_HOST_OK report/host-lifecycle.txt
           src="$GITHUB_WORKSPACE/research/pf450/lifecycle"
           ndk="$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin"
           cc="$ndk/aarch64-linux-android34-clang"

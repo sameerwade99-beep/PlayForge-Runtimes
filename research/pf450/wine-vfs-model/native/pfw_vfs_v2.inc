@@ -91,7 +91,7 @@ static bool operation_v2(struct pfw_session*s,unsigned role,uint16_t op,const ui
    d->append=(flags&PFW_O_APPEND)!=0;d->nonblock=(flags&PFW_V2_O_NONBLOCK)!=0;}break;
  case PFW_V2_DUP_REPLACE:
    if(n!=32)return false;h=findhandle(s,role,b);j=findhandle(s,role,b+16);if(h<0||j<0){e=X_EBADF;break;}
-   di=s->h[h].desc;if((!regular_dir(&s->n[s->d[di].node])&&!(s->protocol==PFW_PROTOCOL_V4&&ipc_kind(s->n[s->d[di].node].kind)))||(!regular_dir(&s->n[s->d[s->h[j].desc].node])&&!(s->protocol==PFW_PROTOCOL_V4&&ipc_kind(s->n[s->d[s->h[j].desc].node].kind)))){e=X_EINVAL;break;}
+   di=s->h[h].desc;if((!regular_dir(&s->n[s->d[di].node])&&!(s->protocol>=PFW_PROTOCOL_V4&&ipc_kind(s->n[s->d[di].node].kind)))||(!regular_dir(&s->n[s->d[s->h[j].desc].node])&&!(s->protocol>=PFW_PROTOCOL_V4&&ipc_kind(s->n[s->d[s->h[j].desc].node].kind)))){e=X_EINVAL;break;}
    if(h==j){memcpy(out,s->h[h].token,16);*sz=16;break;}
    if(desc_pending(s,s->h[j].desc)||io_pending(s,s->h[j].desc)){e=PFW_V2_BUSY;break;}
    /* reserve unique fresh token before any mutation; reuse exact target slot behind atomic actor. */

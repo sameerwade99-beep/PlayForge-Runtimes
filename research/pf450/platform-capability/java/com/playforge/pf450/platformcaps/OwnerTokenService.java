@@ -1,4 +1,4 @@
-package com.playforge.pf450.platformcaps;
+package com.playforge.pf450.platformtelemetry;
 import android.app.Service;
 import android.content.Intent;
 import android.os.*;

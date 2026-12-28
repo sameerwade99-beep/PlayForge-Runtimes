@@ -59,13 +59,26 @@ fail:
  if(close(fd)&&!e)e=negerr();d->fd=-1;return e?e:EIO;
 }
 int c0_create(struct c0_provider **out){
- if(!out)return EINVAL;*out=NULL;int dir=open("/dev/shm",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+ if(!out)return EINVAL;*out=NULL;
+#ifdef C0_TEST_PRIVATE_MOUNT
+ /* Compile-time trusted research harness only; no runtime guest path. */
+ if(!getuid()||getuid()!=geteuid()||getgid()!=getegid())return EACCES;
+ int dir=open(C0_TEST_PRIVATE_MOUNT,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+#else
+ int dir=open("/dev/shm",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+#endif
  if(dir<0){printf("PF450_C0_PREFLIGHT_BLOCKED errno=%d\n",errno);return negerr();}
  struct statfs f;struct statvfs v;bool tmpfs=!fstatfs(dir,&f)&&f.f_type==(long)TMPFS_MAGIC;
  bool statgood=!fstatvfs(dir,&v),nx=statgood&&(v.f_flag&ST_NOEXEC);
  bool rw=statgood&&!(v.f_flag&ST_RDONLY)&&!faccessat(dir,".",W_OK|X_OK,AT_EACCESS);
  printf("PF450_C0_PREFLIGHT tmpfs=%d noexec=%d writable=%d\n",tmpfs,nx,rw);
  if(!tmpfs||!nx||!rw){close(dir);return EACCES;}
+#ifdef C0_TEST_PRIVATE_MOUNT
+ struct stat ds;
+ bool private_mount=!fstat(dir,&ds)&&S_ISDIR(ds.st_mode)&&ds.st_uid==geteuid()&&ds.st_gid==getegid()&&(ds.st_mode&07777)==0700&&(v.f_flag&ST_NOSUID)&&(v.f_flag&ST_NODEV);
+ printf("PF450_C0_PRIVATE_TEST_MOUNT owner_mode_flags_ok=%d\n",private_mount);
+ if(!private_mount){close(dir);return EACCES;}
+#endif
  struct c0_provider*p=calloc(1,sizeof(*p));if(!p){close(dir);return ENOMEM;}
  p->d[0].fd=p->d[1].fd=p->d[0].worker_fd=p->d[1].worker_fd=-1;
  int e=backing_new(dir,C0_D0,&p->d[0],0);if(!e)e=backing_new(dir,C0_D1,&p->d[1],1);

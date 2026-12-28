@@ -1,0 +1,185 @@
+name: PF450 host-only fixed sealed descriptor proof (no Android APK)
+on:
+  push:
+    branches: [research-450-qemu-linux-user]
+    paths: ['.github/workflows/research-450-qemu-linux-user-fixed-fd.yml']
+permissions:
+  contents: read
+jobs:
+  host-fixed-fd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile pinned QEMU fixed research target and synthetic guest
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pf450-host/report"
+          cd "$RUNNER_TEMP/pf450-host"
+          ulimit -c 0
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc make ninja-build pkg-config libglib2.0-dev libpixman-1-dev libffi-dev python3-venv gettext
+          python3 -m venv meson-env
+          meson-env/bin/pip install 'meson==1.8.5'
+          export PATH="$PWD/meson-env/bin:$PATH"
+          curl -fL --retry 3 https://download.qemu.org/qemu-11.1.4.tar.xz -o qemu-11.1.4.tar.xz
+          echo '2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458  qemu-11.1.4.tar.xz' | sha256sum -c -
+          test "$(stat -c %s qemu-11.1.4.tar.xz)" = 141844288
+          tar -xJf qemu-11.1.4.tar.xz
+          cd qemu-11.1.4
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("linux-user/mmap.c")
+          s = p.read_text()
+          needle = """return (prot & (PROT_READ | PROT_WRITE)) |
+                     (prot & PROT_EXEC ? PROT_READ : 0);"""
+          assert s.count(needle) == 1, "Unexpected upstream guest/host mapping separation"
+          # Retain the upstream guest permission model, do not replace it.
+          p = Path("linux-user/main.c")
+          s = p.read_text()
+          old = """        ac->init_machine(accel, NULL);"""
+          new = """        /* Research user-mode target: require upstream split-WX, no RWX fallback. */
+                  object_property_set_bool(OBJECT(accel), "split-wx",
+                                           true, &error_abort);
+                  ac->init_machine(accel, NULL);"""
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, new))
+          p = Path("tcg/region.c")
+          s = p.read_text()
+          old = """    buf_rw = qemu_memfd_alloc("tcg-jit", size, 0, &fd, errp);
+              if (buf_rw == NULL) {
+                  goto fail;
+              }"""
+          new = """    /* Research user-mode target: genuine translated-code cache only.
+               * Require the ordinary kernel memfd allocation; never fall back to an
+               * executable mapping of a temporary on-disk file. Kernel denial is fatal. */
+              fd = qemu_memfd_create("tcg-jit", size, false, 0, 0, errp);
+              if (fd < 0) {
+                  goto fail;
+              }
+              buf_rw = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+              if (buf_rw == MAP_FAILED) {
+                  buf_rw = NULL;
+                  error_setg_errno(errp, errno, "failed to map JIT writable cache");
+                  goto fail;
+              }"""
+          assert s.count(old) == 1
+          s = s.replace(old, new)
+          assert "if (splitwx > 0) {" in s and "return -1;" in s
+          p.write_text(s)
+          print("PF450_PINNED_GUEST_HOST_PERMISSIONS_AND_FAIL_CLOSED_SPLIT_WX_SOURCE_OK")
+          PY
+          # Add fixed-source capability gate; this is a separate host-only executable.
+          cp "$GITHUB_WORKSPACE/research/pf450/fixed-fd-guest.c" ../guest.c
+          gcc -static -O2 -Wall -Wextra -Werror -fno-pie -no-pie ../guest.c -o ../guest
+          python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+          b=bytes([0xb8,42,0,0,0,0xc3])+bytes(4090)
+          Path("../fixture.bin").write_bytes(b)
+          g=Path("../guest").read_bytes()
+          assert g[:6]==b"\x7fELF\x02\x01"
+          for tag,v in [("GUEST",g),("DATA",b)]:
+              assert 0<len(v)<2_000_000
+          Path("linux-user/pf450-fixed-pins.h").write_text("".join("#define PF450_%s_SIZE %d\n#define PF450_%s_SHA \"%s\"\n"%(name,len(v),name,hashlib.sha256(v).hexdigest()) for name,v in [("GUEST",g),("DATA",b)]))
+          PY
+          cp "$GITHUB_WORKSPACE/research/pf450/fixed-fd-gate.inc" linux-user/
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("linux-user/main.c")
+          s=p.read_text()
+          old="int main(int argc, char **argv, char **envp)"
+          assert s.count(old)==1
+          s=s.replace(old,'#include "pf450-fixed-fd-gate.inc"\n\n'+old)
+          old="    bool preserve_argv0;\n\n    error_init(argv[0]);"
+          new="""    bool preserve_argv0;
+              bool fixed_data = pf450_fixed_start(argc, argv, envp);
+              char *fixed_argv[] = {argv[0], (char *)"pf450-guest-data",
+                                    NULL, NULL};
+              if (fixed_data) {
+                  fixed_argv[2] = !strcmp(argv[1], "--pf450-fixed-positive") ?
+                                  (char *)"positive" : (char *)"nx";
+                  argc = 3;
+                  argv = fixed_argv;
+              }
+
+              error_init(argv[0]);"""
+          assert s.count(old)==1
+          s=s.replace(old,new)
+          old="""    errno = 0;
+              execfd = qemu_getauxval(AT_EXECFD);
+              if (errno != 0) {
+                  execfd = open(exec_path, O_RDONLY);
+                  if (execfd < 0) {
+                      printf("Error while loading %s: %s\\n", exec_path, strerror(errno));
+                      exit(EXIT_FAILURE);
+                  }
+              }
+
+              /* Resolve executable file name to full path name */
+              /* Keep how we started the program in exec_path, e.g. "./my_program" */
+              /* Store real path in real_exec_path, e.g. "/usr/local/bin/my_program" */
+              if (!realpath(exec_path, real_exec_path)) {
+                  printf("Could not resolve %s\\n", exec_path);
+              }"""
+          new="""    /* Fixed host-only research executable. No source path reopen, no
+               * generic guest path mode and no forged kernel auxiliary vector. */
+              if (!fixed_data) {
+                  abort(); /* exact --version exits during parse_args */
+              }
+              execfd = 3;
+              g_strlcpy(real_exec_path, "pf450-guest-data", sizeof(real_exec_path));"""
+          assert s.count(old)==1
+          s=s.replace(old,new)
+          old="    preserve_argv0 = !!(qemu_getauxval(AT_FLAGS) & AT_FLAGS_PRESERVE_ARGV0);"
+          assert s.count(old)==1
+          s=s.replace(old,"    preserve_argv0 = false;")
+          p.write_text(s)
+          p=Path("linux-user/linuxload.c")
+          s=p.read_text()
+          old='static int prepare_binprm(struct linux_binprm *bprm)'
+          assert s.count(old)==1
+          s=s.replace(old,'extern bool pf450_claim_fixed_guest_mode(int fd);\n\n'+old)
+          old="""    if (!(mode & 0111)) {   /* Must have at least one execute bit set */
+                  return -EACCES;
+              }"""
+          new="""    if (!(mode & 0111)) {
+                  /* The only exception is the one-time compile-time-pinned synthetic
+                   * guest object, a sealed nonexecuting data FD. Its logical guest
+                   * X mode is predefined; host inode mode/permissions stay 0400. */
+                  if (!pf450_claim_fixed_guest_mode(bprm->src.fd)) {
+                      return -EACCES;
+                  }
+              }"""
+          assert s.count(old)==1
+          s=s.replace(old,new)
+          p.write_text(s)
+          print("PF450_FD_FIXED_SOURCE_SCOPE_OK")
+          PY
+          cd ..
+          mkdir build
+          cd build
+          ../qemu-11.1.4/configure --target-list=x86_64-linux-user --without-default-features --enable-tcg --disable-tcg-interpreter --disable-docs --disable-werror 2>&1 | tee ../report/configure.log
+          ninja -j2 qemu-x86_64 > ../report/build.log 2>&1 || { tail -n 100 ../report/build.log; exit 1; }
+          grep -F 'tcg/tcg.c' compile_commands.json >/dev/null
+          ! grep -F 'tcg/tci.c' compile_commands.json >/dev/null
+          cd ..
+          # Retain fixed input identity and corresponding patch copies.
+          cp qemu-11.1.4/linux-user/pf450-fixed-pins.h report/
+          sha256sum guest fixture.bin build/qemu-x86_64 | tee report/fixture-and-engine-sha256.txt
+      - name: Prove guest RX SMC NX and sealed descriptor fail-closed contract
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-host"
+          python3 "$GITHUB_WORKSPACE/research/pf450/fixed-fd-host-proof.py" | tee report/evidence.txt
+      - name: Retain host-only proof, fixed source and pins
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pf450-host-fixed-fd-proof
+          path: |
+            ${{ runner.temp }}/pf450-host/report/
+            ${{ runner.temp }}/pf450-host/guest.c
+            ${{ runner.temp }}/pf450-host/guest
+            ${{ runner.temp }}/pf450-host/fixture.bin
+          retention-days: 14

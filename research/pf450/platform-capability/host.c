@@ -13,5 +13,7 @@ int main(int argc,char **argv){
     int mode=atoi(argv[1]),c[2];if(pipe2(c,O_CLOEXEC))return 65;ctl=c[1];
     struct result r=platform_run(PF_HOST_NATIVE_DIR,c[0],mode!=0,mode==4?1200:5000,test_obs,&mode);
     cf(&ctl);cf(&c[0]);printf("HOST_RESULT outcome=%d stage=%d errno=%d pids=%d,%d status=%d,%d reap=%d,%d eof=%d,%d maps=%d,%d closed=%d\n",r.outcome,r.stage,r.error,r.pid[0],r.pid[1],r.status[0],r.status[1],r.reaped[0],r.reaped[1],r.eof[0],r.eof[1],r.maps[0],r.maps[1],r.closed);
+    if(mode==6)return !(r.outcome==6&&r.stage==ST_RX&&r.error==0&&r.pid[0]==-1&&r.pid[1]==-1&&r.closed);
+    if(mode==5)return !(r.outcome==BLOCKED&&r.reaped[0]&&r.reaped[1]&&!r.maps[0]&&!r.maps[1]&&r.closed);
     return r.outcome==mode&&r.closed&&r.reaped[0]&&r.reaped[1]&&r.maps[0]&&r.maps[1]&&(mode==0?(r.status[0]==0&&r.status[1]==0&&r.eof[0]&&r.eof[1]):(r.status[0]==9&&r.status[1]==9&&!r.eof[0]&&!r.eof[1]))?0:1;
 }

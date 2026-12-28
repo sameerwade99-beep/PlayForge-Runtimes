@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.playforge.pf450.platformcaps" android:versionCode="1" android:versionName="PF450-research-1">
+    package="com.playforge.pf450.platformtelemetry" android:versionCode="1" android:versionName="PF450-research-1">
     <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="36"/>
-    <application android:label="PF450 Platform Capabilities" android:allowBackup="false"
+    <application android:label="PF450 Platform Telemetry" android:allowBackup="false"
         android:debuggable="false" android:extractNativeLibs="true"
         android:usesCleartextTraffic="false" android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">

@@ -50,7 +50,7 @@ def authenticate_snapshot(pocket):
     now=datetime.datetime.strptime(SNAP,"%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc)
     assert email.utils.parsedate_to_datetime(meta["Date"])<=now
     if "Valid-Until" in meta:assert now<=email.utils.parsedate_to_datetime(meta["Valid-Until"])
-    sha_section=content.split("\nSHA256:\n",1)[1].split("\n",1)[0] if False else content.split("\nSHA256:\n",1)[1]
+    sha_section=content.split("\nSHA256:\n",1)[1]
     entries=[]
     for line in sha_section.splitlines():
         if not line.startswith(" "):break

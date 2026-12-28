@@ -45,7 +45,7 @@ static inline int c0_affinity_set(unsigned role,uint64_t pid,size_t cap,const ui
  return C0_POLICY_OK; /* unchanged logical mask, no physical scheduling */
 }
 static inline int c0_priority_set(unsigned role,uint64_t which,uint64_t who,int64_t nice){
- if(which||!c0_virtual_pid_valid(role,who))return C0_POLICY_ESRCH;
+ if(which)return C0_POLICY_EINVAL;if(!c0_virtual_pid_valid(role,who))return C0_POLICY_ESRCH;
  if(nice==0)return C0_POLICY_OK;return C0_POLICY_EACCES; /* no native priority change */
 }
 #endif

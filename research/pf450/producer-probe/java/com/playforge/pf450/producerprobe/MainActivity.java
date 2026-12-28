@@ -39,7 +39,7 @@ public final class MainActivity extends Activity {
         }
     }
     private void probe(){
-        log("PF450_PRODUCER_POLICY_RESEARCH_ONLY targetSdk="+getApplicationInfo().targetSdkVersion+" distinct_package=true isolated=false no_mmap=true no_guest_exec=true no_qemu=true no_binder_transfer=true");
+        log("PF450_PRODUCER_POLICY_RESEARCH_ONLY targetSdk="+getApplicationInfo().targetSdkVersion+" distinct_package=true isolated=false no_payload_mmap=true no_guest_exec=true no_qemu=true no_binder_transfer=true");
         boolean ok=false;
         try{
             if(getApplicationInfo().targetSdkVersion!=36||Process.isIsolated())throw new IOException("producer identity");

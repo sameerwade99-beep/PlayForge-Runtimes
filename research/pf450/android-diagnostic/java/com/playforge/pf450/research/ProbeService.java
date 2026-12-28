@@ -9,7 +9,7 @@ import java.io.IOException;
 public final class ProbeService extends Service {
     private final Object lock=new Object();
     private State active;
-    private long lastToken;
+    private final java.util.HashSet<Long> consumed=new java.util.HashSet<>();
     private final class State {
         final long token;final int phase;final ParcelFileDescriptor guest,data,controlRead;
         final IBinder owner,cb;ParcelFileDescriptor controlWrite;IBinder.DeathRecipient death;
@@ -36,10 +36,10 @@ public final class ProbeService extends Service {
     private void start(long token,int phase,ParcelFileDescriptor g,ParcelFileDescriptor d,IBinder owner,IBinder cb)throws IOException,RemoteException{
         State s;
         synchronized(lock){
-            Protocol.require(active==null&&token>0&&token!=lastToken&&phase>=Protocol.VERSION&&phase<=Protocol.SERVICE_DEATH);
+            Protocol.require(active==null&&token>0&&!consumed.contains(token)&&consumed.size()<7&&phase>=Protocol.VERSION&&phase<=Protocol.SERVICE_DEATH);
             Protocol.require(owner!=null&&cb!=null&&((phase==Protocol.VERSION&&g==null&&d==null)||(phase!=Protocol.VERSION&&g!=null&&d!=null)));
             ParcelFileDescriptor[] pipe=ParcelFileDescriptor.createPipe();
-            s=new State(token,phase,g,d,owner,cb,pipe);active=s;lastToken=token;
+            s=new State(token,phase,g,d,owner,cb,pipe);active=s;consumed.add(token);
             s.death=()->endControl(s,false);
             try{s.owner.linkToDeath(s.death,0);}
             catch(RemoteException e){active=null;closeOne(pipe[0]);closeOne(pipe[1]);throw e;}
@@ -61,7 +61,7 @@ public final class ProbeService extends Service {
             Protocol.call(s.cb,Protocol.CALLBACK,Protocol.PAUSED,p->{p.writeLong(s.token);p.writeInt(pid);p.writeTypedObject(send,0);});
             return true;
         }catch(IOException|RemoteException|RuntimeException e){return false;}
-        finally{if(!closeOne(duplicate))s.closeOk=false;}
+        finally{synchronized(lock){if(!closeOne(duplicate))s.closeOk=false;}}
     }
     private void work(State s){
         int[] result={5,-1,0,0,0,-1,0};

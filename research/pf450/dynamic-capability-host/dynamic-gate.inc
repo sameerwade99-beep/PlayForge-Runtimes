@@ -8,6 +8,7 @@
 #include <sys/mman.h>
 #include <stdatomic.h>
 #include <sys/prctl.h>
+#include <signal.h>
 int pf450_role;
 uint8_t *pf450_pack;
 uint64_t pf450_peer_pid,pf450_peer_uid,pf450_pipe_dev,pf450_pipe_ino,pf450_sock_dev,pf450_sock_ino;
@@ -28,7 +29,8 @@ static bool inventory(int end){
         if(n==own)continue;
         if(n>end||(seen&(1u<<n))){ok=false;break;}seen|=1u<<n;errno=0;
     }
-    if(errno)ok=false;if(closedir(d))ok=false;
+    if(errno)ok=false;
+    if(closedir(d))ok=false;
     return ok&&seen==((1u<<(end+1))-1);
 }
 static void exact_read(void *data,size_t length){
@@ -51,6 +53,7 @@ static uint8_t *pf450_dyn_start(int argc,char **argv,char **envp,size_t *length)
     pf450_role=version?0:(!strcmp(argv[1],"--pf450-dyn-client")?1:2);
     if(!inventory(version?2:pf450_role==1?9:5)||!fifo(0,O_RDONLY)||!fifo(1,O_WRONLY)||!fifo(2,O_WRONLY))die_cap("INVENTORY");
     if(version)return NULL;
+    int ps=0;if(prctl(PR_GET_PDEATHSIG,&ps,0,0,0)||ps!=SIGKILL||prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1)die_cap("LIFETIME");
     if(!fifo(3,O_RDONLY)||!unix_stream(4))die_cap("PEER");
     struct stat st;int fl=fcntl(5,F_GETFL);
     if(fl<0||(fl&O_ACCMODE)!=O_RDWR||fstat(5,&st)||!S_ISREG(st.st_mode)||st.st_size!=8192||

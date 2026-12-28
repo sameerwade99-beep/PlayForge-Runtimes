@@ -143,11 +143,12 @@ static void run_case(const char*self,struct pfw_verified_catalogue*cat,enum test
     for(unsigned i=0;i<2;i++){assert(!socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,channels[i]));assert(pfw_enable_credentials(channels[i][0])&&pfw_enable_credentials(channels[i][1]));}
     assert(!pipe2(tp,O_CLOEXEC)&&!pipe2(ap,O_CLOEXEC)&&!pipe2(gp,O_CLOEXEC)&&!pipe2(cp,O_CLOEXEC)&&!pipe2(ep,O_CLOEXEC));
     pid_t p[2];int pidfd[2];struct pfw_channel ch[2];
+    for(unsigned i=0;i<2;i++)assert(pfw_prepare_channel(channels[i][0],&ch[i]));
     for(unsigned i=0;i<2;i++){
         int fd[]={channels[i][1],tp[i?0:1],ap[i?1:0],gp[0],ep[0]};
         unsigned count=i==0&&(t==ANC_FD||t==ANC_MANY)?5:4;
         p[i]=spawn_worker(self,i,t,fd,count);pidfd[i]=(int)syscall(SYS_pidfd_open,p[i],0);assert(pidfd[i]>=0);
-        ch[i]=(struct pfw_channel){channels[i][0],{p[i],getuid(),getgid()},pfw_test_peer(s,i)};assert(ch[i].peer);
+        ch[i].expected=(struct pfw_kernel_peer){p[i],getuid(),getgid()};ch[i].peer=pfw_test_peer(s,i);assert(ch[i].peer);
     }
     if(t==FOREIGN){seq=1;size_t n=makeframe(PFW_CLOSE,zeros,16);assert(pfw_send_packet(channels[0][1],req,n));}
     for(unsigned i=0;i<2;i++){assert(!close(channels[i][1])&&!close(tp[i])&&!close(ap[i])&&!close(ep[i]));}

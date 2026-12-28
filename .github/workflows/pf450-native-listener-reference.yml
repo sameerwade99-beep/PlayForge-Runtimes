@@ -1,0 +1,26 @@
+name: PF450 fixed synthetic UNIX listener reference only
+on:
+  push:
+    branches: [research-450-wine-vfs-model]
+    paths: ['.github/workflows/pf450-native-listener-reference.yml']
+permissions:
+  contents: read
+concurrency:
+  group: pf450-native-listener-reference
+  cancel-in-progress: false
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: One fixed synthetic listener in private offline namespace, unprivileged
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo unshare --net --mount --pid --fork -- bash -euo pipefail -c '
+            mount --make-rprivate /
+            test -z "$(ip -4 route show)"
+            test "$(ip -o link show | wc -l)" = 1
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs /usr/bin/python3 "$3" listener
+          ' sh "$(id -u)" "$(id -g)" "$PWD/research/pf450/wine-vfs-model/native/native_ancillary_reference.py"

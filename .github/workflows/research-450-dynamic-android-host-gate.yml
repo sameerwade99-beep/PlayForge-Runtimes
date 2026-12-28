@@ -1,0 +1,71 @@
+name: PF450 Android dynamic adapter source and host-only gate
+on:
+  push:
+    branches: [research-450-android-dynamic-capability]
+    paths: ['.github/workflows/research-450-dynamic-android-host-gate.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore exact original dynamic proof and alias gate (no rebuild)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dynamic-adapter/report";cd "$RUNNER_TEMP/dynamic-adapter"
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18055719078/zip > dynamic.zip
+          echo 'd46245978febb0fa75a63ffb6576b614d7484dc957f352dbd844c2541fabe5a8  dynamic.zip' | sha256sum -c -
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18057522805/zip > lifecycle.zip
+          echo 'cedc8d71502c5d63275daf00f30448c4395e36fcb01b7308444fb0c2b73b80da  lifecycle.zip' | sha256sum -c -
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18079864999/zip > alias.zip
+          echo '79025d4e7ae8beb0e0ee1dd5357af5138fce72be6e6d7fcccc3f41bdac35b1bc  alias.zip' | sha256sum -c -
+          python3 - "$GITHUB_WORKSPACE" <<'PY'
+          import hashlib,pathlib,zipfile,sys,re
+          root=pathlib.Path(sys.argv[1]);d=root/'research/pf450/dynamic-capability-android';h=root/'research/pf450/dynamic-capability-host'
+          with zipfile.ZipFile("dynamic.zip") as z:
+              assert z.testzip() is None
+              pins=z.read("pf450-dynamic-pins.h");assert pins==(d/'pf450-dynamic-pins.h').read_bytes()
+              sizes=[14360,14360,236616,13480,8];names=['client','server','interpreter','libpf450caps.so','data']
+              parts=[z.read(k) for k in names];assert [len(b) for b in parts]==sizes
+              for name,b in zip(names,parts):
+                  x=hashlib.sha256(b).hexdigest();assert x.encode() in pins,(name,x)
+              pack=z.read("pack.bin");assert pack==b''.join(parts) and len(pack)==278824 and hashlib.sha256(pack).hexdigest()=='bc5d95f1d68fb4aa59a1dfd881c9aa9fb172b63c723205ca4873864439db8d2e'
+              e=z.read("report/evidence.txt");assert e.count(b'PF450_DYN_HOST_NEGATIVE')==6
+              for marker in [b'positive REAPED_AND_EOF [0, 0]',b'nx REAPED_AND_EOF [-11, 0]',b'cancel REAPED_AND_EOF [-9, -9]',b'PF450_DYN_HOST_COMPLETE_NO_ANDROID_NO_WINE_NO_FPS']:assert marker in e
+              pathlib.Path("report/retained-dynamic.txt").write_bytes(e);pathlib.Path("report/patched-source.sha256").write_bytes(z.read("report/patched-source.sha256"))
+          with zipfile.ZipFile("alias.zip") as z:
+              assert z.testzip() is None;t=z.read("host.txt")
+              assert len(re.findall(rb'^HOST_RESULT outcome=',t,re.M))==12 and t.count(b'HOST_ALIAS alias=1 child_rx=1,1 api_before=8192 api_after=8192')==4
+              assert b'PF450_PLATFORM_HOST_PAIR_AND_INERT_RX_TERMINAL_GATES_OK' in t
+              pathlib.Path("report/retained-alias.txt").write_bytes(t)
+          with zipfile.ZipFile("lifecycle.zip") as z:
+              assert z.testzip() is None
+              texts=[z.read(n) for n in z.namelist() if n.endswith('.txt')]
+              assert texts and any(b'PF450_DYN_HOST' in b or b'PF450_DYN_SUPERVISOR' in b for b in texts)
+          assert hashlib.sha256((h/'capability-syscalls.inc').read_bytes()).hexdigest()=='c8a76a7836109b5b55cd470a84ac66bb5c17406ef6666ee7443e2dc74415ea57'
+          assert hashlib.sha256((h/'fd-abi.h').read_bytes()).hexdigest()=='556ae28691f9d04189f2fcc00894ce6c96be2b73f3f6201ac355cff19e3116f7'
+          print('PF450_DYNAMIC_RETAINED_EXACT_PACK_HOST_TYPED_BOUNDARY_ALIAS_12_GATES_OK')
+          PY
+      - name: Build only new host adapter helper and exercise actual noexec data maps
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/dynamic-adapter"
+          src="$GITHUB_WORKSPACE/research/pf450/dynamic-capability-android"
+          cc -Wall -Wextra -Werror -Wno-unused-function -Wno-misleading-indentation -O2 "$src/alias-protocol-test.c" -o alias-helper
+          sudo mount -t tmpfs -o noexec,nosuid,nodev,mode=1777,size=4m tmpfs /dev/shm
+          trap 'sudo umount /dev/shm' EXIT
+          ./alias-helper | tee report/adapter-new.txt
+          grep -qx PF450_DYNAMIC_ANDROID_ADAPTER_HOST_ALIAS_WRONG_BACKING_STALE_OFFSETS_PAGE_NX_OK report/adapter-new.txt
+          cd "$src"
+          sha256sum *.c *.h *.inc java/com/playforge/pf450/dynamicresearch/*.java AndroidManifest.xml SOURCE-REVIEW.md > "$RUNNER_TEMP/dynamic-adapter/report/adapter-source.sha256"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pf450-dynamic-android-adapter-host-gate
+          path: ${{ runner.temp }}/dynamic-adapter/report/
+          if-no-files-found: error

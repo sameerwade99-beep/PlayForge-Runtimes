@@ -40,6 +40,9 @@ static inline bool pf450_guest_open_is_directory(uint64_t flags)
 #include <stdbool.h>
 #include <stdint.h>
 #include <fcntl.h>
+typedef int64_t abi_long, abi_llong;
+typedef int16_t abi_short;
+typedef int32_t abi_int;
 #include "target_fcntl.h"
 ''' + header + '''
 #ifdef __ANDROID__

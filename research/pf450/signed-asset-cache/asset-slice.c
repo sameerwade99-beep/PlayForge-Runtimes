@@ -34,8 +34,9 @@ static bool immutable_source(const struct stat *s){
 int pf450_read_fixed_asset(int fd,uint64_t offset,uint64_t length,
                            const struct pf_asset_identity *identity,
                            unsigned char *out,size_t capacity){
-    if(!out||capacity!=PF450_ASSET_SIZE||!identity||length!=PF450_ASSET_SIZE){errno=EINVAL;return -1;}
+    if(!out||capacity!=PF450_ASSET_SIZE){errno=EINVAL;return -1;}
     memset(out,0,capacity);
+    if(!identity||length!=PF450_ASSET_SIZE){errno=EINVAL;return -1;}
     int flags=fcntl(fd,F_GETFL);
     if(flags<0)return -1;
     if((flags&O_ACCMODE)!=O_RDONLY

@@ -57,13 +57,13 @@ static int c0_path_dir(uint8_t*out,abi_long dir,const uint8_t*path){
  const uint8_t*t=c0_fd(dir);if(!t)return TARGET_EBADF;memcpy(out,t,16);return 0;
 }
 static abi_long c0_vfs_open(abi_long dir,uint64_t path,abi_long flags,abi_long mode){
- c0_fd_init();int f,m;if(!c0_x86_int(flags,&f)||!c0_x86_int(mode,&m))return -TARGET_EINVAL;
+ c0_fd_init();int f,m=0;if(!c0_x86_int(flags,&f)||((f&PFW_O_CREAT)&&!c0_x86_int(mode,&m)))return -TARGET_EINVAL;
  if((uint32_t)f&~(PFW_X86_OPEN_ALLOWED|PFW_V2_O_NONBLOCK)||(f&3)==3)return -TARGET_EINVAL;
  if((f&PFW_O_CREAT)&&((uint32_t)m&~0777u))return -TARGET_EINVAL;
  int fd=pfw_fd_free(&c0_fds);if(fd<0)return -TARGET_EMFILE;
- uint8_t r[24+2+PFW_PATH_MAX],t[16];size_t z,n;int e=c0_path(path,r+24,&z);if(e)return -e;
- e=c0_path_dir(r,dir,r+24);if(e)return -e;c0_p32(r+16,(uint32_t)f);c0_p32(r+20,(f&PFW_O_CREAT)?(uint32_t)m:0);
- e=c0_vfs_rpc(PFW_V3_OPEN_MODE,r,24+z,t,sizeof(t),&n);if(e)return -e;
+ uint8_t r[24+2+PFW_PATH_MAX],t[16];size_t z,n,at=(f&PFW_O_CREAT)?24:20;int e=c0_path(path,r+at,&z);if(e)return -e;
+ e=c0_path_dir(r,dir,r+at);if(e)return -e;c0_p32(r+16,(uint32_t)f);if(at==24)c0_p32(r+20,(uint32_t)m);
+ e=c0_vfs_rpc(at==24?PFW_V3_OPEN_MODE:PFW_OPENAT,r,at+z,t,sizeof(t),&n);if(e)return -e;
  if(n!=16||!pfw_fd_install(&c0_fds,fd,t))pf450_c0_stop("VFS_OPEN_REPLY");
  return fd;
 }

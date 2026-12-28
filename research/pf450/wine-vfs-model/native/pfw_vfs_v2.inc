@@ -35,7 +35,7 @@ static int prep_dents(struct pfw_session*s,unsigned role,const uint8_t*b,uint8_t
  struct desc*d;int e=getdesc(s,role,b,&d);if(e)return e;
  if(s->n[d->node].kind!=PFW_DIR)return X_ENOTDIR;
  uint32_t di=(uint32_t)(d-s->d),budget=u32(b+16);if(budget>PFW_V2_DENTS_DATA_MAX)return X_EINVAL;
- if(s->tx[role].active||desc_pending(s,di))return PFW_V2_BUSY;
+ if(s->tx[role].active||s->iotx[role].active||desc_pending(s,di))return PFW_V2_BUSY;
  if(!d->snapshot){if(budget<24)return X_EINVAL;e=snapshot_build(s,d);if(e)return e;}
  uint64_t pos=d->off;if(pos>d->snapshot->count)return X_EINVAL;
  uint32_t written=0;uint64_t next=pos;
@@ -58,7 +58,7 @@ static int end_dents(struct pfw_session*s,unsigned role,const uint8_t*b,bool com
  wipe(t,sizeof(*t));drop(s,di);return 0;
 }
 static int cwd_set(struct pfw_session*s,unsigned role,uint32_t ni){
- struct node*n=&s->n[ni];if(!n->used||!n->linked)return X_ENOENT;if(n->kind!=PFW_DIR)return X_ENOTDIR;if(s->protocol==PFW_PROTOCOL_V3&&!metadata_perm(n,0100))return X_EACCES;
+ struct node*n=&s->n[ni];if(!n->used||!n->linked)return X_ENOENT;if(n->kind!=PFW_DIR)return X_ENOTDIR;if(s->protocol>=PFW_PROTOCOL_V3&&!metadata_perm(n,0100))return X_EACCES;
  if(ni==s->cwd[role])return 0;
  n->refs++;uint32_t old=s->cwd[role];s->cwd[role]=ni;s->n[old].refs--;gc(s,old);return 0;
 }
@@ -91,9 +91,9 @@ static bool operation_v2(struct pfw_session*s,unsigned role,uint16_t op,const ui
    d->append=(flags&PFW_O_APPEND)!=0;d->nonblock=(flags&PFW_V2_O_NONBLOCK)!=0;}break;
  case PFW_V2_DUP_REPLACE:
    if(n!=32)return false;h=findhandle(s,role,b);j=findhandle(s,role,b+16);if(h<0||j<0){e=X_EBADF;break;}
-   di=s->h[h].desc;if(!regular_dir(&s->n[s->d[di].node])||!regular_dir(&s->n[s->d[s->h[j].desc].node])){e=X_EINVAL;break;}
+   di=s->h[h].desc;if((!regular_dir(&s->n[s->d[di].node])&&!(s->protocol==PFW_PROTOCOL_V4&&ipc_kind(s->n[s->d[di].node].kind)))||(!regular_dir(&s->n[s->d[s->h[j].desc].node])&&!(s->protocol==PFW_PROTOCOL_V4&&ipc_kind(s->n[s->d[s->h[j].desc].node].kind)))){e=X_EINVAL;break;}
    if(h==j){memcpy(out,s->h[h].token,16);*sz=16;break;}
-   if(desc_pending(s,s->h[j].desc)){e=PFW_V2_BUSY;break;}
+   if(desc_pending(s,s->h[j].desc)||io_pending(s,s->h[j].desc)){e=PFW_V2_BUSY;break;}
    /* reserve unique fresh token before any mutation; reuse exact target slot behind atomic actor. */
    uint8_t fresh[16];if(!random_token(s,fresh,sizeof(fresh))){e=X_ENOMEM;break;}
    uint32_t old=s->h[j].desc;s->d[di].refs++;wipe(&s->h[j],sizeof(s->h[j]));

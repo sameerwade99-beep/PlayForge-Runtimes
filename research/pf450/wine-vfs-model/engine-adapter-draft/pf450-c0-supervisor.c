@@ -13,6 +13,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <stdio.h>
 #include <string.h>
 #include <dirent.h>
@@ -44,8 +45,15 @@ static bool c0_worker_live(const struct c0_supervisor_worker*w){
  struct pollfd p={w->pidfd,POLLIN,0};return poll(&p,1,0)==0;
 }
 static bool c0_channel_identity(const struct c0_supervisor_worker*w){
- struct stat st;return w->channel.prepared&&w->channel.fd>=0&&!fstat(w->channel.fd,&st)&&
- S_ISSOCK(st.st_mode)&&(uint64_t)st.st_dev==w->channel.dev&&(uint64_t)st.st_ino==w->channel.ino;
+ struct stat st;int type=0,cred=0;socklen_t tl=sizeof(type),cl=sizeof(cred);struct sockaddr_un peer;socklen_t pl=sizeof(peer);
+ if(!w->channel.prepared||w->channel.fd<0||fstat(w->channel.fd,&st)||!S_ISSOCK(st.st_mode)||
+    (uint64_t)st.st_dev!=w->channel.dev||(uint64_t)st.st_ino!=w->channel.ino||
+    getsockopt(w->channel.fd,SOL_SOCKET,SO_TYPE,&type,&tl)||tl!=sizeof(type)||type!=SOCK_SEQPACKET||
+    getsockopt(w->channel.fd,SOL_SOCKET,SO_PASSCRED,&cred,&cl)||cl!=sizeof(cred)||cred!=1||
+    getpeername(w->channel.fd,(struct sockaddr*)&peer,&pl)||peer.sun_family!=AF_UNIX)return false;
+ if(pl==offsetof(struct sockaddr_un,sun_path))return true;
+ if(pl!=offsetof(struct sockaddr_un,sun_path)+6||peer.sun_path[0])return false;
+ for(unsigned i=1;i<6;i++){char c=peer.sun_path[i];if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;}return true;
 }
 bool c0_supervisor_attach(struct c0_supervisor_worker*w,const struct pfw_channel*ch,pid_t pid,unsigned role,const uint8_t epoch[16]){
  if(!w||!ch||!ch->prepared||pid<=1||role<1||role>3||!epoch||
@@ -251,7 +259,7 @@ bool c0_supervisor_spawn_fixed(struct c0_supervisor*c,unsigned role,struct c0_la
  struct sigaction sigpipe;if(sigaction(SIGPIPE,NULL,&sigpipe)||sigpipe.sa_handler!=SIG_IGN)goto done;
  if(pipe2(source,O_CLOEXEC)||pipe2(stdin_pipe,O_CLOEXEC)||pipe2(stdout_pipe,O_CLOEXEC)||pipe2(stderr_pipe,O_CLOEXEC)||
     socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,channel))goto done;
- struct pfw_channel ch;if(!pfw_prepare_channel(channel[0],&ch)||!pfw_enable_credentials(channel[0])||!pfw_enable_credentials(channel[1]))goto done;
+ struct pfw_channel ch;if(!pfw_enable_credentials(channel[0])||!pfw_enable_credentials(channel[1])||!pfw_prepare_channel(channel[0],&ch))goto done;
  ch.peer=p;
  int src[]={stdin_pipe[0],stdout_pipe[1],stderr_pipe[1],source[0],channel[1],data[0],data[1]};
  unsigned n=role==2?7:5;
@@ -267,7 +275,7 @@ bool c0_supervisor_spawn_fixed(struct c0_supervisor*c,unsigned role,struct c0_la
  const char*arg=role==1?"--pf450-c0-wrapper":role==2?"--pf450-c0-server":"--pf450-c0-preloader";
  char*argv[]={(char*)pf450_c0_fixed_native_engine_path,(char*)arg,NULL};char*env[]={"LC_ALL=C",NULL};
  if(posix_spawn(&pid,argv[0],&fa,&attr,argv,env))goto done;
- if(!c0_supervisor_attach(w,&ch,pid,role,epoch))goto done;
+ if(!c0_supervisor_attach(w,&ch,pid,role,epoch)){if(w->pid==pid)w->channel.fd=-1;goto done;}
  channel[0]=-1;
  /* Exact child exe identity before any source bytes or virtual authority
   * supplied, with fixed immutable source held open. */

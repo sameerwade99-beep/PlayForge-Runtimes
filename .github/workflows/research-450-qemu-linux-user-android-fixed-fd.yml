@@ -1,0 +1,314 @@
+name: PF450 restricted fixed-FD Android ARM64 candidate (no APK)
+on:
+  push:
+    branches: [research-450-qemu-linux-user]
+    paths: ['.github/workflows/research-450-qemu-linux-user-android-fixed-fd.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  cross-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Reuse exact independent Android source and actual fixed-FD host proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir -p report fixed-input
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18017260995/zip > original.zip
+          echo '9dffa3e959052e83fb463c37f5233515e637c59cb493c9efaf51047eb47b3c29  original.zip' | sha256sum -c -
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18016898242/zip > host-fd.zip
+          echo '0cf61029e1c5df3a93674c81ca6fc764a58c634c716df84008c1cbcb017056b6  host-fd.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import hashlib, pathlib, shutil, zipfile
+          p=pathlib.Path
+          with zipfile.ZipFile("original.zip") as z:
+              checks=dict((name,digest) for digest,name in (s.split() for s in z.read("SHA256SUMS").decode().splitlines()))
+              assert "corresponding-source.tar.xz" in checks
+              with z.open("corresponding-source.tar.xz") as src, p("corresponding-source.tar.xz").open("wb") as dst:
+                  shutil.copyfileobj(src,dst)
+              assert hashlib.file_digest(p("corresponding-source.tar.xz").open("rb"),"sha256").hexdigest()==checks["corresponding-source.tar.xz"]
+              p("report/original-manifest.json").write_bytes(z.read("manifest.json"))
+              p("report/qemu-portability.txt").write_bytes(z.read("qemu-portability.txt"))
+          with zipfile.ZipFile("host-fd.zip") as z:
+              names=z.namelist()
+              print("PF450 restored exact host artifact names:",names)
+              for key,digest in [('guest','e3649073b017bb8d2f525417a55ee1b0882b9f1df0040732264142fc3d390485'),('fixture.bin','a96347fefd2c52fb6a54bca5690018d87835382ce7c220a79c55e179976c792c')]:
+                  match=[n for n in names if n==key or n.endswith('/'+key)]
+                  assert len(match)==1,match
+                  b=z.read(match[0])
+                  assert hashlib.sha256(b).hexdigest()==digest
+                  p("fixed-input",key).write_bytes(b)
+              for key in ['evidence.txt','pf450-fixed-pins.h','fixture-and-engine-sha256.txt']:
+                  match=[n for n in names if n.endswith('/'+key)]
+                  assert len(match)==1,match
+                  p("report",key).write_bytes(z.read(match[0]))
+          e=p("report/evidence.txt").read_text()
+          for token in ["PF450_FD_HOST_RX_SMC_FILE_DATA_AND_SPLIT_WX_OK","PF450_FD_HOST_NX_TRAP_OK","PF450_FD_HOST_SOURCE_UNCHANGED_OK","PF450_FD_HOST_PROOF_COMPLETE_NO_ANDROID_NO_WINE_NO_FPS"]:
+              assert token in e
+          assert e.count("PF450_FD_HOST_EXPECTED_DENY ")==12
+          pins=p("report/pf450-fixed-pins.h").read_text()
+          for name,path in [('GUEST',p('fixed-input/guest')),('DATA',p('fixed-input/fixture.bin'))]:
+              assert ('#define PF450_'+name+'_SIZE '+str(path.stat().st_size)) in pins
+              assert ('#define PF450_'+name+'_SHA "'+hashlib.sha256(path.read_bytes()).hexdigest()+'"') in pins
+          print("PF450_EXACT_ANDROID_SOURCE_AND_FIXED_FD_HOST_EVIDENCE_OK")
+          PY
+          tar -xJf corresponding-source.tar.xz
+          test -f qemu-11.1.4/linux-user/mmap.c
+          test -f qemu-11.1.4/linux-user/linuxload.c
+          test -f qemu-11.1.4/linux-user/main.c
+          test -f libffi/LICENSE
+          test -f glib-source/COPYING
+      - name: Prepare Android NDK and host build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends autoconf automake libtool texinfo make gcc pkg-config ninja-build python3-venv gettext cmake nasm bison flex binutils
+          mkdir -p "$RUNNER_TEMP/report"
+          ndk="${ANDROID_HOME:?Android SDK missing}/ndk/30.0.16248370"
+          test -f "$ndk/source.properties"
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$bin/aarch64-linux-android34-clang"
+          cat "$ndk/source.properties" | tee "$RUNNER_TEMP/report/ndk.txt"
+          echo "FFI_NDK_BIN=$bin" >> "$GITHUB_ENV"
+      - name: Restore exact previously cross-linked Android ABI dependencies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18016695382/zip" > deps.zip
+          echo '1eb562882a70ce12d3877a8a9534f7d1f6b47ee17d03911ef89abac52b0c7296  deps.zip' | sha256sum -c -
+          mkdir -p restored-deps
+          unzip -q deps.zip -d restored-deps
+          (cd restored-deps; sha256sum -c SHA256SUMS)
+          test "$(cat restored-deps/absolute-prefix.txt)" = "$RUNNER_TEMP"
+          cmp restored-deps/ndk.txt report/ndk.txt
+          python3 - <<'PY'
+          import tarfile
+          with tarfile.open("restored-deps/android-deps.tar.xz", "r:xz") as t:
+              assert all(v.name.split("/")[0] in ("ffi-install","glib-install") for v in t)
+              t.extractall(".", filter="data")
+          PY
+          awk '$2=="glib-install/lib/libglib-2.0.a" || $2=="glib-install/lib/libgobject-2.0.a"' restored-deps/glib-hashes.txt > restored-static.sha256
+          test "$(wc -l < restored-static.sha256)" = 2
+          sha256sum -c restored-static.sha256
+          cp restored-deps/glib-hashes.txt restored-deps/glib-version.txt restored-deps/ffi-version.txt restored-deps/glib-probe-elf.txt report/
+          echo PF450_ANDROID_RETAINED_ABI_DEPENDENCIES_OK
+      - name: Apply exactly the fixed host-proven gate without regenerating fixtures
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-11.1.4"
+          git -C "$GITHUB_WORKSPACE" show 8839e26955b6d840ae27e177070472636480bc65:research/pf450/fixed-fd-gate.inc | cmp - "$GITHUB_WORKSPACE/research/pf450/fixed-fd-gate.inc"
+          cp "$RUNNER_TEMP/report/pf450-fixed-pins.h" linux-user/
+          cp "$GITHUB_WORKSPACE/research/pf450/fixed-fd-gate.inc" linux-user/pf450-fixed-fd-gate.inc
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("linux-user/main.c")
+          s=p.read_text()
+          old="int main(int argc, char **argv, char **envp)"
+          assert s.count(old)==1
+          s=s.replace(old,'#include "pf450-fixed-fd-gate.inc"\n\n'+old)
+          old="    bool preserve_argv0;\n\n    error_init(argv[0]);"
+          new="""    bool preserve_argv0;
+              bool fixed_data = pf450_fixed_start(argc, argv, envp);
+              char *fixed_argv[] = {argv[0], (char *)"pf450-guest-data",
+                                    NULL, NULL};
+              if (fixed_data) {
+                  fixed_argv[2] = !strcmp(argv[1], "--pf450-fixed-positive") ?
+                                  (char *)"positive" : (char *)"nx";
+                  argc = 3;
+                  argv = fixed_argv;
+              }
+
+              error_init(argv[0]);"""
+          assert s.count(old)==1
+          s=s.replace(old,new)
+          old="""    errno = 0;
+              execfd = qemu_getauxval(AT_EXECFD);
+              if (errno != 0) {
+                  execfd = open(exec_path, O_RDONLY);
+                  if (execfd < 0) {
+                      printf("Error while loading %s: %s\\n", exec_path, strerror(errno));
+                      exit(EXIT_FAILURE);
+                  }
+              }
+
+              /* Resolve executable file name to full path name */
+              /* Keep how we started the program in exec_path, e.g. "./my_program" */
+              /* Store real path in real_exec_path, e.g. "/usr/local/bin/my_program" */
+              if (!realpath(exec_path, real_exec_path)) {
+                  printf("Could not resolve %s\\n", exec_path);
+              }"""
+          new="""    /* Fixed host-only research executable. No source path reopen, no
+               * generic guest path mode and no forged kernel auxiliary vector. */
+              if (!fixed_data) {
+                  abort(); /* exact --version exits during parse_args */
+              }
+              execfd = 3;
+              g_strlcpy(real_exec_path, "pf450-guest-data", sizeof(real_exec_path));"""
+          assert s.count(old)==1
+          s=s.replace(old,new)
+          old="    preserve_argv0 = !!(qemu_getauxval(AT_FLAGS) & AT_FLAGS_PRESERVE_ARGV0);"
+          assert s.count(old)==1
+          s=s.replace(old,"    preserve_argv0 = false;")
+          p.write_text(s)
+          p=Path("linux-user/linuxload.c")
+          s=p.read_text()
+          old='static int prepare_binprm(struct linux_binprm *bprm)'
+          assert s.count(old)==1
+          s=s.replace(old,'extern bool pf450_claim_fixed_guest_mode(int fd);\n\n'+old)
+          old="""    if (!(mode & 0111)) {   /* Must have at least one execute bit set */
+                  return -EACCES;
+              }"""
+          new="""    if (!(mode & 0111)) {
+                  /* The only exception is the one-time compile-time-pinned synthetic
+                   * guest object, a sealed nonexecuting data FD. Its logical guest
+                   * X mode is predefined; host inode mode/permissions stay 0400. */
+                  if (!pf450_claim_fixed_guest_mode(bprm->src.fd)) {
+                      return -EACCES;
+                  }
+              }"""
+          assert s.count(old)==1
+          s=s.replace(old,new)
+          p.write_text(s)
+          print("PF450_FD_FIXED_SOURCE_SCOPE_OK")
+          PY
+          cd "$RUNNER_TEMP"
+          mkdir -p qemu-android-build
+          python3 -m venv meson-env
+          meson-env/bin/pip install 'meson==1.8.5'
+          echo "$RUNNER_TEMP/meson-env/bin" >> "$GITHUB_PATH"
+      - name: Configure x86 Linux user emulator for Android Bionic
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          ffipc=$(find "$RUNNER_TEMP/ffi-install" -name libffi.pc -type f -print -quit)
+          test -n "$ffipc"
+          export PKG_CONFIG_LIBDIR="$RUNNER_TEMP/glib-install/lib/pkgconfig:$(dirname "$ffipc")"
+          export PKG_CONFIG_PATH=
+          # Use the NDK's public zlib ABI if GLib did not install zlib.pc.
+          if ! pkg-config --exists zlib; then
+            mkdir -p "$RUNNER_TEMP/ndk-pc"
+            zver=$(printf '#include <zlib.h>\n' | "$FFI_NDK_BIN/aarch64-linux-android34-clang" -dM -E -x c - | sed -n 's/^#define ZLIB_VERSION "\(.*\)"/\1/p')
+            test -n "$zver"
+            printf '#include <zlib.h>\nint main(void){return zlibVersion()==0;}\n' > zlib-probe.c
+            "$FFI_NDK_BIN/aarch64-linux-android34-clang" zlib-probe.c -lz -o zlib-probe
+            printf 'Name: zlib\nDescription: Android NDK public zlib ABI\nVersion: %s\nLibs: -lz\n' "$zver" > "$RUNNER_TEMP/ndk-pc/zlib.pc"
+            export PKG_CONFIG_LIBDIR="$PKG_CONFIG_LIBDIR:$RUNNER_TEMP/ndk-pc"
+          fi
+          pkg-config --modversion glib-2.0 gobject-2.0 libffi zlib | tee report/qemu-dependency-versions.txt
+          # Dependencies were built as static archives; resolve private link deps
+          # while preserving a dynamically linked Bionic host executable.
+          cat > "$RUNNER_TEMP/android-pkg-config" <<'SH'
+          #!/bin/sh
+          exec /usr/bin/pkg-config --static "$@"
+          SH
+          chmod 755 "$RUNNER_TEMP/android-pkg-config"
+          export PKG_CONFIG="$RUNNER_TEMP/android-pkg-config"
+          export AR="$FFI_NDK_BIN/llvm-ar" NM="$FFI_NDK_BIN/llvm-nm" RANLIB="$FFI_NDK_BIN/llvm-ranlib" STRIP="$FFI_NDK_BIN/llvm-strip" READELF="$FFI_NDK_BIN/llvm-readelf"
+          cd qemu-android-build
+          "$RUNNER_TEMP/qemu-11.1.4/configure" \
+            --cc="$FFI_NDK_BIN/aarch64-linux-android34-clang" \
+            --cxx="$FFI_NDK_BIN/aarch64-linux-android34-clang++" \
+            --host-cc=gcc --cpu=aarch64 \
+            --cross-prefix="$FFI_NDK_BIN/aarch64-linux-android34-" \
+            --target-list=x86_64-linux-user --without-default-features \
+            --enable-tcg --disable-tcg-interpreter --disable-kvm \
+            --with-coroutine=sigaltstack --disable-coroutine-pool \
+            --disable-pixman --disable-gtk --disable-sdl --disable-vnc \
+            --disable-slirp --disable-docs --disable-werror \
+            --extra-cflags="-ferror-limit=0" \
+            --extra-ldflags="-Wl,-z,max-page-size=16384" \
+            2>&1 | tee "$RUNNER_TEMP/report/qemu-configure.log"
+          ! grep -Eq '^#define CONFIG_TCG_INTERPRETER( 1)?$' config-host.h
+          ! grep -Eq '^#define CONFIG_KVM( 1)?$' config-host.h
+          ! grep -Eq '^#define CONFIG_COROUTINE_POOL( 1)?$' config-host.h
+          printf '%s\n' 'Linux user-mode target only, forced upstream split-WX with native memfd fail-closed; unchanged guest permissions and platform policy. No arbitrary guest execution.' > "$RUNNER_TEMP/report/pac-isolation.txt"
+          echo PF450_ANDROID_USER_CONFIG_OK
+      - name: Build and statically review Android ARM64 host emulator
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-android-build"
+          ninja -j2 -k 0 qemu-x86_64 > "$RUNNER_TEMP/report/qemu-build.log" 2>&1 || { grep -E "FAILED:|error:|undefined reference" "$RUNNER_TEMP/report/qemu-build.log" | tail -n 180; tail -n 100 "$RUNNER_TEMP/report/qemu-build.log"; exit 1; }
+          grep -F 'tcg/tcg.c' compile_commands.json >/dev/null
+          ! grep -F 'tcg/tci.c' compile_commands.json >/dev/null
+          readelf -W -h -l -d qemu-x86_64 > "$RUNNER_TEMP/report/qemu-android-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/qemu-android-elf.txt"
+          grep -q '/system/bin/linker64' "$RUNNER_TEMP/report/qemu-android-elf.txt"
+          ! grep -Eq 'libc\.so\.6|ld-linux-aarch64\.so\.1' "$RUNNER_TEMP/report/qemu-android-elf.txt"
+          sha256sum qemu-x86_64 | tee "$RUNNER_TEMP/report/qemu-android.sha256"
+          echo PF450_ANDROID_USER_ELF_BUILD_OK
+          printf '%s\n' 'Android cross-build and ELF inspection only; no Android or Wine execution. Host-only guest fixture separate.' 'No graphics, network, Windows boot, performance or Android policy compatibility claim.' > "$RUNNER_TEMP/report/qemu-scope.txt"
+      - name: Quarantine restricted ELF and exact corresponding sources
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir candidate
+          cp qemu-android-build/qemu-x86_64 candidate/libplayforge_qemu_user_fixed_research.so
+          chmod 644 candidate/libplayforge_qemu_user_fixed_research.so
+          cp qemu-android-build/config-host.h report/qemu-android-elf.txt report/ndk.txt report/qemu-dependency-versions.txt report/qemu-portability.txt report/pf450-fixed-pins.h report/evidence.txt candidate/
+          cp fixed-input/guest candidate/guest.data
+          cp fixed-input/fixture.bin candidate/fixture.data
+          chmod 400 candidate/guest.data candidate/fixture.data
+          cp "$GITHUB_WORKSPACE/.github/workflows/research-450-qemu-linux-user-android-fixed-fd.yml" candidate/build-recipe.yml
+          cp "$GITHUB_WORKSPACE/research/pf450/fixed-fd-guest.S" "$GITHUB_WORKSPACE/research/pf450/fixed-fd-gate.inc" "$GITHUB_WORKSPACE/research/pf450/fixed-fd-host-proof.py" candidate/
+          python3 - <<'PY'
+          import hashlib,json,os,re,struct,subprocess
+          from pathlib import Path
+          p=Path("candidate")
+          b=p/"libplayforge_qemu_user_fixed_research.so"
+          text=subprocess.check_output(["readelf","-W","-h","-l","-d",str(b)],text=True)
+          assert "AArch64" in text and "/system/bin/linker64" in text
+          assert not re.search(r"\b(?:RPATH|RUNPATH|TEXTREL)\b",text)
+          needed=sorted(set(re.findall(r"Shared library: \[([^\]]+)\]",text)))
+          assert needed==["libc.so","libm.so"],needed
+          with b.open("rb") as f:
+              h=f.read(64)
+              assert h[:6]==b"\x7fELF\x02\x01" and struct.unpack_from("<HH",h,16)==(3,183)
+              off=struct.unpack_from("<Q",h,32)[0]; size,count=struct.unpack_from("<HH",h,54)
+              assert size==56 and 0<count<256
+              stack=interp=loads=0
+              for i in range(count):
+                  f.seek(off+i*size)
+                  typ,flags,o,v,pa,fs,ms,a=struct.unpack("<IIQQQQQQ",f.read(56))
+                  if typ==1:
+                      loads+=1; assert flags&3!=3 and a>=16384 and a&(a-1)==0 and o%a==v%a and fs<=ms and o+fs<=b.stat().st_size
+                  elif typ==0x6474e551:
+                      stack+=1; assert not flags&1
+                  elif typ==3:
+                      interp+=1; f.seek(o); assert f.read(fs)==b"/system/bin/linker64\x00"
+              assert stack==interp==1 and loads>=2
+          digest=hashlib.file_digest(b.open("rb"),"sha256").hexdigest()
+          assert digest==Path("report/qemu-android.sha256").read_text().split()[0]
+          files={}
+          for name,want in [('guest.data','e3649073b017bb8d2f525417a55ee1b0882b9f1df0040732264142fc3d390485'),('fixture.data','a96347fefd2c52fb6a54bca5690018d87835382ce7c220a79c55e179976c792c')]:
+              f=p/name; assert hashlib.file_digest(f.open("rb"),"sha256").hexdigest()==want
+              files[name]={"sha256":want,"bytes":f.stat().st_size}
+          manifest={"scope":"restricted fixed descriptor ARM64 ELF candidate; not Android-executed; not APK; not Wine/game","qemu":"11.1.4","ndk_api":34,"abi":"arm64-v8a","build_commit":os.environ["GITHUB_SHA"],"build_run":os.environ["GITHUB_RUN_ID"],"host_evidence_run":52214140298,"host_evidence_artifact":18016898242,"fixed_guest_only":True,"android_policy_changed":False,"split_wx_required":True,"no_jit_temp_file_fallback":True,"file":b.name,"sha256":digest,"bytes":b.stat().st_size,"dt_needed":needed,"fixtures":files}
+          (p/"manifest.json").write_text(json.dumps(manifest,indent=2)+"\n")
+          print(json.dumps(manifest,indent=2))
+          print("PF450_RESTRICTED_ANDROID_ARM64_ELF_STATIC_OK_NO_DEVICE")
+          PY
+          tar --exclude=.git -cJf candidate/corresponding-source.tar.xz qemu-11.1.4 libffi glib-source
+          (cd candidate; sha256sum * > /tmp/pf450-fixed-sums; mv /tmp/pf450-fixed-sums SHA256SUMS; sha256sum -c SHA256SUMS)
+      - name: Retain quarantined fixed candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: pf450-android-fixed-fd-candidate
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain research log evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pf450-android-fixed-fd-report
+          path: ${{ runner.temp }}/report/
+          retention-days: 14

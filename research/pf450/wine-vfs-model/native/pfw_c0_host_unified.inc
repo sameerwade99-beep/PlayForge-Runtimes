@@ -327,3 +327,22 @@ bool pfw_c0_engine_bootpack(struct pfw_session*s,const struct pfw_authenticated_
  uint8_t h[32];if(at!=len||!hash(out,len,h)||!eqhex(h,sums[role]))goto fail;s->c0_boot_built[role-1]=true;return true;
 fail:wipe(out,len);clear_session(s);return false;
 }
+
+uint64_t pfw_c0_engine_peer_sequence(struct pfw_session*s,const struct pfw_authenticated_peer*p,const uint8_t epoch[16]){
+ if(!s||!s->c0||s->dead)return 0;if(peer_role(s,p)>=0)return p->next;
+ if(s->c0_client_phase==1&&epoch&&!memcmp(epoch,s->c0_exec_epoch,16))return s->peers[0].next;return 0;
+}
+int pfw_c0_engine_worker_commit(struct pfw_session*s,const struct pfw_authenticated_peer*p,const uint8_t h[16],const struct c0_lease*l,const uint8_t challenge[16]){
+ if(peer_role(s,p)!=1||!s->c0_stdio_ready[1])return X_EACCES;
+ int e=pfw_c0_worker_commit(s,p,h,l,challenge);if(e)return e;
+ struct node*n=c0_node_for_handle(s,1,h,NULL);uint8_t z[16]={0},a[16],b[16];
+ if(!n||c0_io(s->c0,1,&n->c0h,0,z,16,true)||c0_io(s->c0,1,&n->c0h,n->size-16,z,16,true)||c0_io(s->c0,1,&n->c0h,0,a,16,false)||c0_io(s->c0,1,&n->c0h,n->size-16,b,16,false)||!zero(a,16)||!zero(b,16)){
+  clear_session(s);return X_EACCES;
+ }return 0; /* worker independently verifies fresh-zero alias before guest return */
+}
+bool pfw_c0_engine_observe(struct pfw_session*s,const struct pfw_authenticated_peer*p,const uint8_t token[16],unsigned*kind,uint64_t*node,uint64_t*pair){
+ int role=peer_role(s,p);if(role<0||!s->c0||!kind||!node||!pair)return false;
+ int h=findhandle_raw(s,(unsigned)role,token);if(h<0)return false;struct desc*d=&s->d[s->h[h].desc];struct node*n=&s->n[d->node];
+ *kind=n->kind;*node=n->id;*pair=0;if(ipc_kind(n->kind)&&n->ipc<PFW_V4_PIPE_MAX+PFW_V4_STREAM_MAX&&s->ipc[n->ipc].used)*pair=s->ipc[n->ipc].identity;
+ return true;
+}

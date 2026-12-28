@@ -28,6 +28,7 @@ int main(void){
     assert(pf450_alias_zero(a)&&pf450_alias_zero(b)&&pf450_alias_zero(wrong));
     for(int i=0;i<2;i++)pf450_alias_write(a,i,0,nonce[i]);
     two_roles(b);assert(pf450_alias_verify(a,nonce)&&pf450_alias_verify(b,nonce)&&!pf450_alias_verify(wrong,nonce));
+    assert(!pf450_alias_respond(wrong,0)); /* same-size different backing cannot answer */
     assert(!pf450_alias_respond(b,0)); /* stale/replay cannot overwrite response */
     uint64_t stale[]={nonce[0]^1,nonce[1]};assert(!pf450_alias_verify(b,stale));
     ((unsigned char*)a)[123]=0x55;assert(!pf450_alias_zero(a));assert(pf450_alias_clear(a)&&pf450_alias_zero(b));

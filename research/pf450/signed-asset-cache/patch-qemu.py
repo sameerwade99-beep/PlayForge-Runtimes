@@ -37,9 +37,6 @@ assert "if (splitwx > 0) {" in p.read_text()
 p=Path("linux-user/main.c")
 replace(p,"int main(int argc, char **argv, char **envp)",
 """#include "pf450-fixed-cache-gate.inc"
-extern int pf450_loader_exec_cache(const uint8_t *,size_t,const char *,char **,
-                                    char **,struct image_info *,struct linux_binprm *);
-
 int main(int argc, char **argv, char **envp)""")
 replace(p,"    int execfd;\n","")
 replace(p,"    bool preserve_argv0;\n\n    error_init(argv[0]);",
@@ -93,6 +90,15 @@ replace(p,
                 (uintptr_t)guest_base);
     }""")
 assert "execfd" not in p.read_text()
+
+p=Path("linux-user/loader.h")
+replace(p,
+"""int loader_exec(int fdexec, const char *filename, char **argv, char **envp,
+                struct image_info *infop, struct linux_binprm *);""",
+"""int loader_exec(int fdexec, const char *filename, char **argv, char **envp,
+                struct image_info *infop, struct linux_binprm *);
+int pf450_loader_exec_cache(const uint8_t *,size_t,const char *,char **,
+                            char **,struct image_info *,struct linux_binprm *);""")
 
 # New fixed cache entry; no calls to original path/fd loader. Retain normal
 # setuid/setgid semantics outside this target (which exposes no normal route).
@@ -183,7 +189,7 @@ replace(p,
     if (ret == -1) {
         return ret;
     }
-    if (ret != start) {
+    if ((abi_ulong)ret != start) {
         fprintf(stderr, "PF450_ASSET_CACHE_MAP_IDENTITY_FAILED\\n");
         exit(EXIT_FAILURE);
     }

@@ -97,7 +97,8 @@ static void kill_reap(pid_t pid,int pidfd,int *status,bool *reaped){
     /* Caller must terminate isolated supervisor if exact reap cannot be proven;
        never report normal or release it as a clean session. */
 }
-struct pf_result pf450_run(const char *dir,enum pf_mode mode,int guest,int data,int control,int timeout_ms,int notify_fd){
+typedef bool (*pf_observe)(void *ctx,int borrowed_pidfd,pid_t pid);
+struct pf_result pf450_run_observed(const char *dir,enum pf_mode mode,int guest,int data,int control,int timeout_ms,int notify_fd,pf_observe observe,void *ctx){
     struct pf_result r={.outcome=PF_BLOCKED,.status=-1,.pid=-1};
     if(!native_dir_ok(dir)||mode<PF_VERSION||mode>PF_PAUSE||!fd_fifo(control)||timeout_ms<100||timeout_ms>30000)return r;
     bool has_data=mode!=PF_VERSION;
@@ -171,6 +172,9 @@ struct pf_result pf450_run(const char *dir,enum pf_mode mode,int guest,int data,
         if(!sent&&has_data&&mode!=PF_NX&&strstr(stdout_buf,"PF450_FD_GUEST_RX_AND_SMC_OK_42_43\n")){
             if(!map_check(pid,guest,data))goto done;
             r.maps=true;sent=true;
+            /* Observer can duplicate the exact held pidfd while child is paused.
+               No numeric PID reopening is needed for actual service-death proof. */
+            if(observe&&!observe(ctx,pidfd,pid))goto done;
             if(notify_fd>=0){char msg[80];int n=snprintf(msg,sizeof(msg),"PF450_SUPERVISOR_PAUSED pid=%ld\n",(long)pid);if(n<=0||n>=(int)sizeof(msg)||!write_safe(notify_fd,msg,(size_t)n))goto done;}
             if(mode!=PF_PAUSE){if(!write_safe(in[1],"y",1))goto done;close_fd(&in[1]);}
         }
@@ -193,12 +197,26 @@ done:
     if(attrok)posix_spawnattr_destroy(&attr);
     return r;
 }
+struct pf_result pf450_run(const char *dir,enum pf_mode mode,int guest,int data,int control,int timeout_ms,int notify_fd){
+    return pf450_run_observed(dir,mode,guest,data,control,timeout_ms,notify_fd,NULL,NULL);
+}
 #ifdef PF_HOST_TEST_MAIN
+static bool host_observe(void *ctx,int borrowed,pid_t pid){
+    (void)ctx;
+    if(pid<=1||borrowed<0)return false;
+    int copy=fcntl(borrowed,F_DUPFD_CLOEXEC,16);
+    if(copy<0)return false;
+    struct pollfd p={.fd=copy,.events=POLLIN};
+    bool ok=poll(&p,1,0)==0;
+    if(close(copy))ok=false;
+    if(ok)dprintf(1,"PF450_SUPERVISOR_EXACT_LIVE_PIDFD_OBSERVER_OK\n");
+    return ok;
+}
 int main(int argc,char **argv){
     if(argc!=2)return 64;
     enum pf_mode mode;
     if(!strcmp(argv[1],"version"))mode=PF_VERSION;else if(!strcmp(argv[1],"positive"))mode=PF_POSITIVE;else if(!strcmp(argv[1],"nx"))mode=PF_NX;else if(!strcmp(argv[1],"pause"))mode=PF_PAUSE;else return 64;
-    struct pf_result r=pf450_run(PF_HOST_NATIVE_DIR,mode,mode==PF_VERSION?-1:3,mode==PF_VERSION?-1:4,0,mode==PF_PAUSE?3000:10000,1);
+    struct pf_result r=pf450_run_observed(PF_HOST_NATIVE_DIR,mode,mode==PF_VERSION?-1:3,mode==PF_VERSION?-1:4,0,mode==PF_PAUSE?3000:10000,1,host_observe,NULL);
     dprintf(1,"PF450_SUPERVISOR outcome=%d reaped=%d eof=%d maps=%d status=%d pid=%ld error=%d\n",r.outcome,r.reaped,r.eof,r.maps,r.status,(long)r.pid,r.error);
     return r.outcome==PF_BLOCKED||!r.reaped?1:0;
 }

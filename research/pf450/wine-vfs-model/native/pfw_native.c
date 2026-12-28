@@ -149,6 +149,7 @@ struct lockrec{bool active;unsigned role;uint32_t node;uint64_t id;};
 struct pfw_session{
 #ifdef PFW_C0_UNIFIED_HOST
  struct c0_provider*c0;bool c0_scope,c0_fault,c0_worker_bound,c0_worker_pending;uint64_t c0_pending_node;uint8_t c0_pending_challenge[16];
+ unsigned c0_client_phase;struct pfw_authenticated_peer c0_replacement;uint8_t c0_exec_epoch[16];
 #endif
  const struct pfw_verified_catalogue*cat;bool dead;uint16_t protocol;uint64_t serial,prefix_bytes,section_bytes,desc_serial,now;uint32_t section_count,dirty,snapshots,cwd[2],role_exe[2];uint16_t umask[2];
  struct transaction tx[2];struct io_tx iotx[2];struct ipc_pair ipc[PFW_V4_PIPE_MAX+PFW_V4_STREAM_MAX];uint32_t pipe_count,stream_count,queue_bytes;struct control ctrl[PFW_V5_CONTROLS];uint32_t listener,socket_path,pending[PFW_V5_BACKLOG],pending_count;bool listening;char server_dir[PFW_PATH_CAP];struct epobj ep[PFW_V6_EPOLL_MAX];struct waitrec wait[2];struct lockrec lock;
@@ -205,6 +206,7 @@ static void clear_session(struct pfw_session*s){
     wipe(s->n,sizeof(s->n));wipe(s->d,sizeof(s->d));wipe(s->h,sizeof(s->h));wipe(s->t,sizeof(s->t));
 #ifdef PFW_C0_UNIFIED_HOST
     s->c0_worker_pending=false;s->c0_pending_node=0;wipe(s->c0_pending_challenge,16);
+    s->c0_replacement.active=false;wipe(s->c0_exec_epoch,16);
 #endif
     s->prefix_bytes=s->section_bytes=s->section_count=s->dirty=0;s->peers[0].active=s->peers[1].active=false;
 }
@@ -248,14 +250,20 @@ bool pfw_session_create_v5(const struct pfw_verified_catalogue*c,struct pfw_sess
 bool pfw_session_create_v6(const struct pfw_verified_catalogue*c,struct pfw_session**out){
  if(!pfw_session_create_v5(c,out))return false;(*out)->protocol=PFW_PROTOCOL_V6;return true;
 }
-const struct pfw_authenticated_peer*pfw_test_peer(struct pfw_session*s,unsigned role){return s&&!s->dead&&role<2?&s->peers[role]:NULL;}
+static struct pfw_authenticated_peer*active_peer(struct pfw_session*s,unsigned role){
+#ifdef PFW_C0_UNIFIED_HOST
+ if(!role&&s->c0&&s->c0_client_phase==2)return &s->c0_replacement;
+#endif
+ return &s->peers[role];
+}
+const struct pfw_authenticated_peer*pfw_test_peer(struct pfw_session*s,unsigned role){if(!s||s->dead||role>=2)return NULL;struct pfw_authenticated_peer*p=active_peer(s,role);return p->active?p:NULL;}
 void pfw_session_close(struct pfw_session*s){
 #ifdef PFW_C0_UNIFIED_HOST
  if(s&&s->c0)abort(); /* use trusted post-reap pfw_c0_host_finish */
 #endif
  if(s){struct pfw_verified_catalogue*c=(struct pfw_verified_catalogue*)s->cat;clear_session(s);wipe(s,sizeof(*s));free(s);if(c&&--c->users==0&&c->close_requested)free(c);}}
 static int peer_role(struct pfw_session*s,const struct pfw_authenticated_peer*p){
-    if(!s||s->dead||!p)return -1;for(unsigned i=0;i<2;i++)if(p==&s->peers[i]&&p->active)return (int)i;return -1;
+    if(!s||s->dead||!p)return -1;for(unsigned i=0;i<2;i++)if(p==active_peer(s,i)&&p->active)return (int)i;return -1;
 }
 void pfw_peer_close(struct pfw_session*s,const struct pfw_authenticated_peer*p){
     int role=peer_role(s,p);if(role<0)return;
@@ -508,7 +516,7 @@ static bool operation(struct pfw_session*s,unsigned role,uint16_t op,const uint8
     case PFW_SECTION_NEW:
       if(n!=8)return false;if(u64(b)>PFW_SECTION_MAX){e=X_EINVAL;break;}if(handle_slot(s)<0){e=X_EMFILE;break;}e=newnode(s,NULL,PFW_NX_SECTION,0600,u64(b),&ni);if(!e){e=open_desc(s,role,ni,PFW_O_RDWR,out);if(e)gc(s,ni);else *sz=16;}break;
     case PFW_TRANSFER_ISSUE:
-      if(n!=20)return false;count=u16(b+16);if(count>=2||count==role||!s->peers[count].active){e=X_EACCES;break;}
+      if(n!=20)return false;count=u16(b+16);if(count>=2||count==role||!active_peer(s,count)->active){e=X_EACCES;break;}
       idx=findhandle(s,role,b);if(idx<0){e=X_EBADF;break;}ni=s->h[idx].desc;d=&s->d[ni];if(u16(b+18)!=s->n[d->node].kind||s->n[d->node].kind==PFW_FIXED_SYMLINK){e=X_EACCES;break;}
       for(idx=0;idx<PFW_TICKETS_MAX&&s->t[idx].used;idx++){}if(idx==PFW_TICKETS_MAX){e=X_ENOSPC;break;}
       if(!random_token(s,s->t[idx].token,32)){e=X_ENOMEM;break;}s->t[idx].used=true;s->t[idx].desc=ni;s->t[idx].kind=u16(b+18);s->t[idx].dest=count;d->refs++;memcpy(out,s->t[idx].token,32);*sz=32;break;
@@ -545,5 +553,5 @@ bool pfw_dispatch_frame(struct pfw_session*s,const struct pfw_authenticated_peer
     if(s->c0_fault){clear_session(s);return false;}
 #endif
     if(!ok||size>PFW_IO_MAX){clear_session(s);return false;}
-    uint64_t seq=s->peers[role].next++;memset(resp,0,PFW_HEADER_BYTES);p32(resp,PFW_FRAME_MAGIC);p16(resp+4,s->protocol);p16(resp+6,op);p64(resp+8,seq);p32(resp+16,PFW_RESPONSE_PREFIX+size);p32(resp+32,(uint32_t)err);p32(resp+36,size);*used=40+size;return true;
+    uint64_t seq=active_peer(s,(unsigned)role)->next++;memset(resp,0,PFW_HEADER_BYTES);p32(resp,PFW_FRAME_MAGIC);p16(resp+4,s->protocol);p16(resp+6,op);p64(resp+8,seq);p32(resp+16,PFW_RESPONSE_PREFIX+size);p32(resp+32,(uint32_t)err);p32(resp+36,size);*used=40+size;return true;
 }

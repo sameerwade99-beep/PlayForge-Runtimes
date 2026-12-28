@@ -1,6 +1,8 @@
 /* Opt-in host C0 integration in pfw_native.c. The sole VFS namespace
  * owns metadata/refcounts; actual data resides only in c0_provider.
  * No guest host FD, native pointer or mapping wire opcode. */
+enum{PFW_C0_NULL=16,PFW_C0_LOG=17};
+static bool c0_engine_special(struct pfw_session*s,unsigned role,uint16_t op,const uint8_t*b,size_t len,uint8_t*out,uint32_t*sz,int*err,int*handled);
 static bool c0_family(struct pfw_session*s,const char*p){
  if(!s->c0||!p)return false;const char*roots[]={C0_SERVER_DIR,C0_CONFIG_DIR};
  for(unsigned i=0;i<2;i++){size_t n=strlen(roots[i]);if(!strncmp(p,roots[i],n)&&p[n]=='/'&&!strncmp(p+n+1,"tmpmap-",7))return true;}return false;
@@ -21,7 +23,7 @@ static struct node*c0_node_for_handle(struct pfw_session*s,unsigned role,const u
  if(!n->c0_tag)return NULL;if(slot)*slot=h;return n;
 }
 bool pfw_c0_host_session_create(const struct pfw_verified_catalogue*c,struct pfw_session**out){
- if(!pfw_session_create_v6(c,out))return false;struct pfw_session*s=*out;
+ if(!pfw_session_create_v6(c,out))return false;struct pfw_session*s=*out;s->c0_null_node=UINT32_MAX;
  if(strcmp(s->server_dir,C0_SERVER_DIR)||c0_create(&s->c0)){pfw_session_close(s);*out=NULL;return false;}
  for(unsigned i=0;i<PFW_NODES_MAX;i++)if(s->n[i].used&&s->n[i].linked&&c0_family(s,s->n[i].path)){
   c0_destroy(&s->c0);pfw_session_close(s);*out=NULL;return false;}
@@ -31,7 +33,7 @@ bool pfw_c0_host_finish(struct pfw_session*s){
  if(!s||!s->c0)return false;clear_session(s);bool ok=!c0_destroy(&s->c0);pfw_session_close(s);return ok;
 }
 static int c0_dispatch_special(struct pfw_session*s,unsigned role,uint16_t op,const uint8_t*b,size_t len,uint8_t*out,uint32_t*sz,int*err){
- if(!s->c0)return 0;*sz=0;*err=0;
+ if(!s->c0)return 0;*sz=0;*err=0;int handled=0;if(!c0_engine_special(s,role,op,b,len,out,sz,err,&handled))return -1;if(handled)return 1;
  if(op==PFW_V3_OPEN_MODE||op==PFW_UNLINKAT){
   size_t at=op==PFW_UNLINKAT?16:24;char p[PFW_PATH_CAP],a[PFW_PATH_CAP];
   if(len<at+2||!patharg(b,len,&at,p)||at!=len)return -1;
@@ -172,7 +174,15 @@ int pfw_c0_host_exec_request(struct pfw_session*s,const struct pfw_authenticated
   * until an authoritative numeric-slot ledger is separately implemented.
   * No guessed inherited FD semantics. No client IPC/pending operation. */
  bool clean=!s->tx[0].active&&!s->iotx[0].active&&!s->wait[0].active&&!s->pending_count&&!s->c0_worker_pending&&!(s->lock.active&&s->lock.role==0);
- for(unsigned i=0;i<PFW_HANDLES_MAX;i++)if(s->h[i].used&&!s->h[i].role)clean=false;
+ unsigned seen_stdio=0;
+ for(unsigned i=0;i<PFW_HANDLES_MAX;i++)if(s->h[i].used&&!s->h[i].role){
+  bool known=false;if(s->c0_stdio_ready[0])for(unsigned j=0;j<3;j++)if(!memcmp(s->h[i].token,s->c0_stdio[0][j],16)){
+   struct desc*d=&s->d[s->h[i].desc];struct node*n=&s->n[d->node];
+   if((seen_stdio&(1u<<j))||s->h[i].cloexec||d->refs!=1||d->access!=(j?PFW_O_WRONLY:PFW_O_RDONLY)||n->kind!=(j?PFW_C0_LOG:PFW_C0_NULL))clean=false;
+   seen_stdio|=1u<<j;known=true;break;
+  }if(!known)clean=false;
+ }
+ if(s->c0_stdio_ready[0]&&seen_stdio!=7)clean=false;
  for(unsigned i=0;i<PFW_TICKETS_MAX;i++)if(s->t[i].used)clean=false;
  for(unsigned i=0;i<PFW_V5_CONTROLS;i++)if(s->ctrl[i].active)clean=false;
  if(!clean||!random_token(s,s->c0_exec_epoch,16)){clear_session(s);return X_EACCES;}
@@ -216,4 +226,104 @@ bool pfw_c0_host_image_copy(struct pfw_session*s,const struct pfw_authenticated_
  uint8_t h[32];const uint8_t*data=s->cat->pack+r->off;
  if(!hash(data,len,h)||!eqhex(h,pin->sha)){clear_session(s);return false;}
  memcpy(out,data,len);if(!hash(out,len,h)||!eqhex(h,pin->sha)){wipe(out,len);clear_session(s);return false;}return true;
+}
+
+/* C0 fixed virtual device/stdio and proc metadata, never host path/FD. */
+static int c0_virtual_node(struct pfw_session*s,unsigned kind,unsigned role,unsigned stream,uint32_t*out){
+ if(kind==PFW_C0_NULL&&s->c0_null_node!=UINT32_MAX){*out=s->c0_null_node;return 0;}
+ unsigned i=0;while(i<PFW_NODES_MAX&&s->n[i].used)i++;if(i==PFW_NODES_MAX)return X_ENOSPC;
+ struct node*n=&s->n[i];*n=(struct node){.used=true,.linked=kind==PFW_C0_NULL,.kind=kind,.mode=kind==PFW_C0_NULL?0666:0600,.id=s->serial++,.c0_log_role=(uint8_t)role,.c0_log_stream=(uint8_t)stream};
+ if(kind==PFW_C0_NULL)s->c0_null_node=i;*out=i;return 0;
+}
+bool pfw_c0_engine_stdio(struct pfw_session*s,const struct pfw_authenticated_peer*p,uint8_t out[3][16]){
+ int role=peer_role(s,p);if(role<0||!s->c0||!out||s->c0_stdio_ready[role]||p->next!=1||(!role&&s->c0_client_phase))return false;
+ for(unsigned j=0;j<3;j++){uint32_t ni;int e=c0_virtual_node(s,j?PFW_C0_LOG:PFW_C0_NULL,(unsigned)role,j?j-1:0,&ni);if(!e)e=open_desc(s,(unsigned)role,ni,j?PFW_O_WRONLY:PFW_O_RDONLY,s->c0_stdio[role][j]);if(e){clear_session(s);return false;}}
+ s->c0_stdio_ready[role]=true;memcpy(out,s->c0_stdio[role],48);return true;
+}
+bool pfw_c0_engine_frozen_stdio(struct pfw_session*s,const uint8_t epoch[16],uint8_t out[3][16]){
+ if(!s||!s->c0||s->dead||s->c0_client_phase!=1||!s->c0_stdio_ready[0]||!epoch||!out||memcmp(epoch,s->c0_exec_epoch,16))return false;
+ memcpy(out,s->c0_stdio[0],48);return true;
+}
+size_t pfw_c0_engine_log(struct pfw_session*s,unsigned role,unsigned stream,uint8_t*out,size_t cap){
+ if(!s||!s->c0||s->dead||role>1||stream>1||!out||cap<s->c0_log_used[role][stream])return 0;
+ size_t n=s->c0_log_used[role][stream];memcpy(out,s->c0_log[role][stream],n);return n;
+}
+static bool c0_device_kind(unsigned k){return k==PFW_C0_NULL||k==PFW_C0_LOG;}
+static bool c0_typed_stat_kind(unsigned k){return c0_device_kind(k)||k==PFW_VPIPE_READ||k==PFW_VPIPE_WRITE||k==PFW_VSTREAM_ENDPOINT||k==PFW_VUNBOUND_STREAM||k==PFW_VLISTENER;}
+static void c0_typed_stat(struct pfw_session*s,struct node*n,uint8_t*out){
+ memset(out,0,PFW_V3_STAT_BYTES);p64(out,UINT64_C(0x50465735));uint64_t ino=n->id;unsigned mode;
+ if(n->kind==PFW_C0_NULL){mode=0020000u|0666u;p64(out+40,0x103);} /* virtual null rdev 1:3 */
+ else if(n->kind==PFW_C0_LOG||n->kind==PFW_VPIPE_READ||n->kind==PFW_VPIPE_WRITE){mode=0010000u|0600u;if(n->kind==PFW_VPIPE_READ||n->kind==PFW_VPIPE_WRITE){struct ipc_pair*q=&s->ipc[n->ipc];if(q->used)ino=q->identity;}}
+ else mode=0140000u|0600u;
+ p64(out+8,ino);p64(out+16,1);p32(out+24,mode);p32(out+28,1001);p32(out+32,1001);p64(out+56,PFW_PAGE_BYTES);
+}
+static int c0_log_write(struct pfw_session*s,unsigned role,struct desc*d,const uint8_t*data,uint32_t n,uint32_t*done){
+ struct node*v=&s->n[d->node];if(d->access==PFW_O_RDONLY)return X_EBADF;
+ if(v->kind==PFW_C0_NULL){*done=n;return 0;}
+ if(v->kind!=PFW_C0_LOG||v->c0_log_role!=role||v->c0_log_stream>1)return X_EACCES;
+ unsigned k=v->c0_log_stream;uint32_t room=65536u-s->c0_log_used[role][k];if(n>room)return X_ENOSPC;
+ memcpy(s->c0_log[role][k]+s->c0_log_used[role][k],data,n);s->c0_log_used[role][k]+=n;*done=n;return 0;
+}
+static int c0_proc_kind(unsigned role,const char*p){
+ const char*pid=role?"/proc/2002":"/proc/2001",*exe=role?"/proc/2002/exe":"/proc/2001/exe";
+ if(!strcmp(p,"/proc"))return 1;if(!strcmp(p,pid))return 2;if(!strcmp(p,"/proc/self"))return 3;if(!strcmp(p,exe)||!strcmp(p,"/proc/self/exe"))return 4;return 0;
+}
+static void c0_proc_stat(struct pfw_session*s,unsigned role,int kind,bool follow,uint8_t*out){
+ if(kind==4&&follow){stat_x86(s,&s->n[s->role_exe[role]],out);return;}
+ memset(out,0,PFW_V3_STAT_BYTES);p64(out,UINT64_C(0x50465736));p64(out+8,kind*2u+role+1u);p64(out+16,1);p32(out+24,(kind==1||kind==2||(kind==3&&follow))?0040555u:0120777u);p32(out+28,kind==1?0:1001);p32(out+32,kind==1?0:1001);p64(out+56,PFW_PAGE_BYTES);
+ if(kind==3&&!follow)p64(out+48,4);if(kind==4)p64(out+48,strlen(s->n[s->role_exe[role]].path));
+}
+static bool c0_engine_special(struct pfw_session*s,unsigned role,uint16_t op,const uint8_t*b,size_t len,uint8_t*out,uint32_t*sz,int*err,int*handled){
+ *handled=0;if(!s->c0_stdio_ready[role])return true;
+ if(op==PFW_OPENAT||op==PFW_V3_OPEN_MODE||op==PFW_READLINKAT||op==PFW_V3_STATAT_X86||op==PFW_V3_ACCESS){
+  size_t at=op==PFW_OPENAT?20:op==PFW_V3_OPEN_MODE||op==PFW_V3_ACCESS?24:op==PFW_READLINKAT?16:17;char p[PFW_PATH_CAP];
+  if(len<at+2||!patharg(b,len,&at,p)||at!=len)return false;
+  if(p[0]!='/')return true;int k=c0_proc_kind(role,p);bool null=!strcmp(p,"/dev/null"),ntsync=!strcmp(p,"/dev/ntsync"),dev=!strcmp(p,"/dev");
+  if(!k&&!null&&!ntsync&&!dev)return true;*handled=1;
+  if(ntsync){*err=X_ENOENT;return true;}
+  if(op==PFW_READLINKAT){const char*t=k==3?(role?"2002":"2001"):k==4?s->n[s->role_exe[role]].path:NULL;if(!t){*err=X_EINVAL;return true;}*sz=(uint32_t)strlen(t);memcpy(out,t,*sz);return true;}
+  if(op==PFW_V3_STATAT_X86){if(b[16]>1)return false;if(k)c0_proc_stat(s,role,k,b[16],out);else if(null){uint32_t ni;*err=c0_virtual_node(s,PFW_C0_NULL,role,0,&ni);if(*err)return true;c0_typed_stat(s,&s->n[ni],out);}else{memset(out,0,PFW_V3_STAT_BYTES);p64(out,UINT64_C(0x50465735));p64(out+8,1);p64(out+16,2);p32(out+24,0040555u);p64(out+56,PFW_PAGE_BYTES);}*sz=PFW_V3_STAT_BYTES;return true;}
+  if(op==PFW_V3_ACCESS){if((u32(b+16)!=0&&u32(b+16)!=4)||(u32(b+20)!=0&&u32(b+20)!=0x200))*err=X_EINVAL;return true;}
+  if(!null||op!=PFW_OPENAT||u32(b+16)!=PFW_O_RDWR){*err=X_EACCES;return true;}
+  uint32_t ni;*err=c0_virtual_node(s,PFW_C0_NULL,role,0,&ni);if(!*err)*err=open_desc(s,role,ni,PFW_O_RDWR,out);if(!*err)*sz=16;return true;
+ }
+ if(len<16)return true;struct desc*d=NULL;if(getdesc(s,role,b,&d))return true;struct node*n=&s->n[d->node];unsigned kind=n->kind;
+ if((op==PFW_V3_FSTAT_X86||op==PFW_FSTAT)&&c0_typed_stat_kind(kind)){
+  if(len!=16)return false;*handled=1;if(op==PFW_FSTAT){meta(n,out);*sz=PFW_META_BYTES;}else{c0_typed_stat(s,n,out);*sz=PFW_V3_STAT_BYTES;}return true;
+ }
+ if(!c0_device_kind(kind))return true;
+ switch(op){
+ case PFW_READ:
+  if(len!=20||u32(b+16)>PFW_IO_MAX)return false;*handled=1;if(d->access==PFW_O_WRONLY)*err=X_EBADF;return true;
+ case PFW_WRITE:
+  if(len<20||u32(b+16)>PFW_IO_MAX||len!=20u+u32(b+16))return false;*handled=1;{uint32_t nout=0;*err=c0_log_write(s,role,d,b+20,u32(b+16),&nout);if(!*err){p32(out,nout);*sz=4;}}return true;
+ case PFW_V6_WRITEV:
+  if(len<18)return false;{unsigned cnt=u16(b+16);if(!cnt||cnt>6||len<18u+4u*cnt)return false;uint32_t count=0;for(unsigned i=0;i<cnt;i++){uint32_t z=u32(b+18+4*i);if(z>PFW_IO_MAX-count)return false;count+=z;}if(len-18u-4u*cnt!=count)return false;
+  uint32_t nout=0;*handled=1;*err=c0_log_write(s,role,d,b+18+4*cnt,count,&nout);if(!*err){p32(out,nout);*sz=4;}}return true;
+ case PFW_V2_GET_FD_FLAGS:case PFW_V2_GET_STATUS:
+  if(len!=16)return false;*handled=1;{int h=findhandle(s,role,b);if(h<0){*err=X_EBADF;return true;}p32(out,op==PFW_V2_GET_FD_FLAGS?s->h[h].cloexec:d->access);*sz=4;}return true;
+ case PFW_CLOSE:return true; /* normal exact VFS descriptor close */
+ case PFW_DUP:case PFW_TRANSFER_ISSUE:case PFW_V2_DUP_REPLACE:case PFW_V2_SET_FD_FLAGS:case PFW_V2_SET_STATUS:case PFW_LSEEK:case PFW_FTRUNCATE:case PFW_PREAD:case PFW_PWRITE:
+  *handled=1;*err=X_ENOTSUP;return true;
+ default:return true;
+ }
+}
+static const unsigned c0_wrapper_ids[]={162,9,10,169,28,26,25},c0_server_ids[]={163,9,10},c0_preloader_ids[]={172,171,9,10,169,28,26,25};
+bool pfw_c0_engine_bootpack(struct pfw_session*s,const struct pfw_authenticated_peer*p,const uint8_t epoch[16],unsigned role,uint8_t*out,size_t len){
+ if(!s||s->dead||!s->c0||!out||role<1||role>3)return false;
+ if(role==1&&(peer_role(s,p)!=0||s->c0_client_phase))return false;
+ if(role==2&&peer_role(s,p)!=1)return false;
+ if(role==3&&(s->c0_client_phase!=1||!epoch||memcmp(epoch,s->c0_exec_epoch,16)))return false;
+ static const size_t sizes[]={0,6803976,7240184,6845232};
+ static const char*const sums[]={NULL,"b55eca1238ca3cfd153aca71a204506317ac075ce6f1d3f37ee3ebeba0e107b8","bdf814d288966ed2912e0636f5cc718f82c534389d90fa3f2220892ae869ffb9","bcdfca321e1ffa5bc67b8343f978134df701cfe4bc53afd7aff033caf2da4ad7"};
+ const unsigned*ids=role==1?c0_wrapper_ids:role==2?c0_server_ids:c0_preloader_ids;unsigned count=role==1?7:role==2?3:8;
+ if(len!=sizes[role]||s->c0_boot_built[role-1])return false;memset(out,0,len);memcpy(out,"PFC0ELF1",8);p32(out+8,1);p32(out+12,role);p32(out+16,count);size_t at=24+56u*count;
+ for(unsigned i=0;i<count;i++){
+  const struct c0_image_pin*pin=NULL;const struct catrow*r=NULL;for(unsigned j=0;j<sizeof(c0_images)/sizeof(*c0_images);j++)if(c0_images[j].id==ids[i])pin=&c0_images[j];
+  for(unsigned j=0;j<s->cat->count;j++)if(s->cat->r[j].id==ids[i])r=&s->cat->r[j];
+  uint8_t h[32];if(!pin||!r||r->size!=pin->size||(r->flags&MUTABLE)||r->off>s->cat->pack_len||r->size>s->cat->pack_len-r->off||at>len||r->size>len-at||!hash(s->cat->pack+r->off,r->size,h)||!eqhex(h,pin->sha))goto fail;
+  uint8_t*q=out+24+56u*i;p32(q,ids[i]);p64(q+8,at);p64(q+16,r->size);memcpy(q+24,h,32);memcpy(out+at,s->cat->pack+r->off,r->size);at+=r->size;
+ }
+ uint8_t h[32];if(at!=len||!hash(out,len,h)||!eqhex(h,sums[role]))goto fail;s->c0_boot_built[role-1]=true;return true;
+fail:wipe(out,len);clear_session(s);return false;
 }

@@ -127,7 +127,7 @@ void pfw_catalogue_close(struct pfw_verified_catalogue*c){if(c){c->verified=fals
 struct page{uint32_t index;uint8_t data[PFW_PAGE_BYTES];struct page*next;};
 struct node{
 #ifdef PFW_C0_UNIFIED_HOST
- bool c0_tag,c0_closed,c0_promoted,c0_mapped;struct c0_handle c0h;struct c0_lease c0l;
+ bool c0_tag,c0_closed,c0_promoted,c0_mapped;struct c0_handle c0h;struct c0_lease c0l;uint8_t c0_log_role,c0_log_stream;
 #endif
  bool used,linked,mutable,prefix,passcred,ever_data;uint16_t kind,mode,ipc,eidx;uint8_t side;uint64_t id,size,mtime,atime,ctime,base_limit;uint32_t refs;const struct catrow*base;struct page*pages;char path[PFW_PATH_CAP],target[PFW_PATH_CAP];};
 struct snaprow{uint64_t ino;uint8_t type;char name[PFW_PATH_CAP];};
@@ -139,7 +139,7 @@ struct hdl{bool used,cloexec;uint8_t token[16];uint32_t desc;unsigned role;};
 struct ticket{bool used;uint8_t token[32];uint32_t desc;unsigned dest;uint16_t kind;};
 struct pfw_authenticated_peer{unsigned role;bool active;uint64_t next;};
 struct fifo{uint8_t*buf;uint32_t head,used;uint64_t read_pos,write_pos;};
-struct ipc_pair{bool used,stream,alive[2],write_open[2];uint32_t node[2];struct fifo q[2];};
+struct ipc_pair{bool used,stream,alive[2],write_open[2];uint64_t identity;uint32_t node[2];struct fifo q[2];};
 struct io_tx{bool active,bulk,positional,v5,recvmsg;uint8_t token[16];uint32_t desc,total,sent,alloc,control,reserved;uint64_t start,ctrl_mask;uint8_t*data;};
 struct control{bool active,cred;uint16_t pair;uint8_t side,sender;uint32_t held;uint64_t anchor,end;};
 struct interest{bool used;uint32_t desc,slot,events;uint64_t gen,data;};
@@ -150,6 +150,7 @@ struct pfw_session{
 #ifdef PFW_C0_UNIFIED_HOST
  struct c0_provider*c0;bool c0_scope,c0_fault,c0_worker_bound,c0_worker_pending;uint64_t c0_pending_node;uint8_t c0_pending_challenge[16];
  unsigned c0_client_phase;struct pfw_authenticated_peer c0_replacement;uint8_t c0_exec_epoch[16];
+ bool c0_stdio_ready[2],c0_boot_built[3];uint32_t c0_null_node,c0_log_used[2][2];uint8_t c0_stdio[2][3][16],c0_log[2][2][65536];
 #endif
  const struct pfw_verified_catalogue*cat;bool dead;uint16_t protocol;uint64_t serial,prefix_bytes,section_bytes,desc_serial,now;uint32_t section_count,dirty,snapshots,cwd[2],role_exe[2];uint16_t umask[2];
  struct transaction tx[2];struct io_tx iotx[2];struct ipc_pair ipc[PFW_V4_PIPE_MAX+PFW_V4_STREAM_MAX];uint32_t pipe_count,stream_count,queue_bytes;struct control ctrl[PFW_V5_CONTROLS];uint32_t listener,socket_path,pending[PFW_V5_BACKLOG],pending_count;bool listening;char server_dir[PFW_PATH_CAP];struct epobj ep[PFW_V6_EPOLL_MAX];struct waitrec wait[2];struct lockrec lock;
@@ -206,7 +207,7 @@ static void clear_session(struct pfw_session*s){
     wipe(s->n,sizeof(s->n));wipe(s->d,sizeof(s->d));wipe(s->h,sizeof(s->h));wipe(s->t,sizeof(s->t));
 #ifdef PFW_C0_UNIFIED_HOST
     s->c0_worker_pending=false;s->c0_pending_node=0;wipe(s->c0_pending_challenge,16);
-    s->c0_replacement.active=false;wipe(s->c0_exec_epoch,16);
+    s->c0_replacement.active=false;wipe(s->c0_exec_epoch,16);wipe(s->c0_stdio,sizeof(s->c0_stdio));wipe(s->c0_log,sizeof(s->c0_log));wipe(s->c0_log_used,sizeof(s->c0_log_used));s->c0_stdio_ready[0]=s->c0_stdio_ready[1]=false;
 #endif
     s->prefix_bytes=s->section_bytes=s->section_count=s->dirty=0;s->peers[0].active=s->peers[1].active=false;
 }

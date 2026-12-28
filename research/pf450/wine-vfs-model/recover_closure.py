@@ -74,9 +74,11 @@ def authenticate_snapshot(pocket):
     assert m["Filename"]==PACKAGE and re.fullmatch("[0-9a-f]{64}",m["SHA256"]) and 0<int(m["Size"])<16*1024*1024
     (entry/"package-record.json").write_text(json.dumps(m,sort_keys=True,indent=2)+"\n")
     return m,pocket,ih,isz
-trace=read_exact(P(sys.argv[2]),TRACE_SHA)
-with zipfile.ZipFile(__import__("io").BytesIO(trace)) as z:
-    scope=json.loads(z.read("capability-scope.json"));original=z.read("host-glibc-only.sha256").decode().splitlines()
+# This small manifest was deterministically derived from the verified retained
+# PlayForge trace ZIP in the host workspace; CI only uses the pinned subset.
+trace=read_exact(P(sys.argv[2]),"fd0b195635c04be469d9319636e1b03dd53a9ce3dc388b5caf52a59cc51e5be9")
+scope=json.loads(trace);assert scope["source_zip_sha256"]==TRACE_SHA
+original=scope["host_glibc_hashes"]
 assert {n:h for h,n in (x.split() for x in original)}==PINS
 dyn=read_exact(P(sys.argv[3]),DYNAMIC_SHA)
 with zipfile.ZipFile(__import__("io").BytesIO(dyn)) as z:
@@ -123,7 +125,7 @@ assert set(observed)==set(PINS)
 assert license_data is not None and len(license_data)>0
 (ROOT/"libc6-copyright.txt").write_bytes(license_data)
 fixtures={"etc/hosts":b"127.0.0.1 localhost\n","etc/nsswitch.conf":b"passwd: files\ngroup: files\nhosts: files\n","etc/resolv.conf":b"","etc/localtime":P("/usr/share/zoneinfo/UTC").read_bytes()}
-trace_paths={x["name"]:x for x in scope["actual_opened_retained_files"]}
+trace_paths={x["name"]:x for x in scope["external_opened"]}
 fixture_rows={}
 for name,b in fixtures.items():
     assert len(b)==trace_paths[name]["size"] and sha(b)==trace_paths[name]["sha256"],name

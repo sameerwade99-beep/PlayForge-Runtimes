@@ -13,11 +13,27 @@
 /* Host transport calls only on explicitly precreated descriptors.
  * No pathname, socket creation, exec, process registration or guest syscall. */
 bool pfw_enable_credentials(int fd){int yes=1;return setsockopt(fd,SOL_SOCKET,SO_PASSCRED,&yes,sizeof(yes))==0;}
-static bool fixed_channel(int fd){
+static bool channel_meta(int fd,struct stat*st,bool initial){
     int t=-1,pass=0;socklen_t a=sizeof(t),b=sizeof(pass);struct sockaddr_un p;socklen_t n=sizeof(p);
-    return !getsockopt(fd,SOL_SOCKET,SO_TYPE,&t,&a)&&a==sizeof(t)&&t==SOCK_SEQPACKET&&
-           !getsockopt(fd,SOL_SOCKET,SO_PASSCRED,&pass,&b)&&b==sizeof(pass)&&pass==1&&
-           !getpeername(fd,(struct sockaddr*)&p,&n)&&p.sun_family==AF_UNIX&&n==offsetof(struct sockaddr_un,sun_path);
+    if(fstat(fd,st)||!S_ISSOCK(st->st_mode)||!st->st_ino||
+       getsockopt(fd,SOL_SOCKET,SO_TYPE,&t,&a)||a!=sizeof(t)||t!=SOCK_SEQPACKET||
+       getsockopt(fd,SOL_SOCKET,SO_PASSCRED,&pass,&b)||b!=sizeof(pass)||pass!=1||
+       getpeername(fd,(struct sockaddr*)&p,&n)||p.sun_family!=AF_UNIX)return false;
+    if(n==offsetof(struct sockaddr_un,sun_path))return true;
+    /* SO_PASSCRED may autobind an already connected unnamed UNIX socket on
+     * first send. Accept only Linux-generated NUL+5 hex name AFTER the exact
+     * initially unnamed descriptor identity has been pinned. No pathname. */
+    if(initial||n!=offsetof(struct sockaddr_un,sun_path)+6||p.sun_path[0])return false;
+    for(unsigned i=1;i<6;i++){char c=p.sun_path[i];if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;}
+    return true;
+}
+bool pfw_prepare_channel(int fd,struct pfw_channel*c){
+    struct stat st;if(!c||!channel_meta(fd,&st,true))return false;
+    *c=(struct pfw_channel){.fd=fd,.dev=(uint64_t)st.st_dev,.ino=(uint64_t)st.st_ino,.prepared=true};return true;
+}
+static bool fixed_channel(const struct pfw_channel*c){
+    struct stat st;return c&&c->prepared&&channel_meta(c->fd,&st,false)&&
+        c->dev==(uint64_t)st.st_dev&&c->ino==(uint64_t)st.st_ino;
 }
 bool pfw_send_packet(int fd,const uint8_t*b,size_t n){
     if(!b||!n||n>PFW_FRAME_MAX)return false;
@@ -65,7 +81,7 @@ static int64_t nowms(void){struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t
 struct pfw_transport_result pfw_serve_fixed(struct pfw_session*s,const struct pfw_channel c[2],int cancel,unsigned m0,unsigned m1,int timeout){
     struct pfw_transport_result r={.code=PFW_TRANSPORT_IO,.role=2};
     if(!s||!c||!m0||!m1||m0>64||m1>64||timeout<10||timeout>30000||c[0].fd==c[1].fd||cancel==c[0].fd||cancel==c[1].fd||c[0].peer==c[1].peer||
-       c[0].expected.pid<=0||c[1].expected.pid<=0||c[0].expected.pid==c[1].expected.pid||!fixed_channel(c[0].fd)||!fixed_channel(c[1].fd))goto done;
+       c[0].expected.pid<=0||c[1].expected.pid<=0||c[0].expected.pid==c[1].expected.pid||!fixed_channel(&c[0])||!fixed_channel(&c[1])|| (c[0].dev==c[1].dev&&c[0].ino==c[1].ino))goto done;
     struct stat st;int flags=fcntl(cancel,F_GETFL);if(flags<0||(flags&O_ACCMODE)!=O_RDONLY||fstat(cancel,&st)||!S_ISFIFO(st.st_mode))goto done;
     unsigned max[2]={m0,m1};int64_t now=nowms();if(now<0)goto done;int64_t end=now+timeout;
     uint8_t req[PFW_FRAME_MAX],resp[PFW_FRAME_MAX];

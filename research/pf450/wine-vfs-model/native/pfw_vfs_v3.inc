@@ -19,7 +19,7 @@ static int v3_xattr(struct pfw_session*s,struct node*n,const char*attr,uint32_t 
  if(count>PFW_IO_MAX)return X_EINVAL;
  if(!metadata_perm(n,0400))return X_EACCES;
  /* Only exact known tracked virtual absence; no native xattr lookup. */
- return !strcmp(attr,"user.DOSATTRIB")||(s->protocol==PFW_PROTOCOL_V5&&!strcmp(attr,"user.WINEREPARSE"))?X_ENODATA:X_ENOTSUP;
+ return !strcmp(attr,"user.DOSATTRIB")||(s->protocol>=PFW_PROTOCOL_V5&&!strcmp(attr,"user.WINEREPARSE"))?X_ENODATA:X_ENOTSUP;
 }
 static unsigned dir_links(struct pfw_session*s,const struct node*n){
  if(!n->linked)return 0;

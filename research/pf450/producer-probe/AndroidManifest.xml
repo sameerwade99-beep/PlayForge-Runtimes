@@ -1,0 +1,12 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.playforge.pf450.producerprobe" android:versionCode="1" android:versionName="PF450-producer-probe-1">
+    <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="36"/>
+    <application android:label="PF450 Producer Probe" android:allowBackup="false"
+        android:debuggable="false" android:extractNativeLibs="true" android:usesCleartextTraffic="false"
+        android:supportsRtl="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter><action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+        </activity>
+    </application>
+</manifest>

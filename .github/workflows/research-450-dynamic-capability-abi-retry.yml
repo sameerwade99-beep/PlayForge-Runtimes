@@ -1,0 +1,101 @@
+name: PF450 fixed dynamic ABI-only host retry exact retained pack
+on:
+  push:
+    branches: [research-450-dynamic-capability-host]
+    paths: ['.github/workflows/research-450-dynamic-capability-abi-retry.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore exact signed pack and verify narrow int ABI test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pf450-dynamic"
+          cd "$RUNNER_TEMP/pf450-dynamic"
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18057082051/zip > retained.zip
+          echo '3ad5ed0344135c6c004f9ffec161701c7337b137553bff78aa5aa0935422e1d7  retained.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import pathlib,zipfile
+          with zipfile.ZipFile('retained.zip') as z:
+              for n in z.namelist():
+                  if n.endswith('/') or n.startswith('build/'):continue
+                  p=pathlib.Path(n);assert not p.is_absolute() and '..' not in p.parts
+                  p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(z.read(n))
+          PY
+          sha256sum -c report/input-pins.sha256
+          sha256sum -c report/model.sha256
+          openssl cms -verify -binary -inform DER -in model.sig -content model-installed/base-resource.zip -CAfile model-cert.pem -purpose any -out /dev/null
+          sudo chown root:root model-installed model-installed/base-resource.zip
+          sudo chmod 0444 model-installed/base-resource.zip
+          sudo chmod 0555 model-installed
+          test "$(id -u)" != 0
+          src="$GITHUB_WORKSPACE/research/pf450/dynamic-capability-host"
+          gcc -Wall -Wextra -Werror -O2 "$src/fd-abi-test.c" -o fd-abi-test
+          ./fd-abi-test
+          grep -F 'if(fd!=-1||off)return -TARGET_EACCES;' "$src/capability-syscalls.inc"
+          grep -F 'if(!o||o->id!=VC_DSO)return -TARGET_EBADF;' "$src/capability-syscalls.inc"
+          echo PF450_DYN_EXACT_RETAINED_SIGNED_PACK_AND_SIGNED_INT32_FD_ABI_OK
+      - name: Build exact restricted QEMU host entrypoint once
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-dynamic"
+          ulimit -c 0
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc make ninja-build pkg-config libglib2.0-dev libpixman-1-dev libffi-dev python3-venv gettext
+          python3 -m venv meson-env
+          meson-env/bin/pip install 'meson==1.8.5'
+          export PATH="$PWD/meson-env/bin:$PATH"
+          curl -fL --retry 3 https://download.qemu.org/qemu-11.1.4.tar.xz -o qemu-11.1.4.tar.xz
+          echo '2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458  qemu-11.1.4.tar.xz' | sha256sum -c -
+          test "$(stat -c %s qemu-11.1.4.tar.xz)" = 141844288
+          tar -xJf qemu-11.1.4.tar.xz
+          src="$GITHUB_WORKSPACE/research/pf450/dynamic-capability-host"
+          cd qemu-11.1.4
+          cp "$src/dynamic-gate.inc" linux-user/pf450-dynamic-gate.inc
+          cp "$src/capability-syscalls.inc" linux-user/pf450-capability-syscalls.inc
+          cp "$src/fd-abi.h" linux-user/pf450-fd-abi.h
+          cp ../pf450-dynamic-pins.h linux-user/
+          python3 "$src/patch-qemu.py" | tee ../report/source-scope.txt
+          sha256sum linux-user/mmap.c linux-user/main.c linux-user/linuxload.c linux-user/elfload.c linux-user/loader.h linux-user/syscall.c tcg/region.c linux-user/pf450-* > ../report/patched-source.sha256
+          cd ..
+          mkdir build
+          cd build
+          ../qemu-11.1.4/configure --target-list=x86_64-linux-user --without-default-features --enable-tcg --disable-tcg-interpreter --disable-docs --disable-werror > ../report/configure.log 2>&1 || { tail -n 80 ../report/configure.log;exit 1; }
+          ninja -j2 qemu-x86_64 > ../report/build.log 2>&1 || { tail -n 120 ../report/build.log;exit 1; }
+          grep -F 'tcg/tcg.c' compile_commands.json >/dev/null
+          ! grep -F 'tcg/tci.c' compile_commands.json >/dev/null
+          sha256sum qemu-x86_64 | tee ../report/host-engine.sha256
+      - name: Actual combined dynamic ELF and typed capability proof
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-dynamic"
+          ulimit -c 0
+          python3 "$GITHUB_WORKSPACE/research/pf450/dynamic-capability-host/host-proof.py" | tee report/evidence.txt
+          grep -qx PF450_DYN_HOST_COMPLETE_NO_ANDROID_NO_WINE_NO_FPS report/evidence.txt
+          sha256sum -c report/input-pins.sha256
+          sha256sum -c report/model.sha256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pf450-dynamic-host-abi-retry-proof
+          path: |
+            ${{ runner.temp }}/pf450-dynamic/report/
+            ${{ runner.temp }}/pf450-dynamic/client
+            ${{ runner.temp }}/pf450-dynamic/server
+            ${{ runner.temp }}/pf450-dynamic/interpreter
+            ${{ runner.temp }}/pf450-dynamic/libpf450caps.so
+            ${{ runner.temp }}/pf450-dynamic/data
+            ${{ runner.temp }}/pf450-dynamic/pack.bin
+            ${{ runner.temp }}/pf450-dynamic/pf450-dynamic-pins.h
+            ${{ runner.temp }}/pf450-dynamic/model-installed/base-resource.zip
+            ${{ runner.temp }}/pf450-dynamic/model-cert.pem
+            ${{ runner.temp }}/pf450-dynamic/model.sig
+            ${{ runner.temp }}/pf450-dynamic/build/qemu-x86_64
+          retention-days: 14

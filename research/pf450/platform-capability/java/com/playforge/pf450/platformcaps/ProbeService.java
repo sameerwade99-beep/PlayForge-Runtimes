@@ -1,4 +1,4 @@
-package com.playforge.pf450.platformtelemetry;
+package com.playforge.pf450.platformalias;
 import android.app.Service;
 import android.content.Intent;
 import android.os.*;
@@ -68,7 +68,7 @@ public final class ProbeService extends Service {
         finally{synchronized(lock){boolean c1=closeOne(duplicate),c2=closeOne(duplicate2);if(!c1||!c2)s.closeOk=false;}}
     }
     private void work(State s){
-        int[] result=new int[32];result[0]=5;result[3]=result[4]=result[5]=result[6]=-1;
+        int[] result=new int[37];result[0]=5;result[3]=result[4]=result[5]=result[6]=-1;
         try{
             String sentinel=getApplicationInfo().dataDir+"/cache/pf450-sentinel";
             int[] checks=NativeBridge.controls(sentinel);started(s,checks);
@@ -85,7 +85,7 @@ public final class ProbeService extends Service {
             try{Protocol.call(s.cb,Protocol.CALLBACK,Protocol.RESULT,p->{p.writeLong(s.token);p.writeIntArray(send);p.writeInt(s.closeOk?1:0);});}
             catch(RemoteException|RuntimeException ignored){}
             // A spawned child without exact reap is never a releasable service.
-            if(send==null||send.length!=32||(send[3]>0&&send[7]!=1)||(send[4]>0&&send[8]!=1))Process.killProcess(Process.myPid());
+            if(send==null||send.length!=37||(send[3]>0&&send[7]!=1)||(send[4]>0&&send[8]!=1))Process.killProcess(Process.myPid());
         }
     }
     private final Binder binder=new Binder(){

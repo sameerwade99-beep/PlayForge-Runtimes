@@ -31,7 +31,8 @@ enum {ST_PAGE=1,ST_CREATE,ST_SIZE,ST_PROTECT,ST_RX,ST_RW,ST_IPC,ST_SPAWN,ST_READ
 enum {OK=0,CANCEL=2,OWNER=3,TIMEOUT=4,BLOCKED=5,RX_ALLOWED=6};
 struct result {int outcome,stage,error,pid[2],status[2],reaped[2],eof[2],maps[2],closed;};
 typedef bool (*observe_fn)(void *,int,pid_t,int,pid_t);
-static void cf(int *p){if(*p>=0){close(*p);*p=-1;}}
+static _Thread_local bool close_error;
+static void cf(int *p){if(*p>=0){if(close(*p))close_error=true;*p=-1;}}
 static int64_t now(void){struct timespec t;return clock_gettime(CLOCK_MONOTONIC,&t)?-1:(int64_t)t.tv_sec*1000+t.tv_nsec/1000000;}
 static bool ident(int fd,struct ident *i){struct stat s;if(fstat(fd,&s))return false;i->dev=s.st_dev;i->ino=s.st_ino;return i->ino!=0;}
 static bool same(int fd,struct ident i){struct ident x;return ident(fd,&x)&&x.dev==i.dev&&x.ino==i.ino;}
@@ -103,7 +104,7 @@ int main(int argc,char **argv){
     cf(&a);cf(&b);
     if(!wr(1,"READY\n",6)||!rd(0,&x,1)||x!='y')goto done;
     ok=true;
-done:cf(&a);cf(&b);if(munmap(p,SZ))ok=false;close(3);close(4);return ok?0:69;
+done:cf(&a);cf(&b);if(munmap(p,SZ))ok=false;if(close(3))ok=false;if(close(4))ok=false;return ok&&!close_error?0:69;
 }
 #else
 #include "pf_sha256.h"
@@ -151,6 +152,7 @@ end:if(ia)posix_spawn_file_actions_destroy(&a);if(it)posix_spawnattr_destroy(&at
 }
 static bool wait_exact(pid_t p,int *st,int timeout){int64_t end=now()+timeout;while(now()<end){pid_t w=waitpid(p,st,WNOHANG);if(w==p)return true;if(w<0&&errno!=EINTR)return false;struct timespec t={0,10000000};nanosleep(&t,NULL);}return false;}
 struct result platform_run(const char *dir,int control,bool pause,int timeout,observe_fn observe,void *ctx){
+    close_error=false;
     struct result r={.outcome=BLOCKED,.stage=ST_PAGE,.pid={-1,-1},.status={-1,-1}};
     int shm=-1,peer[2]={-1,-1},typed[2]={-1,-1},pp[2]={-1,-1},in[2][2]={{-1,-1},{-1,-1}},out[2][2]={{-1,-1},{-1,-1}},pidfd[2]={-1,-1},nullfd=-1;
     void *mem=MAP_FAILED;char path[PATH_MAX];struct handshake h[2]={0};int64_t deadline=now()+timeout;
@@ -203,6 +205,6 @@ done:
         if(r.pid[i]>0&&!r.reaped[i]){if(pidfd[i]>=0)pidfd_send_signal(pidfd[i],SIGKILL,NULL,0);else kill(r.pid[i],SIGKILL);r.reaped[i]=wait_exact(r.pid[i],&r.status[i],2000);if(!r.reaped[i])r.outcome=BLOCKED;}
         cf(&pidfd[i]);cf(&peer[i]);cf(&typed[i]);cf(&pp[i]);cf(&in[i][0]);cf(&in[i][1]);cf(&out[i][0]);cf(&out[i][1]);
     }
-    cf(&nullfd);r.closed=1;if(mem!=MAP_FAILED&&munmap(mem,SZ))r.closed=0;if(shm>=0&&close(shm))r.closed=0;if(!r.closed)r.outcome=BLOCKED;return r;
+    cf(&nullfd);r.closed=!close_error;if(mem!=MAP_FAILED&&munmap(mem,SZ))r.closed=0;if(shm>=0&&close(shm))r.closed=0;if(!r.closed)r.outcome=BLOCKED;return r;
 }
 #endif

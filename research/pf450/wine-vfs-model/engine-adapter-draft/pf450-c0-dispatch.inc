@@ -74,8 +74,11 @@ static abi_long c0_vfs_mmap(uint64_t addr,uint64_t len,unsigned prot,unsigned fl
   size_t actual=0;if(id>UINT_MAX||!pf450_dyn_image((int)id,&actual)||actual!=size||!linked)pf450_c0_stop("MMAP_UNPINNED_IMAGE");
   return c0_signed_map(addr,len,prot,flags,(unsigned)id,off);
  }
- if(kind!=PFW_PREFIX||c0_role!=2||linked)pf450_c0_stop("MMAP_NONFIXED_DATA");
- if(prot&4u)return c0_probe_rx(t,len,prot,flags,off);
+ if(kind!=PFW_PREFIX||c0_role!=2)pf450_c0_stop("MMAP_NONFIXED_DATA");
+ /* Wine source checks an exact linked one-byte tmpmap before unlink.
+  * Broker verifies provenance and returns NX denial, no native execution. */
+ if(prot&4u){if(!linked||size!=1||addr||len!=4096||prot!=5||flags!=XMAP_PRIVATE||off)pf450_c0_stop("MMAP_RX_PROBE_SHAPE");return c0_probe_rx(t,len,prot,flags,off);}
+ if(linked)pf450_c0_stop("MMAP_SHARED_NOT_UNLINKED");
  if(size!=len)pf450_c0_stop("MMAP_SECTION_SIZE");return c0_shared_map(t,id,addr,len,prot,flags,off);
 }
 static abi_long c0_brk(uint64_t request){

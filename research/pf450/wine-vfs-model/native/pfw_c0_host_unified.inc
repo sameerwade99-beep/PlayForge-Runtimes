@@ -146,3 +146,74 @@ int pfw_c0_worker_release(struct pfw_session*s,const struct pfw_authenticated_pe
  if(peer_role(s,p)!=C0_ROLE_SERVER||!s->c0||!s->c0_worker_bound||s->c0_worker_pending)return X_EACCES;
  return c0_unmap_impl(s,p,l,len,off);
 }
+
+static bool c0_exact_text(const char*a,const char*b){
+ if(!a||!b)return false;size_t n=strlen(b);if(n>1024)return false;for(size_t i=0;i<n;i++)if(a[i]!=b[i])return false;return a[n]==0;
+}
+static const char*const c0_env[]={
+ "PATH=/runtime/wine-wow64/bin","LC_ALL=C","HOME=/home/pf401","TMPDIR=/private-tmp","USER=pf401","LOGNAME=pf401","WINEPREFIX=/runtime/prefix","WINEARCH=win64","WINEDEBUG=-all","WINEDLLOVERRIDES=mscoree,mshtml=;dnsapi=;winex11.drv=","LD_LIBRARY_PATH=/runtime/guest-libs","WINELOADERNOEXEC=1"
+};
+static const char*c0_preloader="/runtime/wine-wow64/lib/wine/x86_64-unix/wine-preloader";
+static const char*c0_wine="/runtime/wine-wow64/lib/wine/x86_64-unix/wine";
+static const char*c0_i386_preloader="/runtime/wine-wow64/lib/wine/i386-unix/wine-preloader";
+static const char*c0_i386_wine="/runtime/wine-wow64/lib/wine/i386-unix/wine";
+static bool c0_argv(const char*const argv[],size_t argc,const char*a,const char*b){
+ if(!argv||argc!=(b?3u:2u)||argv[argc])return false;
+ return c0_exact_text(argv[0],a)&&(!b||c0_exact_text(argv[1],b))&&c0_exact_text(argv[argc-1],"C:\\pf444.exe");
+}
+int pfw_c0_host_exec_request(struct pfw_session*s,const struct pfw_authenticated_peer*p,const char*path,const char*const argv[],size_t argc,const char*const env[],size_t envc,uint8_t epoch[16]){
+ if(peer_role(s,p)!=0||!s->c0||s->c0_client_phase||!epoch)return X_EACCES;
+ bool valid=env&&envc==sizeof(c0_env)/sizeof(*c0_env)&&!env[envc];
+ for(unsigned i=0;valid&&i<envc;i++)valid=c0_exact_text(env[i],c0_env[i]);
+ if(valid&&c0_exact_text(path,c0_i386_preloader)&&c0_argv(argv,argc,c0_i386_preloader,c0_i386_wine)&&findnode(s,path)<0)return X_ENOENT;
+ if(valid&&c0_exact_text(path,c0_i386_wine)&&c0_argv(argv,argc,c0_i386_wine,NULL)&&findnode(s,path)<0)return X_ENOENT;
+ if(!valid||!c0_exact_text(path,c0_preloader)||!c0_argv(argv,argc,c0_preloader,c0_wine)){clear_session(s);return X_EACCES;}
+ /* First wrapper transition only: reject any non-bootstrap descriptor
+  * until an authoritative numeric-slot ledger is separately implemented.
+  * No guessed inherited FD semantics. No client IPC/pending operation. */
+ bool clean=!s->tx[0].active&&!s->iotx[0].active&&!s->wait[0].active&&!s->pending_count&&!s->c0_worker_pending&&!(s->lock.active&&s->lock.role==0);
+ for(unsigned i=0;i<PFW_HANDLES_MAX;i++)if(s->h[i].used&&!s->h[i].role)clean=false;
+ for(unsigned i=0;i<PFW_TICKETS_MAX;i++)if(s->t[i].used)clean=false;
+ for(unsigned i=0;i<PFW_V5_CONTROLS;i++)if(s->ctrl[i].active)clean=false;
+ if(!clean||!random_token(s,s->c0_exec_epoch,16)){clear_session(s);return X_EACCES;}
+ s->c0_client_phase=1;s->peers[0].active=false;memcpy(epoch,s->c0_exec_epoch,16);return 0;
+}
+bool pfw_c0_host_exec_resume(struct pfw_session*s,const uint8_t epoch[16]){
+ /* Supervisor-only after exact old PIDFD reap, EOF and new fixed worker
+  * credential/epoch readiness. This function is not guest callable. */
+ if(!s||!s->c0||s->dead)return false;
+ if(s->c0_client_phase!=1||!epoch||memcmp(epoch,s->c0_exec_epoch,16)){clear_session(s);return false;}
+ int i=findnode(s,c0_preloader);
+ if(i<0||s->n[i].id!=172||s->n[i].mutable||!s->n[i].base||s->n[i].kind!=PFW_RUNTIME){clear_session(s);return false;}
+ s->role_exe[0]=(uint32_t)i;s->c0_replacement=(struct pfw_authenticated_peer){0,true,s->peers[0].next};
+ s->c0_client_phase=2;wipe(s->c0_exec_epoch,16);return true;
+}
+struct c0_image_pin{unsigned id;size_t size;const char*sha;};
+static const struct c0_image_pin c0_images[]={
+ {9,236616,"5fc0940888e9d2e1a00e66d6b1a559c36364ee867683652e1074fa576952cc3f"},
+ {10,2129424,"755a371e86cc9f564ab54f66140747700fb0a103f698f659f2060f707897e09a"},
+ {25,125312,"2bd1552c47799ef67e701e81d4383061fd76059868e446e63560f0dd0d5ec14e"},
+ {26,190456,"5de60ec1bf90cd3d699188eb9ebb333c22b531394e0b030b55048edbd729ed17"},
+ {28,67992,"c66c0e877d919d0cea417cb58372884c00e529f13a9ddf78b9760a16a887dba0"},
+ {162,32320,"ffff8a1f19814c2de522b36229c288022eb40604aa1cbb5367abf7226816459a"},
+ {163,4873952,"1f5a8a2275d239d66a847e776670ee6ce40a423a8a176563f82171333b648b71"},
+ {169,4021440,"9c7f7a3882749862ddad93482af6408dc18618008775c0260606d6f1bd7bac56"},
+ {171,24160,"a07bc8d9eff5d2d4dd531eff7c134cf6661f8ea1e840dd8809933f40a2efdfaa"},
+ {172,49360,"04c329926de900ef8871bec2e12161a0d47d11de7b343d5e35f1a8914e033138"}
+};
+static const struct catrow*c0_image(struct pfw_session*s,const struct pfw_authenticated_peer*p,unsigned id,const struct c0_image_pin**pin){
+ int role=peer_role(s,p);if(role<0||!s->c0)return NULL;
+ bool allowed=id==9||id==10||(role==1?id==163:(id==169||id==25||id==26||id==28||(s->c0_client_phase==0?id==162:(s->c0_client_phase==2&&(id==171||id==172)))));
+ if(!allowed)return NULL;*pin=NULL;for(unsigned i=0;i<sizeof(c0_images)/sizeof(*c0_images);i++)if(c0_images[i].id==id){*pin=&c0_images[i];break;}if(!*pin)return NULL;
+ for(unsigned i=0;i<s->cat->count;i++){const struct catrow*r=&s->cat->r[i];if(r->id==id&&r->size==(*pin)->size&&!(r->flags&MUTABLE)&&r->off<=s->cat->pack_len&&r->size<=s->cat->pack_len-r->off&&(r->kind==PFW_RUNTIME||r->kind==PFW_PINNED_GLIBC))return r;}
+ return NULL;
+}
+bool pfw_c0_host_image_size(struct pfw_session*s,const struct pfw_authenticated_peer*p,unsigned id,size_t*out){
+ const struct c0_image_pin*pin;if(!out||!c0_image(s,p,id,&pin))return false;*out=pin->size;return true;
+}
+bool pfw_c0_host_image_copy(struct pfw_session*s,const struct pfw_authenticated_peer*p,unsigned id,uint8_t*out,size_t len){
+ const struct c0_image_pin*pin;const struct catrow*r=c0_image(s,p,id,&pin);if(!r||!out||len!=pin->size||len>PFW_CACHE_MAX)return false;
+ uint8_t h[32];const uint8_t*data=s->cat->pack+r->off;
+ if(!hash(data,len,h)||!eqhex(h,pin->sha)){clear_session(s);return false;}
+ memcpy(out,data,len);if(!hash(out,len,h)||!eqhex(h,pin->sha)){wipe(out,len);clear_session(s);return false;}return true;
+}

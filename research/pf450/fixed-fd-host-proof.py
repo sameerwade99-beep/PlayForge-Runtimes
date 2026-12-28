@@ -146,21 +146,35 @@ try:
     rc,out,err=finish(start(['--pf450-fixed-positive'],(g,d)),handshake=True)
     assert rc==0 and b'PF450_FD_GUEST_RX_AND_SMC_OK_42_43' in out and b'PF450_FIXED_DATA_FD_IDENTITY_SEALS_HASH_OK' in err,(rc,out,err)
     print('PF450_FD_HOST_RX_SMC_FILE_DATA_AND_SPLIT_WX_OK')
-    rc,out,err=finish(start(['--pf450-fixed-nx'],(g,d)))
+    # Each timed case owns separate open-file descriptions; the loader reads
+    # fd3 and legitimately advances its offset, including in the parent.
+    ng=make(guest,'pf450-guest-data'); nd=make(data,'pf450-fixture-data')
+    allfds.extend([ng,nd])
+    rc,out,err=finish(start(['--pf450-fixed-nx'],(ng,nd)))
     assert rc in (-11,139) and b'PF450_FD_NX_UNEXPECTED_EXECUTION' not in out and b'PF450_FIXED_DATA_FD_IDENTITY_SEALS_HASH_OK' in err,(rc,out,err)
     print('PF450_FD_HOST_NX_TRAP_OK')
+    # Keep the original positive result bytes intact, normalize only the
+    # readonly producer's offset before using it as the valid negative control.
+    assert os.pread(g,len(guest),0)==guest and os.pread(d,len(data),0)==data
+    os.lseek(g,0,os.SEEK_SET); os.lseek(d,0,os.SEEK_SET)
     rw=make(guest,'pf450-guest-data',keep_rw=True)
     wrong=make(bytes([guest[0]^1])+guest[1:],'pf450-guest-data')
     short=make(guest[:-1],'pf450-guest-data')
     unsealed=make(guest,'pf450-guest-data',sealed=False)
     wrong_data=make(bytes([data[0]^1])+data[1:],'pf450-fixture-data')
-    allfds.extend([rw,wrong,short,unsealed,wrong_data])
+    wrong_offset=make(guest,'pf450-guest-data')
+    os.lseek(wrong_offset,1,os.SEEK_SET)
+    symlink_fd=os.open('/proc/self/fd/'+str(g),os.O_PATH|os.O_NOFOLLOW|os.O_CLOEXEC)
+    assert stat.S_ISLNK(os.fstat(symlink_fd).st_mode)
+    allfds.extend([rw,wrong,short,unsealed,wrong_data,wrong_offset,symlink_fd])
     cases=[
       ('writable',['--pf450-fixed-positive'],(rw,d),None,None,'INPUT'),
       ('wrong_hash',['--pf450-fixed-positive'],(wrong,d),None,None,'INPUT'),
       ('wrong_size',['--pf450-fixed-positive'],(short,d),None,None,'INPUT'),
       ('unsealed',['--pf450-fixed-positive'],(unsealed,d),None,None,'INPUT'),
       ('wrong_data',['--pf450-fixed-positive'],(g,wrong_data),None,None,'INPUT'),
+      ('nonzero_offset',['--pf450-fixed-positive'],(wrong_offset,d),None,None,'INPUT'),
+      ('symlink_opath',['--pf450-fixed-positive'],(symlink_fd,d),None,None,'INPUT'),
       ('missing_fd',['--pf450-fixed-positive'],(g,),None,None,'INVENTORY'),
       ('extra_fd',['--pf450-fixed-positive'],(g,d),None,d,'INVENTORY'),
       ('path_arg',['/untrusted/guest'],(g,d),None,None,'ARGS'),
@@ -172,6 +186,7 @@ try:
         assert rc==64 and ('PF450_FD_DENY_'+reason).encode() in err and b'PF450_FIXED_DATA_FD_IDENTITY_SEALS_HASH_OK' not in err,(name,rc,out,err)
         print('PF450_FD_HOST_EXPECTED_DENY',name,reason)
     assert os.pread(g,len(guest),0)==guest and os.pread(d,len(data),0)==data
+    assert os.pread(ng,len(guest),0)==guest and os.pread(nd,len(data),0)==data
     print('PF450_FD_HOST_SOURCE_UNCHANGED_OK')
     print('PF450_FD_HOST_PROOF_COMPLETE_NO_ANDROID_NO_WINE_NO_FPS')
 finally:

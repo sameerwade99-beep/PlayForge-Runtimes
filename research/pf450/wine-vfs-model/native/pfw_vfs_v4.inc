@@ -4,7 +4,7 @@ static void ipc_free_queue(struct pfw_session*s,struct fifo*q){if(q->buf){wipe(q
 static void ipc_drop_endpoint(struct pfw_session*s,struct node*n){
  struct ipc_pair*p=&s->ipc[n->ipc];unsigned side=n->side;
  if(!p->used||side>1||!p->alive[side])return; /* internal invariant checked by construction */
- p->alive[side]=false;if(s->protocol==PFW_PROTOCOL_V5)v5_drop_controls(s,n->ipc,side);ipc_free_queue(s,&p->q[side]);
+ p->alive[side]=false;if(s->protocol>=PFW_PROTOCOL_V5)v5_drop_controls(s,n->ipc,side);ipc_free_queue(s,&p->q[side]);
  if(!p->alive[0]&&!p->alive[1]){ipc_free_queue(s,&p->q[0]);ipc_free_queue(s,&p->q[1]);if(p->stream)s->stream_count--;else s->pipe_count--;memset(p,0,sizeof(*p));}
 }
 static void v4_clear(struct pfw_session*s){
@@ -33,7 +33,7 @@ static int pair_new(struct pfw_session*s,unsigned role,bool stream,uint32_t flag
  if(ix==PFW_V4_PIPE_MAX+PFW_V4_STREAM_MAX)return X_ENOSPC;
  uint8_t*one=calloc(1,PFW_V4_QUEUE_BYTES),*two=stream?calloc(1,PFW_V4_QUEUE_BYTES):NULL;
  if(!one||(stream&&!two)){free(one);free(two);return X_ENOMEM;}
- struct ipc_pair*p=&s->ipc[ix];p->used=true;p->stream=stream;p->alive[0]=p->alive[1]=true;p->q[0].buf=one;p->q[1].buf=two;p->node[0]=ni[0];p->node[1]=ni[1];
+ struct ipc_pair*p=&s->ipc[ix];p->used=true;p->stream=stream;p->alive[0]=p->alive[1]=true;p->write_open[0]=p->write_open[1]=true;p->q[0].buf=one;p->q[1].buf=two;p->node[0]=ni[0];p->node[1]=ni[1];
  s->queue_bytes+=need*PFW_V4_QUEUE_BYTES;if(stream)s->stream_count++;else s->pipe_count++;
  for(unsigned i=0;i<2;i++){struct node*n=&s->n[ni[i]];*n=(struct node){.used=true,.kind=stream?PFW_VSTREAM_ENDPOINT:(i?PFW_VPIPE_WRITE:PFW_VPIPE_READ),.mode=0600,.id=s->serial++,.ipc=(uint16_t)ix,.side=(uint8_t)i};}
  int e=open_desc(s,role,ni[0],flags|(stream?PFW_O_RDWR:PFW_O_RDONLY),out);
@@ -48,7 +48,7 @@ static int ipc_write(struct pfw_session*s,struct desc*d,const uint8_t*in,uint32_
  struct node*n=&s->n[d->node];if(n->kind==PFW_VPIPE_READ)return X_EBADF;
  struct ipc_pair*p=&s->ipc[n->ipc];unsigned dest=p->stream?(1u-n->side):0u;
  *done=0;if(!count)return 0;
- if(!p->alive[dest])return X_EPIPE;
+ if(!p->alive[dest]||(s->protocol==PFW_PROTOCOL_V6&&p->stream&&!p->write_open[n->side]))return X_EPIPE;
  if(!p->stream&&count>PFW_V4_PIPE_BUF)return X_EINVAL; /* larger pipe writes not implemented */
  struct fifo*q=&p->q[dest];uint32_t room=PFW_V4_QUEUE_BYTES-q->used;
  if(!room||(!p->stream&&room<count))return d->nonblock?X_EAGAIN:PFW_V4_WOULD_BLOCK;
@@ -60,7 +60,7 @@ static int ipc_prep(struct pfw_session*s,unsigned role,const uint8_t*b,uint8_t*o
  uint32_t di=(uint32_t)(d-s->d),count=u32(b+16);if(count>PFW_IO_MAX-20u)return X_EINVAL;
  if(s->iotx[role].active||s->tx[role].active||io_pending(s,di))return PFW_V2_BUSY;
  struct ipc_pair*p=&s->ipc[n->ipc];unsigned side=n->side;struct fifo*q=&p->q[side];
- if(!q->used&&count&&p->alive[1u-side])return d->nonblock?X_EAGAIN:PFW_V4_WOULD_BLOCK;
+ if(!q->used&&count&&p->alive[1u-side]&&(!p->stream||s->protocol!=PFW_PROTOCOL_V6||p->write_open[1u-side]))return d->nonblock?X_EAGAIN:PFW_V4_WOULD_BLOCK;
  if(count>q->used)count=q->used;struct io_tx*t=&s->iotx[role];if(!random_token(s,t->token,16))return X_ENOMEM;
  t->active=true;t->desc=di;t->total=count;t->start=q->head;t->bulk=false;d->refs++;
  memcpy(out,t->token,16);p32(out+16,count);if(count)fifo_copy(q,out+20,count);*sz=20+count;return 0;

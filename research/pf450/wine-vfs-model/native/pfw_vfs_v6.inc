@@ -113,7 +113,7 @@ static bool operation_v6(struct pfw_session*s,unsigned role,uint16_t op,const ui
  case PFW_V6_WAIT_RESUME:case PFW_V6_WAIT_CANCEL:
   if(n!=16)return false;{struct waitrec*w=&s->wait[role];if(!w->active||w->deferred||memcmp(w->token,b,16)){e=X_EBADF;break;}
    if(op==PFW_V6_WAIT_CANCEL){wait_finish(s,role);break;}
-   e=wait_outcome(s,role,out,sz);if(e==PFW_V6_DEFERRED){w->deferred=true;w->seq=s->peers[role].next;*sz=0;}else wait_finish(s,role);break;}
+   e=wait_outcome(s,role,out,sz);if(e==PFW_V6_DEFERRED){w->deferred=true;w->seq=active_peer(s,role)->next;*sz=0;}else wait_finish(s,role);break;}
  case PFW_CLOSE:
   if(n!=16)return false;e=getdesc(s,role,b,&d);if(e)break;if(v6_wait_owns(s,role,(uint32_t)(d-s->d))){e=PFW_V2_BUSY;break;}
   {uint32_t ni=d->node;uint64_t id=s->n[ni].id;bool ok=operation_v5(s,role,op,b,n,out,sz,err);if(ok&&!*err)lock_close(s,role,ni,id);return ok;}

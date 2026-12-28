@@ -8,6 +8,7 @@ before="struct maps*m=calloc(1,sizeof(*m));if(!m){gate_note(g,100,errno);return 
 after=before+"""
     /* At the final gate only, canonicalize exact known fixed engine records.
      * Original mapping, permission and descriptor validators are unchanged. */
+    if(!c->used_err||c->used_err>CAP){gate_note(g,107,0);free(m);return false;}
     char*records=malloc(c->used_err+1);if(!records){gate_note(g,100,errno);free(m);return false;}
     if(!pf450_canonical_fixed_markers(c->eb,c->used_err,records,c->used_err+1)){gate_note(g,107,0);free(records);free(m);return false;}"""
 assert b.count(before)==1 and b.count("line_number(c->eb,")==5 and b.count("dso_maps(m,c->eb,base)")==1 and b.count("free(m);return ok;")==1

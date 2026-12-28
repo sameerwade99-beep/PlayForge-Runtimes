@@ -1,0 +1,170 @@
+name: PF450 tiny inert producer stage diagnostic (no engine)
+on:
+  push:
+    branches: [research-450-qemu-linux-user]
+    paths: ['.github/workflows/research-450-inert-producer-probe.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Restore exact host-proven assets and confirm original producer source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          src="$GITHUB_WORKSPACE/research/pf450/producer-probe"
+          prev="$GITHUB_WORKSPACE/research/pf450/lifecycle"
+          test "$(git -C "$GITHUB_WORKSPACE" hash-object "$prev/native-producer.c")" = 43bf277b7cbd3a4277b25f0970e9db23160720f9
+          git -C "$GITHUB_WORKSPACE" show 05473be7bb68712cbf8b7e93412c5a65269b07b9:research/pf450/lifecycle/native-producer.c | cmp - "$prev/native-producer.c"
+          mkdir -p "$RUNNER_TEMP/pf450-producer-probe/report" "$RUNNER_TEMP/pf450-producer-probe/assets"
+          cd "$RUNNER_TEMP/pf450-producer-probe"
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18016898242/zip > host.zip
+          echo '0cf61029e1c5df3a93674c81ca6fc764a58c634c716df84008c1cbcb017056b6  host.zip' | sha256sum -c -
+          python3 - "$src" <<'PY'
+          import hashlib,pathlib,sys,xml.etree.ElementTree as E,zipfile
+          p=pathlib.Path
+          with zipfile.ZipFile('host.zip') as z:
+              for key,digest,size,dest in [('guest','e3649073b017bb8d2f525417a55ee1b0882b9f1df0040732264142fc3d390485',9392,'guest.data'),('fixture.bin','a96347fefd2c52fb6a54bca5690018d87835382ce7c220a79c55e179976c792c',4096,'fixture.data')]:
+                  names=[n for n in z.namelist() if n==key or n.endswith('/'+key)]
+                  assert len(names)==1,names
+                  b=z.read(names[0]);assert len(b)==size and hashlib.sha256(b).hexdigest()==digest
+                  p(dest).write_bytes(b);p('assets',dest).write_bytes(b)
+              pins=[n for n in z.namelist() if n.endswith('/pf450-fixed-pins.h')]
+              assert len(pins)==1
+              p('pf450-fixed-pins.h').write_bytes(z.read(pins[0]))
+          src=p(sys.argv[1]);root=E.parse(src/'AndroidManifest.xml').getroot();a='{http://schemas.android.com/apk/res/android}'
+          assert root.attrib['package']=='com.playforge.pf450.producerprobe'
+          assert [x.tag for x in root]==['uses-sdk','application']
+          assert root.find('uses-sdk').attrib=={a+'minSdkVersion':'34',a+'targetSdkVersion':'36'}
+          app=root.find('application');assert app.attrib[a+'allowBackup']=='false' and app.attrib[a+'debuggable']=='false'
+          assert len(app)==1 and app[0].tag=='activity' and app[0].attrib[a+'name']=='.MainActivity' and app[0].attrib[a+'exported']=='true'
+          assert len(app[0])==1 and app[0][0].tag=='intent-filter'
+          assert [x.attrib[a+'name'] for x in app[0].findall('intent-filter/action')]==['android.intent.action.MAIN']
+          assert [x.attrib[a+'name'] for x in app[0].findall('intent-filter/category')]==['android.intent.category.LAUNCHER']
+          java='\n'.join(x.read_text() for x in (src/'java').rglob('*.java'))
+          for forbidden in ['ProcessBuilder','Runtime.getRuntime','bindService','startService','ACTION_OPEN_DOCUMENT','getExternalStorage','android.permission.INTERNET']:
+              assert forbidden not in java,forbidden
+          print('PF450_PRODUCER_PROBE_ORIGINAL_SOURCE_EXACT_FIXED_ASSETS_PERMISSIONLESS_OK')
+          PY
+      - name: Host exact producer path and 15 first-failure fault tests; no payload execution
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          cd "$RUNNER_TEMP/pf450-producer-probe"
+          src="$GITHUB_WORKSPACE/research/pf450/producer-probe"
+          prev="$GITHUB_WORKSPACE/research/pf450/lifecycle"
+          wrap=(-Wl,--wrap=memfd_create -Wl,--wrap=write -Wl,--wrap=fchmod -Wl,--wrap=fcntl -Wl,--wrap=fstat -Wl,--wrap=open -Wl,--wrap=pread -Wl,--wrap=close -Wl,--wrap=lseek)
+          gcc -Wall -Wextra -Werror -O2 -fPIC -I. -c "$prev/native-producer.c" -o producer-host.o
+          nm -u producer-host.o | tee report/producer-host-imports.txt
+          for sym in memfd_create write fchmod fcntl fstat open pread close lseek; do grep -Eq " U $sym$" report/producer-host-imports.txt; done
+          gcc -Wall -Wextra -Werror -O2 -I. -I"$src" -DPF450_HOST_FAULT_TEST "$src/producer-trace.c" "$src/host-trace-test.c" producer-host.o "${wrap[@]}" -o trace-host
+          ./trace-host | tee report/host-trace.txt
+          grep -qx 'PF450_PRODUCER_TRACE_HOST_FAULTS_15_AND_INPUT_3_OK_NO_GUEST_EXECUTION' report/host-trace.txt
+          test "$(grep -c '^PF450_PRODUCER_TRACE_HOST_FAULT stage=' report/host-trace.txt)" = 15
+      - name: Cross-link exact producer plus telemetry, compile tiny SDK36 Java and inspect
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-producer-probe"
+          src="$GITHUB_WORKSPACE/research/pf450/producer-probe"
+          prev="$GITHUB_WORKSPACE/research/pf450/lifecycle"
+          ndk="$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          cc="$ndk/aarch64-linux-android34-clang"
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          sdk="$ANDROID_HOME/platforms/android-36/android.jar"
+          mkdir -p lib/arm64-v8a classes dex
+          wrap=(-Wl,--wrap=memfd_create -Wl,--wrap=write -Wl,--wrap=fchmod -Wl,--wrap=fcntl -Wl,--wrap=fstat -Wl,--wrap=open -Wl,--wrap=pread -Wl,--wrap=close -Wl,--wrap=lseek)
+          "$cc" -Wall -Wextra -Werror -O2 -fPIC -I. -c "$prev/native-producer.c" -o producer-android.o
+          "$ndk/llvm-nm" -u producer-android.o | tee report/producer-android-imports.txt
+          for sym in memfd_create write fchmod fcntl fstat open pread close lseek; do grep -Eq " U $sym$" report/producer-android-imports.txt; done
+          "$cc" -Wall -Wextra -Werror -O2 -fPIC -shared -Wl,-z,max-page-size=16384 -Wl,--no-undefined -I. -I"$src" "$src/producer-trace.c" "$src/native-probe.c" producer-android.o "${wrap[@]}" -o lib/arm64-v8a/libpf450_producer_probe.so
+          readelf -W -h -l -d -s lib/arm64-v8a/libpf450_producer_probe.so > report/native.txt
+          grep -q AArch64 report/native.txt
+          grep -q Java_com_playforge_pf450_producerprobe_MainActivity_runProbe report/native.txt
+          ! grep -Eq 'RPATH|RUNPATH|TEXTREL|pf450_host_test_fault|UND.*\b(mmap|mprotect|execve|posix_spawn|fork|socket)\b' report/native.txt
+          for sym in memfd_create write fchmod fcntl fstat open pread close lseek; do grep -q "__wrap_$sym" report/native.txt; done
+          python3 - <<'PY'
+          import struct
+          with open('lib/arm64-v8a/libpf450_producer_probe.so','rb') as f:
+              h=f.read(64);assert h[:6]==b'\x7fELF\x02\x01' and struct.unpack_from('<HH',h,16)==(3,183)
+              off=struct.unpack_from('<Q',h,32)[0];size,count=struct.unpack_from('<HH',h,54)
+              assert size==56 and 0<count<256
+              stack=loads=0
+              for i in range(count):
+                  f.seek(off+i*size);typ,flags,o,v,pa,fs,ms,a=struct.unpack('<IIQQQQQQ',f.read(56))
+                  if typ==1:loads+=1;assert flags&3!=3 and a>=16384 and o%a==v%a and fs<=ms
+                  elif typ==0x6474e551:stack+=1;assert not flags&1
+              assert loads>=2 and stack==1
+          PY
+          find "$src/java" -name '*.java' -print0 | xargs -0 javac -encoding UTF-8 -source 8 -target 8 -cp "$sdk" -d classes
+          jar cf classes.jar -C classes .
+          "$bt/d8" --min-api 34 --lib "$sdk" --output dex classes.jar
+          "$bt/dexdump" -d dex/classes.dex > report/dexdump.txt
+          grep -q 'Lcom/playforge/pf450/producerprobe/MainActivity;' report/dexdump.txt
+          ! grep -Eq 'Ljava/net/|Ljava/lang/ProcessBuilder;|Ljava/lang/Runtime;' report/dexdump.txt
+          sha256sum assets/* lib/arm64-v8a/* dex/classes.dex > report/assembly-inputs.sha256
+          echo PF450_PRODUCER_PROBE_ANDROID_NATIVE_DEX_STATIC_OK_NO_ENGINE
+      - name: Assemble and sign tiny standalone diagnostic only
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-producer-probe"
+          src="$GITHUB_WORKSPACE/research/pf450/producer-probe"
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          sdk="$ANDROID_HOME/platforms/android-36/android.jar"
+          mkdir deliver
+          "$bt/aapt2" link -I "$sdk" --manifest "$src/AndroidManifest.xml" --min-sdk-version 34 --target-sdk-version 36 -A assets -o unsigned.apk
+          zip -q -0 -j unsigned.apk dex/classes.dex
+          zip -q -0 -r unsigned.apk lib
+          "$bt/zipalign" -P 16 -f 4 unsigned.apk aligned.apk
+          pass=$(openssl rand -hex 16)
+          keytool -genkeypair -keystore probe-test.jks -storepass "$pass" -keypass "$pass" -alias pf450-producer-probe -dname "CN=PF450 Inert Producer Probe Only" -keyalg RSA -keysize 3072 -validity 365 -noprompt
+          "$bt/apksigner" sign --ks probe-test.jks --ks-key-alias pf450-producer-probe --ks-pass "pass:$pass" --key-pass "pass:$pass" --v1-signing-enabled false --v3-signing-enabled true --out deliver/PF450-Producer-Probe.apk aligned.apk
+          rm probe-test.jks
+          "$bt/apksigner" verify --verbose --print-certs deliver/PF450-Producer-Probe.apk | tee report/signer.txt
+          grep -q 'Verified using v3 scheme.*true' report/signer.txt
+          grep -qx 'Number of signers: 1' report/signer.txt
+          grep -qx 'Signer #1 certificate DN: CN=PF450 Inert Producer Probe Only' report/signer.txt
+          "$bt/zipalign" -c -P 16 4 deliver/PF450-Producer-Probe.apk
+          "$bt/aapt" dump badging deliver/PF450-Producer-Probe.apk | tee report/badging.txt
+          grep -q "package: name='com.playforge.pf450.producerprobe'" report/badging.txt
+          grep -qx "targetSdkVersion:'36'" report/badging.txt
+          grep -qx "sdkVersion:'34'" report/badging.txt
+          ! grep -q 'uses-permission:' report/badging.txt
+          "$bt/aapt" dump xmltree deliver/PF450-Producer-Probe.apk AndroidManifest.xml > report/manifest-tree.txt
+          ! grep -Eq 'E: (service|provider|receiver|uses-permission)' report/manifest-tree.txt
+          python3 - <<'PY'
+          import hashlib,pathlib,zipfile
+          p=pathlib.Path;apk=p('deliver/PF450-Producer-Probe.apk')
+          assert apk.stat().st_size<500000,apk.stat().st_size
+          with zipfile.ZipFile(apk) as z:
+              assert z.testzip() is None
+              names={n for n in z.namelist() if not n.endswith('/')}
+              required={'AndroidManifest.xml','classes.dex','assets/guest.data','assets/fixture.data','lib/arm64-v8a/libpf450_producer_probe.so'}
+              assert names in [required,required|{'resources.arsc'}],names
+              for line in p('report/assembly-inputs.sha256').read_text().splitlines():
+                  digest,path=line.split();apkpath='classes.dex' if path=='dex/classes.dex' else path
+                  assert hashlib.sha256(z.read(apkpath)).hexdigest()==digest,path
+          print('PF450_PRODUCER_PROBE_SIGNED_EXACT_TINY_APK_STATIC_OK_NO_ANDROID_EXECUTION')
+          PY
+          sha256sum deliver/PF450-Producer-Probe.apk | tee report/apk.sha256
+          stat -c '%s bytes' deliver/PF450-Producer-Probe.apk | tee report/apk-size.txt
+      - name: Retain verified tiny standalone APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: pf450-inert-producer-probe-apk
+          path: ${{ runner.temp }}/pf450-producer-probe/deliver/PF450-Producer-Probe.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain trace proof logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pf450-inert-producer-probe-report
+          path: ${{ runner.temp }}/pf450-producer-probe/report/
+          retention-days: 14

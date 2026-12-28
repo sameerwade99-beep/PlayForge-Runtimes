@@ -332,3 +332,93 @@ done:
  }
  return ok;
 }
+
+static bool c0_drain_io(struct c0_launch_io*io,size_t count[2],bool final){
+ uint8_t b[4096];for(unsigned j=0;j<2;j++){
+  while(io->output[j]>=0){
+   struct pollfd p={io->output[j],POLLIN,0};int rc=poll(&p,1,final?100:0);
+   if(rc<0&&errno==EINTR)continue;if(rc<0)return false;if(!rc){if(final)return false;break;}
+   if(!(p.revents&(POLLIN|POLLHUP)))return false;
+   ssize_t n=read(io->output[j],b,sizeof(b));if(n<0&&errno==EINTR)continue;if(n<0)return false;
+   if(!n){if(close(io->output[j]))return false;io->output[j]=-1;break;}
+   if((size_t)n>65536u-count[j])return false;count[j]+=(size_t)n;
+  }
+ }return true;
+}
+static bool c0_reap_terminal(struct c0_supervisor_worker*w){
+ if(!w||w->pid<=1||w->pidfd<0||w->reaped||!c0_channel_identity(w))return false;
+ struct pollfd p={w->pidfd,POLLIN,0};if(poll(&p,1,0)<=0||!(p.revents&POLLIN))return false;
+ uint8_t frame[PFW_FRAME_MAX];size_t n=0;unsigned received=0,closed=0;
+ if(pfw_receive_packet(w->channel.fd,&w->channel.expected,frame,sizeof(frame),&n,&received,&closed)!=PFW_TRANSPORT_PEER_LOST||n||received||closed)return false;
+ int st=0;pid_t r;do{r=waitpid(w->pid,&st,0);}while(r<0&&errno==EINTR);
+ if(r!=w->pid)return false;w->reaped=true;int a=close(w->channel.fd),b=close(w->pidfd);w->channel.fd=w->pidfd=-1;
+ return !a&&!b&&WIFEXITED(st)&&WEXITSTATUS(st)==C0_EXIT_HANDSHAKE;
+}
+static bool c0_kill_owned(struct c0_supervisor_worker*w){
+ if(w->pid<=1||w->reaped)return true;if(w->pidfd<0)return false;
+ struct pollfd p={w->pidfd,POLLIN,0};int rc=poll(&p,1,0);if(rc<0)return false;
+ if(!rc&&syscall(SYS_pidfd_send_signal,w->pidfd,SIGKILL,NULL,0)&&errno!=ESRCH)return false;
+ int st;pid_t r;do{r=waitpid(w->pid,&st,0);}while(r<0&&errno==EINTR);
+ if(r!=w->pid)return false;w->reaped=true;c0_closefd(&w->channel.fd);c0_closefd(&w->pidfd);return true;
+}
+struct c0_run_result{bool observed,old_reaped,client_reaped,server_reaped,provider_cleanup,complete;};
+/* Exact host-only actor. Native engine constants are supplied by a future
+ * independently verified build. No invocation here, no arbitrary guest,
+ * no actual Wine/PE/Android result from source compilation. */
+struct c0_run_result c0_supervisor_run(const struct pfw_verified_catalogue*cat){
+ struct c0_run_result result={0};struct c0_supervisor c={0};
+ struct c0_launch_io io[2]={{.output={-1,-1}},{.output={-1,-1}}};size_t counts[2][2]={{0}};
+ for(unsigned i=0;i<2;i++){c.worker[i].channel.fd=-1;c.worker[i].pidfd=-1;}
+ struct sigaction old,ignore={.sa_handler=SIG_IGN};sigemptyset(&ignore.sa_mask);bool changed=false,good=false;
+ if(sigaction(SIGPIPE,&ignore,&old))return result;changed=true;
+ if(!pfw_c0_host_session_create(cat,&c.s))goto cleanup;
+ if(!c0_supervisor_spawn_fixed(&c,2,&io[1])||!c0_supervisor_spawn_fixed(&c,1,&io[0]))goto cleanup;
+ uint64_t start=c0_mono_ms();if(!start||start>UINT64_MAX-30000)goto cleanup;uint64_t deadline=start+30000;
+ for(;;){
+  uint64_t now=c0_mono_ms();if(!now||now>=deadline)goto cleanup;
+  for(unsigned i=0;i<2;i++)if(!c0_drain_io(&io[i],counts[i],false))goto cleanup;
+  if(c.worker[0].frozen){
+   if(!c0_supervisor_reap_frozen(&c,&c.worker[0])||!c0_drain_io(&io[0],counts[0],true))goto cleanup;
+   result.old_reaped=true;memset(counts[0],0,sizeof(counts[0]));
+   if(!c0_supervisor_spawn_fixed(&c,3,&io[0]))goto cleanup;
+  }
+  if(c.stop_sent){
+   result.observed=c.observer.complete;
+   for(unsigned i=0;i<2;i++)if(!c.worker[i].reaped){
+    struct pollfd p={c.worker[i].pidfd,POLLIN,0};int rc=poll(&p,1,0);
+    if(rc<0)goto cleanup;
+    if(rc>0){if(!c0_reap_terminal(&c.worker[i])||!c0_drain_io(&io[i],counts[i],true))goto cleanup;
+     if(i)result.server_reaped=true;else result.client_reaped=true;}
+   }
+   if(result.client_reaped&&result.server_reaped){good=result.observed&&result.old_reaped;break;}
+  }else{
+   /* Advance real broker scheduler time and issue only actual deferred
+    * readiness on the exact precreated worker channels. */
+   struct timespec ts;if(clock_gettime(CLOCK_MONOTONIC,&ts)||ts.tv_sec<0||(uint64_t)ts.tv_sec>UINT64_MAX/1000000000u)goto cleanup;
+   uint64_t ns=(uint64_t)ts.tv_sec*UINT64_C(1000000000)+ts.tv_nsec;
+   if(!pfw_v6_advance_time(c.s,ns))goto cleanup;
+   for(unsigned i=0;i<2;i++)if(c.worker[i].ready&&!c0_supervisor_ready(&c,&c.worker[i],ns))goto cleanup;
+  }
+  struct pollfd p[8];for(unsigned i=0;i<2;i++){
+   p[i*4]=(struct pollfd){c.stop_sent?-1:c.worker[i].channel.fd,POLLIN,0};
+   p[i*4+1]=(struct pollfd){c.worker[i].pidfd,POLLIN,0};
+   p[i*4+2]=(struct pollfd){io[i].output[0],POLLIN,0};p[i*4+3]=(struct pollfd){io[i].output[1],POLLIN,0};
+  }
+  int rc=poll(p,8,100);if(rc<0&&errno==EINTR)continue;if(rc<0)goto cleanup;
+  if(!c.stop_sent)for(unsigned i=0;i<2;i++){
+   if(p[i*4+1].revents)goto cleanup;
+   if(p[i*4].revents){if(!(p[i*4].revents&POLLIN)||!c0_supervisor_step(&c,&c.worker[i]))goto cleanup;
+    if(c.stop_sent||c.worker[0].frozen)break;}
+  }
+ }
+cleanup:
+ for(unsigned i=0;i<2;i++){
+  if(!c0_kill_owned(&c.worker[i]))good=false;
+  for(unsigned j=0;j<2;j++)if(io[i].output[j]>=0){if(close(io[i].output[j]))good=false;io[i].output[j]=-1;}
+ }
+ /* Destroy provider only after all actual worker processes are reaped. */
+ if(c.s&&(c.worker[0].pid<=1||c.worker[0].reaped)&&(c.worker[1].pid<=1||c.worker[1].reaped))result.provider_cleanup=pfw_c0_host_finish(c.s);
+ if(changed&&sigaction(SIGPIPE,&old,NULL))good=false;
+ result.complete=good&&result.provider_cleanup&&result.observed&&result.old_reaped&&result.client_reaped&&result.server_reaped;
+ return result;
+}

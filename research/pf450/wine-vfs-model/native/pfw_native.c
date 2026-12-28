@@ -2,6 +2,7 @@
  * No open/stat/path/syscall/exec/socket/mmap/process API in this translation unit.
  * Trusted harness owns immutable verified input buffers. */
 #include "pfw_native_catalogue.h"
+#include "pfw_wire_v2.h"
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <stdlib.h>
@@ -117,14 +118,23 @@ bad:free(c);return false;
 void pfw_catalogue_close(struct pfw_verified_catalogue*c){if(c){c->verified=false;c->close_requested=true;if(!c->users)free(c);}}
 struct page{uint32_t index;uint8_t data[PFW_PAGE_BYTES];struct page*next;};
 struct node{bool used,linked,mutable,prefix;uint16_t kind,mode;uint64_t id,size,mtime,base_limit;uint32_t refs;const struct catrow*base;struct page*pages;char path[PFW_PATH_CAP],target[PFW_PATH_CAP];};
-struct desc{bool used,append;uint32_t node,refs,access;uint64_t off;};
+struct snaprow{uint64_t ino;uint8_t type;char name[PFW_PATH_CAP];};
+struct snapshot{uint32_t count;struct snaprow row[PFW_NODES_MAX+2u];};
+_Static_assert(sizeof(struct snapshot)*PFW_V2_SNAPSHOT_MAX<=8u*1024u*1024u,"snapshot cap");
+struct transaction{bool active;uint8_t token[16];uint32_t desc;uint64_t start,end;};
+struct desc{bool used,append,nonblock;uint32_t node,refs,access,status_static;uint64_t off;struct snapshot*snapshot;};
 struct hdl{bool used,cloexec;uint8_t token[16];uint32_t desc;unsigned role;};
 struct ticket{bool used;uint8_t token[32];uint32_t desc;unsigned dest;uint16_t kind;};
 struct pfw_authenticated_peer{unsigned role;bool active;uint64_t next;};
 struct pfw_session{
- const struct pfw_verified_catalogue*cat;bool dead;uint64_t serial,prefix_bytes,section_bytes;uint32_t section_count,dirty;
+ const struct pfw_verified_catalogue*cat;bool dead;uint16_t protocol;uint64_t serial,prefix_bytes,section_bytes;uint32_t section_count,dirty,snapshots,cwd[2];
+ struct transaction tx[2];
  struct node n[PFW_NODES_MAX];struct desc d[MAX_DESC];struct hdl h[PFW_HANDLES_MAX];struct ticket t[PFW_TICKETS_MAX];struct pfw_authenticated_peer peers[2];
 };
+static void snapshot_free(struct pfw_session*s,struct desc*d);
+static bool cwd_marker(const uint8_t*t);
+static bool regular_dir(const struct node*n);
+static bool desc_pending(struct pfw_session*s,uint32_t di);
 static void freepages(struct pfw_session*s,struct node*n){
     struct page*p=n->pages;while(p){struct page*q=p->next;wipe(p->data,sizeof(p->data));free(p);s->dirty-=PFW_PAGE_BYTES;p=q;}n->pages=NULL;
 }
@@ -137,11 +147,12 @@ static void gc(struct pfw_session*s,uint32_t ni){
 }
 static void drop(struct pfw_session*s,uint32_t di){
     struct desc*d=&s->d[di];if(!d->used||!d->refs)return;
-    if(--d->refs==0){uint32_t ni=d->node;s->n[ni].refs--;memset(d,0,sizeof(*d));gc(s,ni);}
+    if(--d->refs==0){uint32_t ni=d->node;s->n[ni].refs--;snapshot_free(s,d);memset(d,0,sizeof(*d));gc(s,ni);}
 }
 static void clear_session(struct pfw_session*s){
     if(s->dead)return;s->dead=true;
     for(unsigned i=0;i<PFW_NODES_MAX;i++)if(s->n[i].used)freepages(s,&s->n[i]);
+    for(unsigned i=0;i<MAX_DESC;i++)snapshot_free(s,&s->d[i]);wipe(s->tx,sizeof(s->tx));wipe(s->cwd,sizeof(s->cwd));
     wipe(s->n,sizeof(s->n));wipe(s->d,sizeof(s->d));wipe(s->h,sizeof(s->h));wipe(s->t,sizeof(s->t));
     s->prefix_bytes=s->section_bytes=s->section_count=s->dirty=0;s->peers[0].active=s->peers[1].active=false;
 }
@@ -149,13 +160,17 @@ bool pfw_session_create(const struct pfw_verified_catalogue*c,pfw_verified_read 
     /* This host fixture gate uses only the verified immutable in-memory pack.
      * Future signed slice provider requires separate review; reject callbacks now. */
     if(!out)return false;*out=NULL;if(!c||!c->verified||provider||trusted_state)return false;
-    struct pfw_session*s=calloc(1,sizeof(*s));if(!s)return false;s->cat=c;s->serial=c->count+1;
+    struct pfw_session*s=calloc(1,sizeof(*s));if(!s)return false;s->cat=c;s->serial=c->count+1;s->protocol=PFW_PROTOCOL_VERSION;
     for(unsigned i=0;i<c->count;i++){
         const struct catrow*r=&c->r[i];struct node*n=&s->n[i];n->used=n->linked=true;n->mutable=(r->flags&MUTABLE)!=0;n->prefix=(r->flags&PREFIX)!=0;
         n->kind=r->kind;n->mode=r->mode;n->id=r->id;n->size=n->base_limit=r->size;n->mtime=r->mtime;n->base=r;strcpy(n->path,r->path);strcpy(n->target,r->target);
         if(n->prefix&&(n->kind==PFW_PREFIX||n->kind==PFW_FIXED_PE))s->prefix_bytes+=n->size;
     }
     s->peers[0]=(struct pfw_authenticated_peer){0,true,1};s->peers[1]=(struct pfw_authenticated_peer){1,true,1};((struct pfw_verified_catalogue*)c)->users++;*out=s;return true;
+}
+bool pfw_session_create_v2(const struct pfw_verified_catalogue*c,struct pfw_session**out){
+    if(!pfw_session_create(c,NULL,NULL,out))return false;
+    struct pfw_session*s=*out;s->protocol=PFW_PROTOCOL_V2;s->cwd[0]=s->cwd[1]=0;s->n[0].refs+=2;return true;
 }
 const struct pfw_authenticated_peer*pfw_test_peer(struct pfw_session*s,unsigned role){return s&&!s->dead&&role<2?&s->peers[role]:NULL;}
 void pfw_session_close(struct pfw_session*s){if(s){struct pfw_verified_catalogue*c=(struct pfw_verified_catalogue*)s->cat;clear_session(s);wipe(s,sizeof(*s));free(s);if(c&&--c->users==0&&c->close_requested)free(c);}}
@@ -179,7 +194,7 @@ static int getdesc(struct pfw_session*s,unsigned role,const uint8_t*t,struct des
 static bool random_token(struct pfw_session*s,uint8_t*t,size_t len){
     for(unsigned attempt=0;attempt<4;attempt++){
         if(RAND_bytes(t,(int)len)!=1||zero(t,len))continue;bool unique=true;
-        if(len==16){for(unsigned i=0;i<PFW_HANDLES_MAX;i++)if(s->h[i].used&&!memcmp(s->h[i].token,t,16)){unique=false;break;}}
+        if(len==16){if(s->protocol==PFW_PROTOCOL_V2&&cwd_marker(t))unique=false;for(unsigned i=0;i<PFW_HANDLES_MAX;i++)if(s->h[i].used&&!memcmp(s->h[i].token,t,16)){unique=false;break;}for(unsigned i=0;i<2;i++)if(s->tx[i].active&&!memcmp(s->tx[i].token,t,16))unique=false;}
         else{for(unsigned i=0;i<PFW_TICKETS_MAX;i++)if(s->t[i].used&&!memcmp(s->t[i].token,t,32)){unique=false;break;}}
         if(unique)return true;
     }return false;
@@ -193,7 +208,7 @@ static int addhandle(struct pfw_session*s,unsigned role,uint32_t di,bool clo,uin
 static int open_desc(struct pfw_session*s,unsigned role,uint32_t ni,unsigned flags,uint8_t out[16]){
     unsigned di;for(di=0;di<MAX_DESC&&s->d[di].used;di++){}
     if(di==MAX_DESC)return X_EMFILE;
-    s->d[di]=(struct desc){.used=true,.append=(flags&PFW_O_APPEND)!=0,.node=ni,.access=flags&3};
+    s->d[di]=(struct desc){.used=true,.append=(flags&PFW_O_APPEND)!=0,.nonblock=(flags&PFW_V2_O_NONBLOCK)!=0,.status_static=s->protocol==PFW_PROTOCOL_V2?(PFW_O_LARGEFILE|(flags&(PFW_O_DIRECTORY|PFW_O_NOFOLLOW))):0,.node=ni,.access=flags&3};
     s->n[ni].refs++;int e=addhandle(s,role,di,(flags&PFW_O_CLOEXEC)!=0,out);
     if(e){s->n[ni].refs--;memset(&s->d[di],0,sizeof(s->d[di]));}
     return e;
@@ -227,8 +242,10 @@ static int resolve_inner(struct pfw_session*s,const char*base,const char*path,bo
 static int resolve(struct pfw_session*s,unsigned role,const uint8_t*dir,const char*p,bool missing,bool follow,char out[PFW_PATH_CAP]){
     const char*base="/";
     if(p[0]!='/'){
-        if(zero(dir,16))return X_EACCES;struct desc*d;int e=getdesc(s,role,dir,&d);if(e)return e;
-        struct node*n=&s->n[d->node];if(n->kind!=PFW_DIR)return X_ENOTDIR;if(!n->linked)return X_ENOENT;base=n->path;
+        if(zero(dir,16))return X_EACCES;struct node*n;
+        if(s->protocol==PFW_PROTOCOL_V2&&cwd_marker(dir))n=&s->n[s->cwd[role]];
+        else{struct desc*d;int e=getdesc(s,role,dir,&d);if(e)return e;n=&s->n[d->node];}
+        if(n->kind!=PFW_DIR)return X_ENOTDIR;if(!n->linked)return X_ENOENT;base=n->path;
     }
     return resolve_inner(s,base,p,missing,follow,0,out);
 }
@@ -294,7 +311,8 @@ static int truncnode(struct pfw_session*s,struct node*n,uint64_t size){
     }setsize(s,n,size);return 0;
 }
 static int openv(struct pfw_session*s,unsigned role,const uint8_t*dir,const char*path,unsigned f,uint8_t out[16]){
-    if(f&~PFW_X86_OPEN_ALLOWED||(f&3)==3||((f&PFW_O_EXCL)&&!(f&PFW_O_CREAT))||((f&PFW_O_CREAT)&&(f&PFW_O_DIRECTORY))||((f&PFW_O_TRUNC)&&!(f&3)))return X_EINVAL;
+    uint32_t allowed=PFW_X86_OPEN_ALLOWED|(s->protocol==PFW_PROTOCOL_V2?PFW_V2_O_NONBLOCK:0);
+    if(f&~allowed||(f&3)==3||((f&PFW_O_EXCL)&&!(f&PFW_O_CREAT))||((f&PFW_O_CREAT)&&(f&PFW_O_DIRECTORY))||((f&PFW_O_TRUNC)&&!(f&3)))return X_EINVAL;
     if(handle_slot(s)<0)return X_EMFILE;
     char p[PFW_PATH_CAP];int e=resolve(s,role,dir,path,(f&PFW_O_CREAT)!=0,(f&(PFW_O_NOFOLLOW|PFW_O_EXCL))==0,p);if(e)return e;
     int ni=findnode(s,p);bool created=false;
@@ -302,6 +320,7 @@ static int openv(struct pfw_session*s,unsigned role,const uint8_t*dir,const char
     else if((f&PFW_O_CREAT)&&(f&PFW_O_EXCL))return X_EEXIST;
     struct node*n=&s->n[ni];
     if(n->kind==PFW_FIXED_SYMLINK)e=X_ELOOP;
+    else if((f&PFW_V2_O_NONBLOCK)&&!regular_dir(n))e=X_EINVAL;
     else if((f&PFW_O_DIRECTORY)&&n->kind!=PFW_DIR)e=X_ENOTDIR;
     else if(n->kind==PFW_DIR&&(f&(3|PFW_O_TRUNC|PFW_O_APPEND)))e=X_EISDIR;
     else if((f&(3|PFW_O_TRUNC))&&!n->mutable)e=X_EROFS;
@@ -385,11 +404,13 @@ static bool operation(struct pfw_session*s,unsigned role,uint16_t op,const uint8
     }
     if(e)*sz=0;*err=e;return true;
 }
+ #include "pfw_vfs_v2.inc"
 bool pfw_dispatch_frame(struct pfw_session*s,const struct pfw_authenticated_peer*peer,const uint8_t*req,size_t n,uint8_t*resp,size_t cap,size_t*used){
     if(used)*used=0;int role=peer_role(s,peer);if(role<0)return false;
-    if(!req||!resp||!used||n<PFW_HEADER_BYTES||n>PFW_FRAME_MAX||cap<PFW_FRAME_MAX||u32(req)!=PFW_FRAME_MAGIC||u16(req+4)!=PFW_PROTOCOL_VERSION||
+    if(!req||!resp||!used||n<PFW_HEADER_BYTES||n>PFW_FRAME_MAX||cap<PFW_FRAME_MAX||u32(req)!=PFW_FRAME_MAGIC||u16(req+4)!=s->protocol||
        u64(req+8)!=peer->next||u32(req+16)!=n-PFW_HEADER_BYTES||u32(req+20)||u64(req+24)||peer->next==UINT64_MAX){clear_session(s);return false;}
     uint16_t op=u16(req+6);uint32_t size;int err;
-    if(!operation(s,(unsigned)role,op,req+PFW_HEADER_BYTES,n-PFW_HEADER_BYTES,resp+PFW_HEADER_BYTES+PFW_RESPONSE_PREFIX,&size,&err)||size>PFW_IO_MAX){clear_session(s);return false;}
-    uint64_t seq=s->peers[role].next++;memset(resp,0,PFW_HEADER_BYTES);p32(resp,PFW_FRAME_MAGIC);p16(resp+4,PFW_PROTOCOL_VERSION);p16(resp+6,op);p64(resp+8,seq);p32(resp+16,PFW_RESPONSE_PREFIX+size);p32(resp+32,(uint32_t)err);p32(resp+36,size);*used=40+size;return true;
+    bool ok=s->protocol==PFW_PROTOCOL_V2?operation_v2(s,(unsigned)role,op,req+PFW_HEADER_BYTES,n-PFW_HEADER_BYTES,resp+PFW_HEADER_BYTES+PFW_RESPONSE_PREFIX,&size,&err):operation(s,(unsigned)role,op,req+PFW_HEADER_BYTES,n-PFW_HEADER_BYTES,resp+PFW_HEADER_BYTES+PFW_RESPONSE_PREFIX,&size,&err);
+    if(!ok||size>PFW_IO_MAX){clear_session(s);return false;}
+    uint64_t seq=s->peers[role].next++;memset(resp,0,PFW_HEADER_BYTES);p32(resp,PFW_FRAME_MAGIC);p16(resp+4,s->protocol);p16(resp+6,op);p64(resp+8,seq);p32(resp+16,PFW_RESPONSE_PREFIX+size);p32(resp+32,(uint32_t)err);p32(resp+36,size);*used=40+size;return true;
 }

@@ -1,4 +1,4 @@
-package com.playforge.pf450.platformtelemetry;
+package com.playforge.pf450.platformalias;
 import android.app.Service;
 import android.content.Intent;
 import android.os.*;

@@ -7,6 +7,10 @@
 #include "pfw_wire_v4.h"
 #include "pfw_wire_v5.h"
 #include "pfw_wire_v6.h"
+#ifdef PFW_C0_UNIFIED_HOST
+#include "pfw_c0_host_unified.h"
+#include <errno.h>
+#endif
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <stdlib.h>
@@ -121,7 +125,11 @@ bad:free(c);return false;
 }
 void pfw_catalogue_close(struct pfw_verified_catalogue*c){if(c){c->verified=false;c->close_requested=true;if(!c->users)free(c);}}
 struct page{uint32_t index;uint8_t data[PFW_PAGE_BYTES];struct page*next;};
-struct node{bool used,linked,mutable,prefix,passcred,ever_data;uint16_t kind,mode,ipc,eidx;uint8_t side;uint64_t id,size,mtime,atime,ctime,base_limit;uint32_t refs;const struct catrow*base;struct page*pages;char path[PFW_PATH_CAP],target[PFW_PATH_CAP];};
+struct node{
+#ifdef PFW_C0_UNIFIED_HOST
+ bool c0_tag,c0_closed,c0_promoted,c0_mapped;struct c0_handle c0h;struct c0_lease c0l;
+#endif
+ bool used,linked,mutable,prefix,passcred,ever_data;uint16_t kind,mode,ipc,eidx;uint8_t side;uint64_t id,size,mtime,atime,ctime,base_limit;uint32_t refs;const struct catrow*base;struct page*pages;char path[PFW_PATH_CAP],target[PFW_PATH_CAP];};
 struct snaprow{uint64_t ino;uint8_t type;char name[PFW_PATH_CAP];};
 struct snapshot{uint32_t count;struct snaprow row[PFW_NODES_MAX+2u];};
 _Static_assert(sizeof(struct snapshot)*PFW_V2_SNAPSHOT_MAX<=8u*1024u*1024u,"snapshot cap");
@@ -139,10 +147,16 @@ struct epobj{bool used;uint32_t cursor;struct interest row[PFW_V6_INTEREST_MAX];
 struct waitrec{bool active,deferred;uint8_t token[16];uint16_t kind;uint32_t desc,events,max;uint64_t deadline,seq;};
 struct lockrec{bool active;unsigned role;uint32_t node;uint64_t id;};
 struct pfw_session{
+#ifdef PFW_C0_UNIFIED_HOST
+ struct c0_provider*c0;bool c0_scope,c0_fault;
+#endif
  const struct pfw_verified_catalogue*cat;bool dead;uint16_t protocol;uint64_t serial,prefix_bytes,section_bytes,desc_serial,now;uint32_t section_count,dirty,snapshots,cwd[2],role_exe[2];uint16_t umask[2];
  struct transaction tx[2];struct io_tx iotx[2];struct ipc_pair ipc[PFW_V4_PIPE_MAX+PFW_V4_STREAM_MAX];uint32_t pipe_count,stream_count,queue_bytes;struct control ctrl[PFW_V5_CONTROLS];uint32_t listener,socket_path,pending[PFW_V5_BACKLOG],pending_count;bool listening;char server_dir[PFW_PATH_CAP];struct epobj ep[PFW_V6_EPOLL_MAX];struct waitrec wait[2];struct lockrec lock;
  struct node n[PFW_NODES_MAX];struct desc d[MAX_DESC];struct hdl h[PFW_HANDLES_MAX];struct ticket t[PFW_TICKETS_MAX];struct pfw_authenticated_peer peers[2];
 };
+#ifdef PFW_C0_UNIFIED_HOST
+static bool c0_family(struct pfw_session*s,const char*p);
+#endif
 static void snapshot_free(struct pfw_session*s,struct desc*d);
 static bool cwd_marker(const uint8_t*t);
 static bool regular_dir(const struct node*n);
@@ -178,7 +192,11 @@ static void gc(struct pfw_session*s,uint32_t ni){
 }
 static void drop(struct pfw_session*s,uint32_t di){
     struct desc*d=&s->d[di];if(!d->used||!d->refs)return;
-    if(--d->refs==0){uint32_t ni=d->node;s->n[ni].refs--;if(s->protocol==PFW_PROTOCOL_V6)v6_desc_gone(s,di,d->gen);snapshot_free(s,d);memset(d,0,sizeof(*d));gc(s,ni);}
+    if(--d->refs==0){uint32_t ni=d->node;
+#ifdef PFW_C0_UNIFIED_HOST
+        if(!s->dead&&s->n[ni].c0_tag&&!s->n[ni].c0_closed)s->c0_fault=true;
+#endif
+        s->n[ni].refs--;if(s->protocol==PFW_PROTOCOL_V6)v6_desc_gone(s,di,d->gen);snapshot_free(s,d);memset(d,0,sizeof(*d));gc(s,ni);}
 }
 static void clear_session(struct pfw_session*s){
     if(s->dead)return;s->dead=true;v4_clear(s);v5_clear(s);v6_clear(s);
@@ -228,7 +246,11 @@ bool pfw_session_create_v6(const struct pfw_verified_catalogue*c,struct pfw_sess
  if(!pfw_session_create_v5(c,out))return false;(*out)->protocol=PFW_PROTOCOL_V6;return true;
 }
 const struct pfw_authenticated_peer*pfw_test_peer(struct pfw_session*s,unsigned role){return s&&!s->dead&&role<2?&s->peers[role]:NULL;}
-void pfw_session_close(struct pfw_session*s){if(s){struct pfw_verified_catalogue*c=(struct pfw_verified_catalogue*)s->cat;clear_session(s);wipe(s,sizeof(*s));free(s);if(c&&--c->users==0&&c->close_requested)free(c);}}
+void pfw_session_close(struct pfw_session*s){
+#ifdef PFW_C0_UNIFIED_HOST
+ if(s&&s->c0)abort(); /* use trusted post-reap pfw_c0_host_finish */
+#endif
+ if(s){struct pfw_verified_catalogue*c=(struct pfw_verified_catalogue*)s->cat;clear_session(s);wipe(s,sizeof(*s));free(s);if(c&&--c->users==0&&c->close_requested)free(c);}}
 static int peer_role(struct pfw_session*s,const struct pfw_authenticated_peer*p){
     if(!s||s->dead||!p)return -1;for(unsigned i=0;i<2;i++)if(p==&s->peers[i]&&p->active)return (int)i;return -1;
 }
@@ -240,8 +262,15 @@ void pfw_peer_close(struct pfw_session*s,const struct pfw_authenticated_peer*p){
 static int findnode(struct pfw_session*s,const char*p){
     for(unsigned i=0;i<PFW_NODES_MAX;i++)if(s->n[i].used&&s->n[i].linked&&!strcmp(s->n[i].path,p))return (int)i;return -1;
 }
-static int findhandle(struct pfw_session*s,unsigned role,const uint8_t*t){
+static int findhandle_raw(struct pfw_session*s,unsigned role,const uint8_t*t){
     for(unsigned i=0;i<PFW_HANDLES_MAX;i++)if(s->h[i].used&&s->h[i].role==role&&!memcmp(s->h[i].token,t,16))return (int)i;return -1;
+}
+static int findhandle(struct pfw_session*s,unsigned role,const uint8_t*t){
+ int h=findhandle_raw(s,role,t);
+#ifdef PFW_C0_UNIFIED_HOST
+ if(h>=0&&s->n[s->d[s->h[h].desc].node].c0_tag)return -1; /* no alternate handle path */
+#endif
+ return h;
 }
 static int getdesc(struct pfw_session*s,unsigned role,const uint8_t*t,struct desc**d){
     int h=findhandle(s,role,t);if(h<0)return X_EBADF;*d=&s->d[s->h[h].desc];return 0;
@@ -256,6 +285,9 @@ static bool random_token(struct pfw_session*s,uint8_t*t,size_t len){
 }
 static int handle_slot(struct pfw_session*s){for(unsigned i=0;i<PFW_HANDLES_MAX;i++)if(!s->h[i].used)return (int)i;return -1;}
 static int addhandle(struct pfw_session*s,unsigned role,uint32_t di,bool clo,uint8_t out[16]){
+#ifdef PFW_C0_UNIFIED_HOST
+ if(s->n[s->d[di].node].c0_tag)return X_EACCES;
+#endif
     int slot=handle_slot(s);if(slot<0)return X_EMFILE;struct hdl*h=&s->h[slot];
     if(!random_token(s,h->token,16))return X_ENOMEM;
     h->used=true;h->role=role;h->desc=di;h->cloexec=clo;s->d[di].refs++;memcpy(out,h->token,16);return 0;
@@ -307,9 +339,16 @@ static int resolve(struct pfw_session*s,unsigned role,const uint8_t*dir,const ch
         else{struct desc*d;int e=getdesc(s,role,dir,&d);if(e)return e;n=&s->n[d->node];}
         if(n->kind!=PFW_DIR)return X_ENOTDIR;if(!n->linked)return X_ENOENT;base=n->path;
     }
-    return resolve_inner(s,base,p,missing,follow,0,out);
+    int e=resolve_inner(s,base,p,missing,follow,0,out);
+#ifdef PFW_C0_UNIFIED_HOST
+    if(!e&&!s->c0_scope&&c0_family(s,out))return X_EACCES;
+#endif
+    return e;
 }
 static int newnode(struct pfw_session*s,const char*p,uint16_t kind,uint16_t mode,uint64_t size,uint32_t*result){
+#ifdef PFW_C0_UNIFIED_HOST
+    if(!s->c0_scope&&c0_family(s,p))return X_EACCES;
+#endif
     unsigned i;for(i=0;i<PFW_NODES_MAX&&s->n[i].used;i++){}if(i==PFW_NODES_MAX)return X_ENOSPC;
     if(p){
         if(findnode(s,p)>=0)return X_EEXIST;
@@ -328,6 +367,9 @@ static void pagefill(struct pfw_session*s,struct node*n,uint32_t index,uint8_t d
     if(n->base&&off<n->base_limit){uint64_t k=n->base_limit-off;if(k>PFW_PAGE_BYTES)k=PFW_PAGE_BYTES;memcpy(dest,s->cat->pack+n->base->off+off,(size_t)k);}
 }
 static int readnode(struct pfw_session*s,struct node*n,uint64_t offset,uint32_t count,uint8_t*out,uint32_t*done){
+#ifdef PFW_C0_UNIFIED_HOST
+    if(n->c0_tag){s->c0_fault=true;return X_EACCES;}
+#endif
     if(offset>PFW_FILE_MAX||count>PFW_IO_MAX)return X_EINVAL;if(n->kind==PFW_DIR)return X_EISDIR;if(n->kind==PFW_FIXED_SYMLINK)return X_EINVAL;
     uint64_t end=offset+count;if(end>n->size)end=n->size;*done=0;uint8_t page[PFW_PAGE_BYTES];
     while(offset<end){uint32_t idx=(uint32_t)(offset/PFW_PAGE_BYTES),st=(uint32_t)(offset%PFW_PAGE_BYTES),k=PFW_PAGE_BYTES-st;if(k>end-offset)k=(uint32_t)(end-offset);pagefill(s,n,idx,page);memcpy(out+*done,page+st,k);offset+=k;*done+=k;}
@@ -347,6 +389,9 @@ static void setsize(struct pfw_session*s,struct node*n,uint64_t size){
     if(n->size!=size){if(s->protocol>=PFW_PROTOCOL_V3)touch_data(n);else n->mtime++;}n->size=size;
 }
 static int writenode(struct pfw_session*s,struct node*n,uint64_t off,const uint8_t*data,uint32_t count,uint32_t*done){
+#ifdef PFW_C0_UNIFIED_HOST
+    if(n->c0_tag){s->c0_fault=true;return X_EACCES;}
+#endif
     if(off>PFW_FILE_MAX||count>PFW_IO_MAX)return X_EINVAL;int e=growcheck(s,n,count?off+count:n->size);if(e)return e;*done=0;if(!count)return 0;
     uint64_t end=off+count;uint32_t first=(uint32_t)(off/PFW_PAGE_BYTES),last=(uint32_t)((end-1)/PFW_PAGE_BYTES);
     struct page*created[18]={0};unsigned nnew=0;
@@ -362,6 +407,9 @@ static int writenode(struct pfw_session*s,struct node*n,uint64_t off,const uint8
     return 0;
 }
 static int truncnode(struct pfw_session*s,struct node*n,uint64_t size){
+#ifdef PFW_C0_UNIFIED_HOST
+    if(n->c0_tag){s->c0_fault=true;return X_EACCES;}
+#endif
     int e=growcheck(s,n,size);if(e)return e;
     if(size<n->size){
         if(n->base_limit>size)n->base_limit=size;
@@ -474,13 +522,24 @@ static bool operation(struct pfw_session*s,unsigned role,uint16_t op,const uint8
 #include "pfw_vfs_v4.inc"
 #include "pfw_vfs_v5.inc"
 #include "pfw_vfs_v6.inc"
+#ifdef PFW_C0_UNIFIED_HOST
+#include "pfw_c0_host_unified.inc"
+#endif
 bool pfw_dispatch_frame(struct pfw_session*s,const struct pfw_authenticated_peer*peer,const uint8_t*req,size_t n,uint8_t*resp,size_t cap,size_t*used){
     if(used)*used=0;int role=peer_role(s,peer);if(role<0)return false;
     if(!req||!resp||!used||n<PFW_HEADER_BYTES||n>PFW_FRAME_MAX||cap<PFW_FRAME_MAX||u32(req)!=PFW_FRAME_MAGIC||u16(req+4)!=s->protocol||
        u64(req+8)!=peer->next||u32(req+16)!=n-PFW_HEADER_BYTES||u32(req+20)||u64(req+24)||peer->next==UINT64_MAX){clear_session(s);return false;}
     uint16_t op=u16(req+6);uint32_t size;int err;
     if(s->protocol==PFW_PROTOCOL_V6&&s->wait[role].active&&s->wait[role].deferred){clear_session(s);return false;}
-    bool ok=s->protocol==PFW_PROTOCOL_V6?operation_v6(s,(unsigned)role,op,req+PFW_HEADER_BYTES,n-PFW_HEADER_BYTES,resp+PFW_HEADER_BYTES+PFW_RESPONSE_PREFIX,&size,&err):s->protocol==PFW_PROTOCOL_V5?operation_v5(s,(unsigned)role,op,req+PFW_HEADER_BYTES,n-PFW_HEADER_BYTES,resp+PFW_HEADER_BYTES+PFW_RESPONSE_PREFIX,&size,&err):s->protocol==PFW_PROTOCOL_V4?operation_v4(s,(unsigned)role,op,req+PFW_HEADER_BYTES,n-PFW_HEADER_BYTES,resp+PFW_HEADER_BYTES+PFW_RESPONSE_PREFIX,&size,&err):s->protocol>=PFW_PROTOCOL_V3?operation_v3(s,(unsigned)role,op,req+PFW_HEADER_BYTES,n-PFW_HEADER_BYTES,resp+PFW_HEADER_BYTES+PFW_RESPONSE_PREFIX,&size,&err):s->protocol==PFW_PROTOCOL_V2?operation_v2(s,(unsigned)role,op,req+PFW_HEADER_BYTES,n-PFW_HEADER_BYTES,resp+PFW_HEADER_BYTES+PFW_RESPONSE_PREFIX,&size,&err):operation(s,(unsigned)role,op,req+PFW_HEADER_BYTES,n-PFW_HEADER_BYTES,resp+PFW_HEADER_BYTES+PFW_RESPONSE_PREFIX,&size,&err);
+    bool ok;
+#ifdef PFW_C0_UNIFIED_HOST
+    int special=c0_dispatch_special(s,(unsigned)role,op,req+PFW_HEADER_BYTES,n-PFW_HEADER_BYTES,resp+PFW_HEADER_BYTES+PFW_RESPONSE_PREFIX,&size,&err);
+    if(special)ok=special>0;else
+#endif
+    ok=s->protocol==PFW_PROTOCOL_V6?operation_v6(s,(unsigned)role,op,req+PFW_HEADER_BYTES,n-PFW_HEADER_BYTES,resp+PFW_HEADER_BYTES+PFW_RESPONSE_PREFIX,&size,&err):s->protocol==PFW_PROTOCOL_V5?operation_v5(s,(unsigned)role,op,req+PFW_HEADER_BYTES,n-PFW_HEADER_BYTES,resp+PFW_HEADER_BYTES+PFW_RESPONSE_PREFIX,&size,&err):s->protocol==PFW_PROTOCOL_V4?operation_v4(s,(unsigned)role,op,req+PFW_HEADER_BYTES,n-PFW_HEADER_BYTES,resp+PFW_HEADER_BYTES+PFW_RESPONSE_PREFIX,&size,&err):s->protocol>=PFW_PROTOCOL_V3?operation_v3(s,(unsigned)role,op,req+PFW_HEADER_BYTES,n-PFW_HEADER_BYTES,resp+PFW_HEADER_BYTES+PFW_RESPONSE_PREFIX,&size,&err):s->protocol==PFW_PROTOCOL_V2?operation_v2(s,(unsigned)role,op,req+PFW_HEADER_BYTES,n-PFW_HEADER_BYTES,resp+PFW_HEADER_BYTES+PFW_RESPONSE_PREFIX,&size,&err):operation(s,(unsigned)role,op,req+PFW_HEADER_BYTES,n-PFW_HEADER_BYTES,resp+PFW_HEADER_BYTES+PFW_RESPONSE_PREFIX,&size,&err);
+#ifdef PFW_C0_UNIFIED_HOST
+    if(s->c0_fault){clear_session(s);return false;}
+#endif
     if(!ok||size>PFW_IO_MAX){clear_session(s);return false;}
     uint64_t seq=s->peers[role].next++;memset(resp,0,PFW_HEADER_BYTES);p32(resp,PFW_FRAME_MAGIC);p16(resp+4,s->protocol);p16(resp+6,op);p64(resp+8,seq);p32(resp+16,PFW_RESPONSE_PREFIX+size);p32(resp+32,(uint32_t)err);p32(resp+36,size);*used=40+size;return true;
 }

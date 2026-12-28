@@ -120,13 +120,15 @@ static abi_long c0_ipc_read(abi_long fd,uint64_t addr,uint64_t count){
  uint16_t kind=c0_u16(meta+28);
  if(kind==PFW_RUNTIME||kind==PFW_PREFIX||kind==PFW_FIXED_PE||kind==PFW_PINNED_SYSTEM_DATA||kind==PFW_PINNED_GLIBC)
   return c0_vfs_bulk(fd,addr,count,false,0);
- if(kind!=PFW_VPIPE_READ&&kind!=PFW_VPIPE_WRITE&&kind!=PFW_VSTREAM_ENDPOINT){
-  /* Exact C0 stdio/null ordinary read path, broker determines access. */
+ if(kind==PFW_DIR)return -TARGET_EISDIR;
+ if(kind==16u||kind==17u){
+  /* Exact C0 virtual null/log node kinds; broker determines access. */
   if(count>PFW_IO_MAX)pf450_c0_stop("IPC_READ_LIMIT");
   uint8_t q[20],out[1];memcpy(q,t,16);c0_p32(q+16,count);
   e=c0_ipc_rpc(PFW_READ,q,20,out,sizeof(out),&n,0);
   if(e)return -(abi_long)e;if(n)pf450_c0_stop("IPC_READ_UNHANDLED_KIND");return 0;
  }
+ if(kind!=PFW_VPIPE_READ&&kind!=PFW_VPIPE_WRITE&&kind!=PFW_VSTREAM_ENDPOINT)pf450_c0_stop("IPC_READ_UNSUPPORTED_KIND");
  if(count>PFW_IO_MAX-20u)pf450_c0_stop("IPC_READ_LIMIT");
  uint8_t q[20],*plan=g_malloc(20+count);memcpy(q,t,16);c0_p32(q+16,count);
  e=c0_ipc_rpc(PFW_V4_READ_PREPARE,q,20,plan,20+count,&n,PFW_V6_IN);

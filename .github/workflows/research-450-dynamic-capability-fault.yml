@@ -43,13 +43,31 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/pf450-dynamic-fault"
           ulimit -c 0
+          cat > trace.gdb <<'GDB'
+          set pagination off
+          set confirm off
+          break do_syscall
+          commands
+            silent
+            printf "PF450_GDB_GUEST_SYSCALL num=%d a=%lx b=%lx c=%lx d=%lx e=%lx f=%lx\n",num,arg1,arg2,arg3,arg4,arg5,arg6
+            if num==257 || num==262
+              x/s (char*)arg2
+            end
+            if num==21
+              x/s (char*)arg1
+            end
+            continue
+          end
+          GDB
+          objdump -d --start-address=0x1100 --stop-address=0x1250 interpreter > report/ld-fault-disassembly.txt
+          strings -t x interpreter | awk '$1 ~ /^2[cdfe]/ {print}' > report/ld-near-strings.txt
           python3 - "$GITHUB_WORKSPACE/research/pf450/dynamic-capability-host/host-proof.py" <<'PY' | tee report/fault-debug.txt
           import sys,pathlib,subprocess,select,time,os
           source=pathlib.Path(sys.argv[1]).read_text().split("run();run('nx');run('cancel')")[0]
           loc="    for i,p in enumerate(procs):\n        h="
           assert source.count(loc)==1
           hook="""    global debugger,debugprefix
-              debugger=subprocess.Popen(['sudo','-n','gdb','-nx','-batch','-p',str(procs[0]['pid']),
+              debugger=subprocess.Popen(['sudo','-n','gdb','-nx','-batch','-p',str(procs[0]['pid']),'-x',str(root/'trace.gdb'),
                   '-ex','set pagination off','-ex','set confirm off','-ex','handle SIGSEGV nostop noprint pass',
                   '-ex','break queue_signal','-ex','printf "PF450_DYN_GDB_READY\\\\n"','-ex','continue',
                   '-ex','info args','-ex','p/x env->eip','-ex','p/x env->regs[4]',
@@ -79,5 +97,8 @@ jobs:
         if: always()
         with:
           name: pf450-dynamic-host-only-fault-report
-          path: ${{ runner.temp }}/pf450-dynamic-fault/report/fault-debug.txt
+          path: |
+            ${{ runner.temp }}/pf450-dynamic-fault/report/fault-debug.txt
+            ${{ runner.temp }}/pf450-dynamic-fault/report/ld-fault-disassembly.txt
+            ${{ runner.temp }}/pf450-dynamic-fault/report/ld-near-strings.txt
           retention-days: 14

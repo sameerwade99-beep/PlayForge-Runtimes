@@ -111,7 +111,7 @@ def launch(args,payload=None,extra=None,bad_regular=False,env=None):
     return pid,wi,ro,re
 
 def collect(p,positive=False):
-    pid,wi,ro,re=p;out=bytearray();err=bytearray();fds={ro:out,re:err};status=None
+    pid,wi,ro,stderr_fd=p;out=bytearray();err=bytearray();fds={ro:out,stderr_fd:err};status=None
     deadline=time.monotonic()+25
     try:
         if positive:

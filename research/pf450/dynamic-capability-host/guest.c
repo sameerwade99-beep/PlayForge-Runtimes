@@ -56,6 +56,8 @@ void _start(void){
     char data[8]={0};uint64_t st[18];
     if(PF_ROLE==1){
         long directory=op(-100,"/pf450/assets",0x10000);CHECK(directory>=100,33);
+        unsigned char dent[32]={0};CHECK(S(217,directory,P(dent),32,0,0,0)==24&&dent[18]==8&&eq((char*)dent+19,"data",5),47);
+        CHECK(S(217,directory,P(dent),32,0,0,0)==0,48);
         long file=op(directory,"data",0);CHECK(file>=100&&file!=directory,34);
         CHECK(S(5,file,P(st),0,0,0,0)==0&&st[6]==8,35);
         CHECK(rd(file,data,2)==2&&eq(data,"AB",2),36);
@@ -65,6 +67,7 @@ void _start(void){
         c.fd[0]=(int)file;c.fd[1]=(int)directory;c.fd[2]=12;c.fd[3]=14;
         shared[0]=0x12345678ULL;
         /* Real pipes/socketpair plus virtual file/dir handles. */
+        c.fd[2]=99;CHECK(S(46,10,P(&m),0,0,0,0)==-13,49);c.fd[2]=12;
         CHECK(S(46,10,P(&m),0,0,0,0)==8,40);
         CHECK(wr(13,"P",1)==1,41);CHECK(wr(15,"U",1)==1,42);
         CHECK(rd(10,data,1)==1&&data[0]=='s',43);

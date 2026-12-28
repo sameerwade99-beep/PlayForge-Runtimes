@@ -1,0 +1,230 @@
+name: PF450 signed installed asset research SDK36 standalone (test signer)
+on:
+  push:
+    branches: [research-450-signed-asset-cache]
+    paths: ['.github/workflows/research-450-signed-asset-cache-apk.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify source manifest and JVM phase gates before assembly
+        run: |
+          set -euo pipefail
+          src="$GITHUB_WORKSPACE/research/pf450/signed-asset-cache/android"
+          mkdir -p "$RUNNER_TEMP/pf450-apk/report" "$RUNNER_TEMP/pf450-apk/jvm"
+          cd "$RUNNER_TEMP/pf450-apk"
+          python3 - "$src" <<'PY'
+          import pathlib, sys, xml.etree.ElementTree as E
+          p=pathlib.Path(sys.argv[1]);r=E.parse(p/'AndroidManifest.xml').getroot()
+          a='{http://schemas.android.com/apk/res/android}'
+          assert r.attrib['package']=='com.playforge.pf450.assetresearch'
+          assert all(x.tag in {'uses-sdk','application'} for x in r)
+          sdk=r.find('uses-sdk');assert sdk.attrib=={a+'minSdkVersion':'34',a+'targetSdkVersion':'36'}
+          app=r.find('application')
+          assert app.attrib[a+'allowBackup']=='false' and app.attrib[a+'debuggable']=='false' and app.attrib[a+'extractNativeLibs']=='true'
+          assert set(x.tag for x in app)=={'activity','service'}
+          act=app.findall('activity');assert len(act)==1 and act[0].attrib=={a+'name':'.MainActivity',a+'exported':'true'}
+          assert [x.attrib[a+'name'] for x in act[0].findall('intent-filter/action')]==['android.intent.action.MAIN']
+          assert [x.attrib[a+'name'] for x in act[0].findall('intent-filter/category')]==['android.intent.category.LAUNCHER']
+          sv={x.attrib[a+'name']:x for x in app.findall('service')}
+          assert set(sv)=={'.ProbeService','.OwnerTokenService'}
+          assert all(x.attrib[a+'exported']=='false' and x.attrib[a+'stopWithTask']=='true' and not list(x) for x in sv.values())
+          assert sv['.ProbeService'].attrib[a+'isolatedProcess']=='true'
+          assert sv['.OwnerTokenService'].attrib[a+'process']==':owner_token'
+          java='\n'.join(x.read_text() for x in (p/'java').rglob('*.java'))
+          for forbidden in ['ProcessBuilder','Runtime.getRuntime','ACTION_OPEN_DOCUMENT','getExternalStorage','android.permission.INTERNET','MANAGE_EXTERNAL_STORAGE','getIntent().get']:
+              assert forbidden not in java,forbidden
+          for marker in ['Process.isIsolated()', 'Binder.getCallingUid()', 'linkToDeath', 'Process.killProcess(Process.myPid())','PhaseGate.controls','PhaseGate.result','getApplicationInfo().nativeLibraryDir','NativeBridge.pidfdState']:
+              assert marker in java,marker
+          for required in ['getPackageInfo(PKG','getApkContentsSigners()','SignerPin.SHA','getAssets().openFd("fixed-guest.data")','getDeclaredLength()','SIGNED_FIXED_SLICE_CLOSED','NativeBridge.readAsset','data.enforceNoDataAvail()']:
+              assert required in java,required
+          assert 'NativeBridge.produce' not in java
+          print('PF450_ANDROID_SOURCE_MANIFEST_PERMISSIONLESS_NONEXPORTED_ISOLATED_OK')
+          PY
+          javac -d jvm "$src/java/com/playforge/pf450/assetresearch/PhaseGate.java" "$src/test/com/playforge/pf450/assetresearch/PhaseGateTest.java"
+          java -cp jvm com.playforge.pf450.assetresearch.PhaseGateTest | tee report/jvm-tests.txt
+          grep -qx 'PF450_PHASE_GATE_JVM_TESTS_OK count=66' report/jvm-tests.txt
+      - name: Restore and independently review exact cross candidate and native lifecycle host proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-apk"
+          mkdir -p lib/arm64-v8a assets
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18052959819/zip > candidate.zip
+          echo '1609d78706fe3612820f4ae262af8f055b7ef7fca8648fdc0e2f589db93dc9bc  candidate.zip' | sha256sum -c -
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18052099619/zip > lifecycle.zip
+          echo '9fa8ebba5e818d3e8d45af4616bf853500f41def31b4f0b1a74786851066dbef  lifecycle.zip' | sha256sum -c -
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18052892526/zip > host.zip
+          echo 'e6649985e7229add783cba3ed53330e32e16f50f445b3b183333b432dac48978  host.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          p=pathlib.Path
+          def restore(z,key,digest,dest):
+              names=[n for n in z.namelist() if n==key or n.endswith('/'+key)]
+              assert len(names)==1,names
+              b=z.read(names[0]);assert hashlib.sha256(b).hexdigest()==digest,(key,digest)
+              p(dest).write_bytes(b)
+          with zipfile.ZipFile('candidate.zip') as z:
+              assert z.testzip() is None
+              restore(z,'libplayforge_qemu_user_research.so','6b4d744f45db4a27f849ad2cd92639b2a90069ed6be9ae38519c49a1721ab53a','lib/arm64-v8a/libplayforge_qemu_user_asset_research.so')
+              restore(z,'guest.data','22bec939dc3424e75ce91bdd88893a174d4523dc57ea961fc7537142a43fe338','assets/fixed-guest.data')
+              h=z.read('pf450-asset-pins.h')
+              assert h==b'#define PF450_ASSET_SIZE 13632\n#define PF450_ASSET_SHA "22bec939dc3424e75ce91bdd88893a174d4523dc57ea961fc7537142a43fe338"\n'
+              p('pf450-asset-pins.h').write_bytes(h)
+              m=json.loads(z.read('manifest.json'));assert m['split_wx_required'] and m['no_jit_temp_file_fallback'] and not m['android_policy_changed'] and m['build_run']=='52303975813'
+              conf=z.read('config-host.h');assert b'#define CONFIG_TCG_INTERPRETER 1' not in conf and b'#define CONFIG_KVM 1' not in conf
+          with zipfile.ZipFile('lifecycle.zip') as z:
+              names=[n for n in z.namelist() if n.endswith('lifecycle.txt')];assert len(names)==1
+              b=z.read(names[0])
+              assert b.count(b'PF450_ASSET_NATIVE_SUPERVISOR_HOST_OK')==6 and b.count(b'PF450_NATIVE_LAUNCH_EXPECTED_DENY')==5
+              for marker in [b'PF450_ASSET_NATIVE_BAD_PAYLOAD_DENIED',b'PF450_NATIVE_EXACT_PIDFD_OBSERVER_HOST_OK',b'PF450_NATIVE_REAL_PARENT_DEATH_PDEATHSIG_CHILD_REAP_OK_HOST_ONLY',b'PF450_NATIVE_HOST_LIFECYCLE_PROOF_COMPLETE_NO_ANDROID_BINDER_OR_APK']:assert marker in b
+              p('report/retained-lifecycle.txt').write_bytes(b)
+          with zipfile.ZipFile('host.zip') as z:
+              names=[n for n in z.namelist() if n.endswith('evidence.txt')];assert len(names)==1
+              b=z.read(names[0]);assert b'PF450_ASSET_HOST_PROOF_COMPLETE_NO_ANDROID_APK_NO_WINE_NO_FPS' in b and b.count(b'PF450_ASSET_HOST_SOURCE_EXPECTED_DENY')==9 and b.count(b'PF450_ASSET_HOST_CHILD_EXPECTED_DENY')==9
+              p('report/retained-asset-host.txt').write_bytes(b)
+          assert p('assets/fixed-guest.data').stat().st_size==13632 and p('lib/arm64-v8a/libplayforge_qemu_user_asset_research.so').stat().st_size==13972152
+          print('PF450_ASSET_EXACT_ANDROID_CANDIDATE_HOST_LIFECYCLE_READBACK_OK')
+          PY
+          readelf -W -h -l -d lib/arm64-v8a/libplayforge_qemu_user_asset_research.so > report/engine-elf.txt
+          grep -q AArch64 report/engine-elf.txt
+          grep -q '/system/bin/linker64' report/engine-elf.txt
+          ! grep -Eq 'RPATH|RUNPATH|TEXTREL|libc\.so\.6' report/engine-elf.txt
+      - name: Link only adapted native lifecycle wrappers and generate exact test signer pin
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-apk"
+          src="$GITHUB_WORKSPACE/research/pf450/signed-asset-cache"
+          ndk="$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          cc="$ndk/aarch64-linux-android34-clang"
+          printf '#define PF_ENGINE_SIZE 13972152\n#define PF_ENGINE_SHA "6b4d744f45db4a27f849ad2cd92639b2a90069ed6be9ae38519c49a1721ab53a"\n' > pf_lifecycle_pins.h
+          "$cc" -Wall -Wextra -Werror -O2 -fPIE -pie -Wl,-z,max-page-size=16384 -I. "$src/lifecycle/fixed-launcher.c" -o lib/arm64-v8a/libplayforge_pf450_launcher.so
+          printf '#define PF_LAUNCHER_SIZE %s\n#define PF_LAUNCHER_SHA "%s"\n' "$(stat -c %s lib/arm64-v8a/libplayforge_pf450_launcher.so)" "$(sha256sum lib/arm64-v8a/libplayforge_pf450_launcher.so | cut -d' ' -f1)" > pf_supervisor_pins.h
+          "$cc" -Wall -Wextra -Werror -O2 -fPIC -shared -pthread -Wl,-z,max-page-size=16384 -Wl,--no-undefined -I. "$src/lifecycle/native-supervisor.c" "$src/asset-slice.c" -o lib/arm64-v8a/libplayforge_pf450_lifecycle.so
+          pass=$(openssl rand -hex 16);umask 077;printf %s "$pass" > signer.pass
+          keytool -genkeypair -keystore research-test.jks -storepass "$pass" -keypass "$pass" -alias pf450-research -dname "CN=PF450 Signed Asset Research Only" -keyalg RSA -keysize 3072 -validity 365 -noprompt
+          keytool -exportcert -keystore research-test.jks -storepass "$pass" -alias pf450-research -file signer.der
+          pin=$(sha256sum signer.der | cut -d' ' -f1)
+          printf '%s\n' "$pin" > report/signer-pin.txt
+          mkdir -p generated
+          printf 'package com.playforge.pf450.assetresearch; final class SignerPin {static final String SHA="%s";private SignerPin(){}}\n' "$pin" > generated/SignerPin.java
+          echo PF450_ASSET_NDK_LIFECYCLE_LINK_AND_SIGNER_PIN_OK
+      - name: Compile only diagnostic Java/JNI and statically inspect DEX/native
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-apk"
+          src="$GITHUB_WORKSPACE/research/pf450/signed-asset-cache/android"
+          sdk="$ANDROID_HOME/platforms/android-36/android.jar"
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          ndk="$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -f "$sdk";test -x "$bt/d8";test -x "$ndk/aarch64-linux-android34-clang"
+          mkdir -p classes dex
+          find "$src/java" generated -name '*.java' -print0 | xargs -0 javac -encoding UTF-8 -source 8 -target 8 -cp "$sdk" -d classes
+          jar cf classes.jar -C classes .
+          "$bt/d8" --min-api 34 --lib "$sdk" --output dex classes.jar
+          "$bt/dexdump" -d dex/classes.dex > report/dexdump.txt
+          for type in MainActivity ProbeService OwnerTokenService NativeBridge PhaseGate Protocol SignerPin; do grep -q "Lcom/playforge/pf450/assetresearch/$type;" report/dexdump.txt; done
+          ! grep -Eq 'Ljava/net/|Ljava/lang/ProcessBuilder;|Ljava/lang/Runtime;|NativeBridge.produce' report/dexdump.txt
+          grep -q 'openFd' report/dexdump.txt
+          grep -q 'getDeclaredLength' report/dexdump.txt
+          grep -q 'getApkContentsSigners' report/dexdump.txt
+          "$ndk/aarch64-linux-android34-clang" -Wall -Wextra -Werror -O2 -fPIC -shared -Wl,-z,max-page-size=16384 -Wl,--no-undefined -I. "$src/native/jni-bridge.c" -L "$PWD/lib/arm64-v8a" -lplayforge_pf450_lifecycle -o lib/arm64-v8a/libplayforge_pf450_jni.so
+          for f in lib/arm64-v8a/*.so; do readelf -W -h -l -d -s "$f" > "report/$(basename "$f").elf"; done
+          python3 - <<'PY'
+          import pathlib,re,struct
+          for b in pathlib.Path('lib/arm64-v8a').glob('*.so'):
+              text=pathlib.Path('report',b.name+'.elf').read_text()
+              assert not re.search(r'\b(RPATH|RUNPATH|TEXTREL)\b',text)
+              needed=re.findall(r'Shared library: \[([^\]]+)\]',text)
+              assert all(n in {'libc.so','libm.so','libdl.so','liblog.so','libplayforge_pf450_lifecycle.so'} for n in needed),needed
+              if b.name.endswith('_jni.so'):
+                  assert 'libplayforge_pf450_lifecycle.so' in needed
+                  for method in ['readAsset','controls','run','pidfdState']:
+                      assert 'Java_com_playforge_pf450_assetresearch_NativeBridge_'+method in text
+              with b.open('rb') as f:
+                  h=f.read(64);assert h[:6]==b'\x7fELF\x02\x01' and struct.unpack_from('<HH',h,16)==(3,183)
+                  off=struct.unpack_from('<Q',h,32)[0];size,count=struct.unpack_from('<HH',h,54)
+                  assert size==56 and 0<count<256
+                  stack=loads=0
+                  for i in range(count):
+                      f.seek(off+i*size);typ,flags,o,v,pa,fs,ms,a=struct.unpack('<IIQQQQQQ',f.read(56))
+                      if typ==1:loads+=1;assert flags&3!=3 and a>=16384 and o%a==v%a and fs<=ms
+                      elif typ==0x6474e551:stack+=1;assert not flags&1
+                  assert loads>=2 and stack==1
+          print('PF450_ANDROID_DIAGNOSTIC_DEX_NATIVE_ARM64_16K_WX_OK')
+          PY
+          ! grep -E 'pf450_make_fixed_data|UND.*\b(fchmod|chmod|memfd_create)\b' report/libplayforge_pf450_lifecycle.so.elf report/libplayforge_pf450_jni.so.elf
+          sha256sum assets/* lib/arm64-v8a/* dex/classes.dex > report/assembly-inputs.sha256
+      - name: Assemble and sign standalone research-only package with separate ephemeral signer
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-apk"
+          src="$GITHUB_WORKSPACE/research/pf450/signed-asset-cache/android"
+          sdk="$ANDROID_HOME/platforms/android-36/android.jar"
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          mkdir -p deliver
+          "$bt/aapt2" link -I "$sdk" --manifest "$src/AndroidManifest.xml" --min-sdk-version 34 --target-sdk-version 36 -A assets -0 data -o unsigned.apk
+          zip -q -0 -j unsigned.apk dex/classes.dex
+          zip -q -0 -r unsigned.apk lib
+          "$bt/zipalign" -P 16 -f 4 unsigned.apk aligned.apk
+          pass=$(cat signer.pass)
+          "$bt/apksigner" sign --ks research-test.jks --ks-key-alias pf450-research --ks-pass "pass:$pass" --key-pass "pass:$pass" --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --out deliver/PF450-signed-asset-research.apk aligned.apk
+          rm research-test.jks signer.pass signer.der
+          "$bt/apksigner" verify --verbose --print-certs deliver/PF450-signed-asset-research.apk | tee report/signer.txt
+          grep -q 'Verified using v3 scheme.*true' report/signer.txt
+          grep -q 'Signer #1 certificate DN: CN=PF450 Signed Asset Research Only' report/signer.txt
+          grep -qx "Signer #1 certificate SHA-256 digest: $(cat report/signer-pin.txt)" report/signer.txt
+          grep -qx 'Number of signers: 1' report/signer.txt
+          echo 'Verified supported manifest min SDK34+ via v3; no old-platform signature claim.'
+          "$bt/zipalign" -c -P 16 4 deliver/PF450-signed-asset-research.apk
+          "$bt/aapt" dump badging deliver/PF450-signed-asset-research.apk | tee report/badging.txt
+          grep -q "package: name='com.playforge.pf450.assetresearch'" report/badging.txt
+          grep -q "targetSdkVersion:'36'" report/badging.txt
+          grep -q "sdkVersion:'34'" report/badging.txt
+          ! grep -q 'uses-permission:' report/badging.txt
+          "$bt/aapt" dump xmltree deliver/PF450-signed-asset-research.apk AndroidManifest.xml > report/manifest-tree.txt
+          grep -q 'isolatedProcess' report/manifest-tree.txt
+          ! grep -q 'uses-permission' report/manifest-tree.txt
+          python3 - <<'PY'
+          import hashlib,pathlib,zipfile,struct
+          p=pathlib.Path
+          with zipfile.ZipFile('deliver/PF450-signed-asset-research.apk') as z:
+              assert z.testzip() is None
+              names={n for n in z.namelist() if not n.endswith('/')}
+              required={'AndroidManifest.xml','classes.dex','assets/fixed-guest.data',*(str(x) for x in p('lib/arm64-v8a').glob('*.so'))}
+              assert names in [required,required|{'resources.arsc'}],names
+              for line in p('report/assembly-inputs.sha256').read_text().splitlines():
+                  digest,path=line.split()
+                  apkpath='classes.dex' if path=='dex/classes.dex' else path
+                  assert hashlib.sha256(z.read(apkpath)).hexdigest()==digest,path
+                  if path.startswith(('lib/','assets/')):assert z.getinfo(apkpath).compress_type==zipfile.ZIP_STORED,path
+              a=z.getinfo('assets/fixed-guest.data')
+              raw=p('deliver/PF450-signed-asset-research.apk').read_bytes()
+              n,e=struct.unpack_from('<HH',raw,a.header_offset+26)
+              offset=a.header_offset+30+n+e
+              assert a.file_size==13632 and a.compress_size==13632 and raw[offset:offset+13632]==p('assets/fixed-guest.data').read_bytes()
+              print('PF450_ASSET_SIGNED_PACKAGE_FIXED_STORED_SLICE_OK offset=',offset)
+          print('PF450_ANDROID_STANDALONE_SIGNED_EXACT_PACKAGE_STATIC_OK_NO_DEVICE')
+          PY
+          sha256sum deliver/PF450-signed-asset-research.apk | tee report/apk.sha256
+          stat -c '%s bytes' deliver/PF450-signed-asset-research.apk | tee report/apk-size.txt
+      - name: Retain signed standalone APK only after static gates pass
+        uses: actions/upload-artifact@v4
+        with:
+          name: pf450-signed-asset-research-apk
+          path: ${{ runner.temp }}/pf450-apk/deliver/PF450-signed-asset-research.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain diagnostic source/static proof logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pf450-signed-asset-research-report
+          path: ${{ runner.temp }}/pf450-apk/report/
+          retention-days: 14

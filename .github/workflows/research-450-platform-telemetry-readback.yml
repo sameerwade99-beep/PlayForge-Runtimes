@@ -1,0 +1,57 @@
+name: PF450 platform telemetry retained signed APK independent readback (no build)
+on:
+  push:
+    branches: [research-450-android-platform-telemetry]
+    paths: ['.github/workflows/research-450-platform-telemetry-readback.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  readback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Read exact retained artifact bytes, no compilation or signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/readback";cd "$RUNNER_TEMP/readback"
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18059591327/zip > apk.zip
+          echo '308bb3d18a3c61ad4ab42674370c5553dcb8197dc825307defb309c45f75002a  apk.zip' | sha256sum -c -
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18058229320/zip > report.zip
+          echo 'a3ff1f6beb59f821dd2e3bcfb3f43d30c2b182f16b9c8dd71c6362e2d8401c8c  report.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import hashlib,pathlib,zipfile
+          with zipfile.ZipFile('apk.zip') as z:
+              assert z.namelist()==['PF450-platform-telemetry.apk'] and z.testzip() is None
+              b=z.read(z.namelist()[0]);assert len(b)==102846 and hashlib.sha256(b).hexdigest()=='4b7cc5e719d76ccf616ea2143d590923206fe53f4e03ff6e1f23a846d77cb94b'
+              pathlib.Path('probe.apk').write_bytes(b)
+          with zipfile.ZipFile('report.zip') as z,zipfile.ZipFile('probe.apk') as apk:
+              assert z.testzip() is None and apk.testzip() is None
+              host=z.read('host.txt').decode()
+              for line in ['outcome=0 stage=11 errno=0','outcome=2 stage=10','outcome=3 stage=10','outcome=4 stage=10','outcome=6 stage=5 errno=0 pids=-1,-1','outcome=5 stage=9','HOST_FD role=0 magic=1346786353 kind=1 fd=6 errno=9 flags=-1 type=0 stat_errno=9','HOST_FD role=1 magic=1346786353 kind=1 fd=4 errno=9 flags=-1 type=0 stat_errno=9','HOST_FD role=0 magic=1346786353 kind=2 fd=7 errno=0 flags=0 type=4096 stat_errno=0','HOST_FD role=1 magic=1346786353 kind=2 fd=5 errno=0 flags=0 type=4096 stat_errno=0','PF450_PLATFORM_HOST_PAIR_AND_INERT_RX_TERMINAL_GATES_OK']:assert line in host,line
+              required={'AndroidManifest.xml','classes.dex','lib/arm64-v8a/libpf450_platform_child.so','lib/arm64-v8a/libpf450_platform_jni.so'}
+              names={n for n in apk.namelist() if not n.endswith('/')}
+              assert names in [required,required|{'resources.arsc'}],names
+              for line in z.read('assembly-inputs.sha256').decode().splitlines():
+                  digest,path=line.split();name='classes.dex' if path=='dex/classes.dex' else path
+                  assert hashlib.sha256(apk.read(name)).hexdigest()==digest
+                  print(name,digest)
+          print('PF450_PLATFORM_EXACT_RETAINED_NATIVE_AND_DEX_SHA_OK')
+          PY
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          "$bt/apksigner" verify --verbose --print-certs probe.apk | tee signer.txt
+          grep -q 'Verified using v3 scheme.*true' signer.txt
+          grep -qx 'Number of signers: 1' signer.txt
+          grep -qx 'Signer #1 certificate SHA-256 digest: 2b93dffc05dfc1ce54ee67177e16f488bfddf50b7ff82b79825d7b10243be30d' signer.txt
+          "$bt/zipalign" -c -P 16 4 probe.apk
+          "$bt/aapt" dump badging probe.apk | tee badging.txt
+          grep -q "package: name='com.playforge.pf450.platformtelemetry'" badging.txt
+          grep -q "targetSdkVersion:'36'" badging.txt
+          grep -q "sdkVersion:'34'" badging.txt
+          ! grep -q 'uses-permission:' badging.txt
+          "$bt/aapt" dump xmltree probe.apk AndroidManifest.xml | tee manifest.txt
+          grep -q 'isolatedProcess.*0xffffffff' manifest.txt
+          ! grep -q 'uses-permission' manifest.txt
+          echo 'PF450_PLATFORM_INDEPENDENT_RETAINED_SIGNED_APK_OK_NO_BUILD_NO_DEVICE'

@@ -31,7 +31,9 @@ struct c0_supervisor_worker{
  struct pfw_channel channel;
  int pidfd;pid_t pid;unsigned role;uint64_t seq;bool ready,frozen,reaped;uint8_t epoch[16];
 };
+#include "pf450-c0-observer.inc"
 struct c0_supervisor{
+ struct c0_observer observer;bool stop_sent;
  struct pfw_session*s;
  struct c0_supervisor_worker worker[2];
  struct stat data[2];bool data_pinned;
@@ -174,21 +176,35 @@ bool c0_supervisor_reap_frozen(struct c0_supervisor*c,struct c0_supervisor_worke
 /* Actual fixed credentialed actor dispatch. Supervisor poll owns deadline,
  * exact PIDFD, cancellation and failure cleanup. No generic frame routing.
  * V6 returns zero response only for the trusted deferred WAIT_RESUME. */
+static bool c0_send_terminal_stop(struct c0_supervisor_worker*w){
+ if(!w->ready||w->frozen||!c0_worker_live(w)||!c0_channel_identity(w))return false;
+ uint8_t stop[C0_CONTROL_BYTES]={0};c0_p32(stop,C0_CONTROL_MAGIC);c0_p32(stop+4,C0_HANDSHAKE_STOP);memcpy(stop+16,w->epoch,16);
+ return pfw_send_packet(w->channel.fd,stop,sizeof(stop));
+}
 bool c0_supervisor_step(struct c0_supervisor*c,struct c0_supervisor_worker*w){
- if(!c||!w||w->frozen||!c0_worker_live(w)||!c0_channel_identity(w))return false;
+ if(!c||!w||c->stop_sent||w->frozen||!c0_worker_live(w)||!c0_channel_identity(w))return false;
  uint8_t req[PFW_FRAME_MAX],resp[PFW_FRAME_MAX];size_t n=0,z=0;unsigned got=0,closed=0;
  if(pfw_receive_packet(w->channel.fd,&w->channel.expected,req,sizeof(req),&n,&got,&closed)!=PFW_TRANSPORT_OK||got||closed||n<4)return false;
  if(c0_u32(req)==C0_CONTROL_MAGIC){
   if(!c0_supervisor_control(c,w,req,n,resp))return false;z=C0_CONTROL_BYTES;
  }else if(c0_u32(req)==PFW_FRAME_MAGIC){
-  if(!w->ready||!w->channel.peer||n<PFW_HEADER_BYTES||c0_u16(req+4)!=PFW_PROTOCOL_V6||
-      !pfw_dispatch_frame(c->s,w->channel.peer,req,n,resp,sizeof(resp),&z))return false;
+  if(!w->ready||!w->channel.peer||n<PFW_HEADER_BYTES||c0_u16(req+4)!=PFW_PROTOCOL_V6)return false;
+  struct c0_obs_pre before=c0_obs_before(c->s,w->channel.peer,req,n);
+  if(!pfw_dispatch_frame(c->s,w->channel.peer,req,n,resp,sizeof(resp),&z))return false;
   if(!z)return c0_u16(req+6)==PFW_V6_WAIT_RESUME;
+  if(!c0_obs_after(&c->observer,c->s,w->channel.peer,w->role==2,&before,req,n,resp,z))return false;
+  if(c->observer.complete){
+   /* Client CLOSE has committed; terminal replaces normal syscall reply,
+    * preventing any following unsupported lifecycle from executing.
+    * NOT success until exact both exit74, reaps and provider cleanup. */
+   if(w->role!=3||!c0_send_terminal_stop(w)||!c0_send_terminal_stop(&c->worker[1]))return false;
+   c->stop_sent=true;return true;
+  }
  }else return false;
  return pfw_send_packet(w->channel.fd,resp,z);
 }
 bool c0_supervisor_ready(struct c0_supervisor*c,struct c0_supervisor_worker*w,uint64_t monotonic_ns){
- if(!c||!w||!w->ready||w->frozen||!c0_worker_live(w)||!c0_channel_identity(w)||!w->channel.peer||
+ if(!c||!w||c->stop_sent||!w->ready||w->frozen||!c0_worker_live(w)||!c0_channel_identity(w)||!w->channel.peer||
     !pfw_v6_advance_time(c->s,monotonic_ns))return false;
  uint8_t out[PFW_FRAME_MAX];size_t used=0;
  if(!pfw_v6_collect_ready(c->s,w->channel.peer,out,sizeof(out),&used))return false;

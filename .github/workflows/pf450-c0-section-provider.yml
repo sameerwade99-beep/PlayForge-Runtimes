@@ -1,0 +1,28 @@
+name: PF450 C0 fixed NX section provider host-only
+on:
+  push:
+    branches: [research-450-wine-vfs-model]
+    paths: ['.github/workflows/pf450-c0-section-provider.yml']
+permissions:
+  contents: read
+concurrency:
+  group: pf450-c0-section-provider
+  cancel-in-progress: false
+jobs:
+  fixed-provider:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile exact fixed provider and run once on the existing mount
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd research/pf450/wine-vfs-model/native
+          sha256sum c0_section_provider.h c0_section_provider.c c0_section_provider_test.c
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation c0_section_provider.c c0_section_provider_test.c -o "$RUNNER_TEMP/pf450-c0-provider"
+          findmnt -T /dev/shm -no FSTYPE,OPTIONS
+          # Provider independently validates tmpfs, writable and ST_NOEXEC
+          # before any backing creation. No remount, mount change, alternate
+          # path or memfd fallback. Exit nonzero on any failed gate.
+          "$RUNNER_TEMP/pf450-c0-provider"

@@ -107,7 +107,8 @@ def check(mode,expected,paused=None):
         assert rc==0 and ('outcome='+str(expected)+' reaped=1').encode() in out,(mode,paused,rc,out,err)
         if expected in [0,1]:assert b'eof=1' in out,(out,err)
         else:assert b'eof=0' in out,(out,err)
-        if mode in ['positive','pause']:assert b'maps=1' in out,(out,err)
+        if mode in ['positive','pause']:
+            assert b'maps=1' in out and b'PF450_SUPERVISOR_EXACT_LIVE_PIDFD_OBSERVER_OK' in out,(out,err)
         print("PF450_NATIVE_SUPERVISOR_HOST_OK",mode,paused,out.decode().strip().splitlines()[-1])
         if fds:
             assert os.pread(fds[0],len(guest),0)==guest and os.pread(fds[1],len(data),0)==data
@@ -133,7 +134,9 @@ try:
     assert poll.poll(3000),'child survived supervisor death'
     w,s=os.waitpid(child,0);assert w==child and os.waitstatus_to_exitcode(s)==-9
     os.close(pidfd)
+    assert b'PF450_SUPERVISOR_EXACT_LIVE_PIDFD_OBSERVER_OK' in marker
     print('PF450_NATIVE_REAL_PARENT_DEATH_PDEATHSIG_CHILD_REAP_OK_HOST_ONLY')
+    print('PF450_NATIVE_EXACT_PIDFD_OBSERVER_HOST_OK')
 finally:
     for fd in [p[1],p[2],p[3],g,d]:os.close(fd)
 # Launcher-only denials. Parent PID is intentionally wrong or nonmatching, or

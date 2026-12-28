@@ -69,6 +69,8 @@ try:
     print('PF450_ASSET_HOST_SOURCE_EXPECTED_DENY wrong_hash',e)
 finally:os.close(wf)
 print('PF450_ASSET_HOST_ROOT_OWNED_IMMUTABLE_MODEL_EXACT_SLICE_OK_SOURCE_FD_CLOSED')
+if os.environ.get('PF450_SOURCE_ONLY')=='1':
+    raise SystemExit(0)
 
 def launch(args,payload=None,extra=None,bad_regular=False,env=None):
     ri,wi=os.pipe();ro,wo=os.pipe();re,we=os.pipe()

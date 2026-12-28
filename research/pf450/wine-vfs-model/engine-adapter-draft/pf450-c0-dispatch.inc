@@ -6,6 +6,7 @@
 #include "pf450-c0-vfs.inc"
 #include "pf450-c0-ipc.inc"
 #include "pf450-c0-exec.inc"
+#include "pfw_v2_client_wire.h"
 static abi_long c0_vfs_positional(abi_long fd,uint64_t a,uint64_t count,abi_long off,bool write_op){
  const uint8_t*t=c0_fd(fd);if(!t)return -TARGET_EBADF;if(off<0)return -TARGET_EINVAL;
  if(count>PFW_IO_MAX)pf450_c0_stop("POSITIONAL_SIZE");
@@ -129,11 +130,69 @@ static abi_long c0_vfs_dents(abi_long fd,uint64_t a,uint64_t cap){
  const uint8_t*t=c0_fd(fd);if(!t)return -TARGET_EBADF;if(cap>PFW_V2_DENTS_DATA_MAX)pf450_c0_stop("DENTS_SIZE");
  uint8_t r[20],*out=g_malloc(20+cap);size_t n;memcpy(r,t,16);c0_p32(r+16,cap);
  uint32_t e=c0_vfs_rpc(PFW_V2_DENTS_PREPARE,r,20,out,20+cap,&n);if(e){g_free(out);return -(abi_long)e;}
- if(n<20||c0_zero(out,16)||c0_u32(out+16)!=n-20||n-20>cap)pf450_c0_stop("DENTS_REPLY");
+ if(n<20||c0_zero(out,16)||c0_u32(out+16)!=n-20||n-20>cap||!pfc_dents(out+20,n-20))pf450_c0_stop("DENTS_REPLY");
  size_t got=n-20;void*dst=got?c0_guest_copy_out_lock(a,got):NULL;
  if(got&&!dst){if(c0_vfs_rpc(PFW_V2_DENTS_ABORT,out,16,NULL,0,&n)||n)pf450_c0_stop("DENTS_ABORT");g_free(out);return -TARGET_EFAULT;}
  if(c0_vfs_rpc(PFW_V2_DENTS_COMMIT,out,16,NULL,0,&n)||n)pf450_c0_stop("DENTS_COMMIT");
  if(got){memcpy(dst,out+20,got);unlock_user(dst,a,got);}g_free(out);return got;
+}
+static abi_long c0_epoll_new(abi_long hint){
+ if(hint!=128)pf450_c0_stop("EPOLL_HINT");c0_fd_init();int slot=pfw_fd_free(&c0_fds);if(slot<0)return -TARGET_EMFILE;
+ uint8_t q[4],out[16];size_t n;c0_p32(q,hint);uint32_t e=c0_vfs_rpc(PFW_V6_EPOLL_NEW,q,4,out,16,&n);
+ if(e)return -(abi_long)e;if(n!=16||!pfw_fd_install(&c0_fds,slot,out))pf450_c0_stop("EPOLL_TOKEN");return slot;
+}
+static abi_long c0_epoll_ctl(abi_long ep,abi_long op,abi_long fd,uint64_t event){
+ const uint8_t*t=c0_fd(ep),*f=c0_fd(fd);if(!t||!f)return -TARGET_EBADF;
+ int slot,ctl;if(!c0_x86_int(fd,&slot)||!c0_x86_int(op,&ctl)||ctl<1||ctl>3)return -TARGET_EINVAL;
+ uint8_t q[52]={0};memcpy(q,t,16);memcpy(q+16,f,16);c0_p32(q+32,slot);c0_p32(q+36,ctl);
+ if(ctl!=2){uint8_t ev[12];if(!c0_guest_copy_in(event,ev,12))return -TARGET_EFAULT;memcpy(q+40,ev,12);}
+ size_t n;uint32_t e=c0_vfs_rpc(PFW_V6_EPOLL_CTL,q,52,NULL,0,&n);if(n)pf450_c0_stop("EPOLL_CTL_REPLY");return -(abi_long)e;
+}
+static abi_long c0_epoll_wait(abi_long ep,uint64_t events,abi_long max,abi_long ms){
+ const uint8_t*t=c0_fd(ep);if(!t)return -TARGET_EBADF;
+ if(max<=0||max>PFW_V6_INTEREST_MAX||ms<-1||ms>30000)pf450_c0_stop("EPOLL_WAIT_SHAPE");
+ size_t cap=(size_t)max*12;void*dst=c0_guest_copy_out_lock(events,cap);if(!dst)return -TARGET_EFAULT;
+ uint8_t out[4+12*PFW_V6_INTEREST_MAX],r[44]={0},ticket[16];size_t n;memcpy(r,t,16);c0_p32(r+16,max);
+ uint32_t e=c0_vfs_rpc(PFW_V6_EPOLL_NOW,r,20,out,sizeof(out),&n);
+ if(e)goto done_err;
+ if(n<4||c0_u32(out)>max||n!=4+12u*c0_u32(out))pf450_c0_stop("EPOLL_NOW_REPLY");
+ if(!c0_u32(out)&&ms){
+  memset(r,0,44);memcpy(r,t,16);c0_p16(r+16,PFW_V6_WAIT_EPOLL);c0_p32(r+24,max);
+  c0_p64(r+28,ms==-1?UINT64_MAX:(uint64_t)ms/1000);c0_p64(r+36,ms==-1?0:((uint64_t)ms%1000)*1000000);
+  if(pf450_c0_rpc(PFW_V6_WAIT_ARM,r,44,ticket,16,&n)||n!=16||c0_zero(ticket,16))pf450_c0_stop("EPOLL_ARM");
+  e=pf450_c0_rpc(PFW_V6_WAIT_RESUME,ticket,16,out,sizeof(out),&n);if(e>4095)pf450_c0_stop("EPOLL_INTERNAL_STATUS");if(e)goto done_err;
+  if(n<4||c0_u32(out)>max||n!=4+12u*c0_u32(out))pf450_c0_stop("EPOLL_WAIT_REPLY");
+ }
+ unsigned got=c0_u32(out);if(got)memcpy(dst,out+4,12u*got);unlock_user(dst,events,12u*got);return got;
+done_err:unlock_user(dst,events,0);return -(abi_long)e;
+}
+static abi_long c0_guest_sigaction(abi_long sig,uint64_t a,uint64_t old,abi_long size){
+ if(size!=sizeof(target_sigset_t)||sig<=0||sig>64)return -TARGET_EINVAL;
+ struct target_sigaction*act=NULL,*oact=NULL;abi_long r;
+ if(a&&!lock_user_struct(VERIFY_READ,act,a,1))return -TARGET_EFAULT;
+ if(old&&!lock_user_struct(VERIFY_WRITE,oact,old,0))r=-TARGET_EFAULT;
+ else{r=get_errno(do_sigaction(sig,act,oact,0));if(oact)unlock_user_struct(oact,old,!is_error(r));}
+ if(act)unlock_user_struct(act,a,0);return r;
+}
+static abi_long c0_guest_sigmask(abi_long how,uint64_t a,uint64_t old,abi_long size){
+ if(size!=sizeof(target_sigset_t))return -TARGET_EINVAL;
+ target_sigset_t target_set;sigset_t set,oldset,*sp=NULL;
+ if(a){if(!c0_guest_copy_in(a,&target_set,sizeof(target_set)))return -TARGET_EFAULT;target_to_host_sigset(&set,&target_set);sp=&set;
+  if(how==TARGET_SIG_BLOCK)how=SIG_BLOCK;else if(how==TARGET_SIG_UNBLOCK)how=SIG_UNBLOCK;else if(how==TARGET_SIG_SETMASK)how=SIG_SETMASK;else return -TARGET_EINVAL;
+ }else how=0;
+ void*dst=old?c0_guest_copy_out_lock(old,sizeof(target_set)):NULL;if(old&&!dst)return -TARGET_EFAULT;
+ abi_long ret=do_sigprocmask(how,sp,&oldset);
+ if(dst){if(!is_error(ret))host_to_target_sigset(dst,&oldset);unlock_user(dst,old,is_error(ret)?0:sizeof(target_set));}return ret;
+}
+static abi_long c0_clock(abi_long kind,uint64_t out){
+ if(kind!=0&&kind!=1)pf450_c0_stop("CLOCK_KIND");struct timespec ts;
+ if(clock_gettime(kind?CLOCK_MONOTONIC:CLOCK_REALTIME,&ts))pf450_c0_stop("CLOCK_FAILURE");
+ uint8_t b[16];c0_p64(b,(uint64_t)ts.tv_sec);c0_p64(b+8,(uint64_t)ts.tv_nsec);return c0_guest_copy_out(out,b,16)?0:-TARGET_EFAULT;
+}
+static abi_long c0_entropy(uint64_t addr,uint64_t n,abi_long flags){
+ if(n>256||flags&~1u)pf450_c0_stop("ENTROPY_SHAPE");if(!n)return 0;
+ uint8_t b[256];ssize_t z;do{z=getrandom(b,n,flags);}while(z<0&&errno==EINTR);
+ if(z<0)return get_errno(z);if((uint64_t)z>n)pf450_c0_stop("ENTROPY_RESULT");return c0_guest_copy_out(addr,b,z)?z:-TARGET_EFAULT;
 }
 static abi_long c0_dispatch(CPUArchState*env,int num,abi_long a,abi_long b,abi_long c,abi_long d,abi_long e,abi_long f,abi_long g,abi_long h){
  (void)g;(void)h;switch(num){
@@ -171,6 +230,15 @@ static abi_long c0_dispatch(CPUArchState*env,int num,abi_long a,abi_long b,abi_l
  case TARGET_NR_mprotect:return c0_vm_protect(a,b,c);
  case TARGET_NR_munmap:return c0_vm_unmap(a,b);
  case TARGET_NR_brk:return c0_brk(a);
+ case TARGET_NR_rt_sigaction:return c0_guest_sigaction(a,b,c,d);
+ case TARGET_NR_rt_sigprocmask:return c0_guest_sigmask(a,b,c,d);
+ case TARGET_NR_sigaltstack:return do_sigaltstack(a,b,env);
+ case TARGET_NR_rt_sigreturn:if(block_signals())return -QEMU_ERESTARTSYS;return do_rt_sigreturn(env);
+ case TARGET_NR_clock_gettime:return c0_clock(a,b);
+ case TARGET_NR_getrandom:return c0_entropy(a,b,c);
+ case TARGET_NR_epoll_create:return c0_epoll_new(a);
+ case TARGET_NR_epoll_ctl:return c0_epoll_ctl(a,b,c,d);
+ case TARGET_NR_epoll_wait:return c0_epoll_wait(a,b,c,d);
  case TARGET_NR_arch_prctl:
   if(a!=0x1002&&a!=0x1003)pf450_c0_stop("ARCH_PRCTL_UNTRACED");
   return do_arch_prctl(env,a,b); /* exact QEMU guest FS operations only */

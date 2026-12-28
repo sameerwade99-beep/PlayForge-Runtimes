@@ -110,3 +110,30 @@ static abi_long c0_ipc_recvmsg(abi_long fd,uint64_t a,abi_long flags){
 no_copy:
  unlock_user(dp,data,0);if(cp)unlock_user(cp,m.control,0);unlock_user(hp,a,0);return -e;
 }
+
+/* Typed read: use exact broker metadata, never a native FD. Signed regular
+ * and data paths use bulk transaction; stream/pipe use ordered queue plan. */
+static abi_long c0_ipc_read(abi_long fd,uint64_t addr,uint64_t count){
+ const uint8_t*t=c0_fd(fd);if(!t)return -TARGET_EBADF;
+ uint8_t meta[PFW_META_BYTES];size_t n;uint32_t e=c0_ipc_rpc(PFW_FSTAT,t,16,meta,sizeof(meta),&n,0);
+ if(e)return -(abi_long)e;if(n!=sizeof(meta))pf450_c0_stop("IPC_READ_META");
+ uint16_t kind=c0_u16(meta+28);
+ if(kind==PFW_RUNTIME||kind==PFW_PREFIX||kind==PFW_FIXED_PE||kind==PFW_PINNED_SYSTEM_DATA||kind==PFW_PINNED_GLIBC)
+  return c0_vfs_bulk(fd,addr,count,false,0);
+ if(kind!=PFW_VPIPE_READ&&kind!=PFW_VPIPE_WRITE&&kind!=PFW_VSTREAM_ENDPOINT){
+  /* Exact C0 stdio/null ordinary read path, broker determines access. */
+  if(count>PFW_IO_MAX)pf450_c0_stop("IPC_READ_LIMIT");
+  uint8_t q[20],out[1];memcpy(q,t,16);c0_p32(q+16,count);
+  e=c0_ipc_rpc(PFW_READ,q,20,out,sizeof(out),&n,0);
+  if(e)return -(abi_long)e;if(n)pf450_c0_stop("IPC_READ_UNHANDLED_KIND");return 0;
+ }
+ if(count>PFW_IO_MAX-20u)pf450_c0_stop("IPC_READ_LIMIT");
+ uint8_t q[20],*plan=g_malloc(20+count);memcpy(q,t,16);c0_p32(q+16,count);
+ e=c0_ipc_rpc(PFW_V4_READ_PREPARE,q,20,plan,20+count,&n,PFW_V6_IN);
+ if(e){g_free(plan);return -(abi_long)e;}
+ if(n<20||c0_zero(plan,16)||c0_u32(plan+16)!=n-20||n-20>count)pf450_c0_stop("IPC_READ_PLAN");
+ uint32_t got=c0_u32(plan+16);void*dst=got?c0_guest_copy_out_lock(addr,got):NULL;
+ if(got&&!dst){if(c0_ipc_rpc(PFW_V4_READ_ABORT,plan,16,NULL,0,&n,0)||n)pf450_c0_stop("IPC_READ_ABORT");g_free(plan);return -TARGET_EFAULT;}
+ if(c0_ipc_rpc(PFW_V4_READ_COMMIT,plan,16,NULL,0,&n,0)||n)pf450_c0_stop("IPC_READ_COMMIT");
+ if(got){memcpy(dst,plan+20,got);unlock_user(dst,addr,got);}g_free(plan);return got;
+}

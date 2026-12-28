@@ -77,11 +77,23 @@ jobs:
           wanted={'qemu-11.1.4/'+x for x in ['VERSION','COPYING','linux-user/mmap.c','linux-user/main.c','tcg/region.c','linux-user/syscall_defs.h','linux-user/signal.c','linux-user/syscall.c','meson.build','util/oslib-posix.c']}
           wanted|={'libffi/LICENSE','glib-source/COPYING'}
           selected={}
-          with tarfile.open(p/'corresponding-source.tar.xz','r|xz') as t:
-              for mem in t:
-                  if mem.name in wanted:
-                      assert mem.isfile() and mem.name not in selected and mem.size<1_000_000
-                      selected[mem.name]=t.extractfile(mem).read()
+          with tarfile.open(p/'corresponding-source.tar.xz','r:xz') as t:
+              import posixpath
+              members=t.getmembers()
+              for name in sorted(wanted):
+                  matches=[m for m in members if m.name==name]
+                  assert len(matches)==1,(name,len(matches))
+                  mem=matches[0]
+                  if mem.issym() or mem.islnk():
+                      assert name.endswith(('/COPYING','/LICENSE')),(name,mem.type,mem.linkname)
+                      target=posixpath.normpath(posixpath.join(posixpath.dirname(name),mem.linkname) if mem.issym() else mem.linkname)
+                      assert target.startswith(name.split('/')[0]+'/'),(name,target)
+                      found=[m for m in members if m.name==target]
+                      assert len(found)==1,(name,target)
+                      mem=found[0]
+                      print('License archive reference validated:',name,target)
+                  assert mem.isfile() and mem.size<1_000_000,(name,mem.type,mem.size)
+                  selected[name]=t.extractfile(mem).read()
           assert set(selected)==wanted,(wanted-set(selected))
           q=lambda x:selected['qemu-11.1.4/'+x]
           assert q('VERSION').strip()==b'11.1.4'

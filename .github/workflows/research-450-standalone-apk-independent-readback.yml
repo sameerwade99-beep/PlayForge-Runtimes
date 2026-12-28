@@ -1,0 +1,90 @@
+name: PF450 independent standalone signed APK readback (no build)
+on:
+  push:
+    branches: [research-450-qemu-linux-user]
+    paths: ['.github/workflows/research-450-standalone-apk-independent-readback.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Recheck exact retained signed artifact, no rebuild or installation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18018591583/zip > apk.zip
+          echo '5e1fd0af0ffd7d561ee25e30bade793f6ac0937b70763d6314e0f83d5c92ab74  apk.zip' | sha256sum -c -
+          test "$(stat -c %s apk.zip)" = 4426861
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18019270796/zip > report.zip
+          echo 'e619e2d8e31af90c18dfec23993a7aa0e7713308777bd6644cf827f8edb18876  report.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import hashlib, pathlib, stat, zipfile
+          p=pathlib.Path
+          with zipfile.ZipFile('apk.zip') as z:
+              assert len(z.infolist())==1 and z.namelist()==['PF450-standalone-research.apk'],z.namelist()
+              a=z.infolist()[0];assert a.file_size==14091058 and stat.S_IFMT(a.external_attr>>16) in (0,stat.S_IFREG)
+              b=z.read(a);assert hashlib.sha256(b).hexdigest()=='8bff5d1ef74c33c0d09e2956944e6e708d0b1d1d6d916b0bdf7841c09a470424'
+              p(a.filename).write_bytes(b)
+          with zipfile.ZipFile('report.zip') as z:
+              names=[n for n in z.namelist() if n.endswith('assembly-inputs.sha256')]
+              assert len(names)==1
+              expected=dict((path,sha) for sha,path in (line.split() for line in z.read(names[0]).decode().splitlines()))
+          with zipfile.ZipFile('PF450-standalone-research.apk') as z:
+              assert z.testzip() is None
+              names={n for n in z.namelist() if not n.endswith('/')}
+              actual_expected={'AndroidManifest.xml','classes.dex','assets/guest.data','assets/fixture.data','lib/arm64-v8a/libplayforge_qemu_user_fixed_research.so','lib/arm64-v8a/libplayforge_pf450_launcher.so','lib/arm64-v8a/libplayforge_pf450_lifecycle.so','lib/arm64-v8a/libplayforge_pf450_jni.so'}
+              assert names in [actual_expected,actual_expected|{'resources.arsc'}],names
+              assert len(expected)==7,expected
+              for path,digest in expected.items():
+                  apkpath='classes.dex' if path=='dex/classes.dex' else path
+                  assert hashlib.sha256(z.read(apkpath)).hexdigest()==digest
+                  if path.startswith('lib/'):assert z.getinfo(apkpath).compress_type==zipfile.ZIP_STORED
+              assert expected['lib/arm64-v8a/libplayforge_qemu_user_fixed_research.so']=='5548137fd4d8255805d6cb3497b9173c047557b76132c3b8c6358911c54bcd00'
+              assert expected['lib/arm64-v8a/libplayforge_pf450_launcher.so']=='957071016b13943074da23709f9d1c213b20b2e04a3c943c6e553535dba00ad7'
+              assert expected['lib/arm64-v8a/libplayforge_pf450_lifecycle.so']=='b3e832997227e346cada25c8ef3ce385bd8929a87e4776fad8bab7f18fd92cad'
+              assert expected['assets/guest.data']=='e3649073b017bb8d2f525417a55ee1b0882b9f1df0040732264142fc3d390485'
+              assert expected['assets/fixture.data']=='a96347fefd2c52fb6a54bca5690018d87835382ce7c220a79c55e179976c792c'
+          print('PF450_INDEPENDENT_EXACT_ZIP_RAW_APK_NATIVE_DATA_DEX_OK')
+          PY
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          "$bt/apksigner" verify --verbose --print-certs PF450-standalone-research.apk | tee signer-readback.txt
+          grep -qx 'Number of signers: 1' signer-readback.txt
+          grep -qx 'Signer #1 certificate SHA-256 digest: ec0aa0ee3e5c89e8c040d959ef75ab58cbe16fdd472740bf966a9411e9786b38' signer-readback.txt
+          grep -q 'Verified using v3 scheme.*true' signer-readback.txt
+          "$bt/zipalign" -c -P 16 4 PF450-standalone-research.apk
+          "$bt/aapt" dump badging PF450-standalone-research.apk | tee badging-readback.txt
+          grep -q "package: name='com.playforge.pf450.research'" badging-readback.txt
+          grep -qx "targetSdkVersion:'36'" badging-readback.txt
+          grep -qx "sdkVersion:'34'" badging-readback.txt
+          ! grep -q 'uses-permission:' badging-readback.txt
+          "$bt/aapt" dump xmltree PF450-standalone-research.apk AndroidManifest.xml | tee manifest-readback.txt
+          python3 - <<'PY'
+          import re,pathlib
+          s=pathlib.Path('manifest-readback.txt').read_text()
+          nodes=[];cur=None
+          for l in s.splitlines():
+              m=re.match(r'^(\s*)E: (\S+)',l)
+              if m:
+                  cur={'tag':m[2],'depth':len(m[1]),'a':{}}
+                  nodes.append(cur)
+              elif cur:
+                  m=re.match(r'^\s*A: ([^=(]+)(?:\([^)]*\))?=(.*)$',l)
+                  if m:cur['a'][m[1]]=m[2]
+          assert not any(n['tag'].startswith('uses-permission') or n['tag'] in ('provider','receiver','activity-alias') for n in nodes)
+          apps=[n for n in nodes if n['tag']=='application'];assert len(apps)==1
+          app=apps[0]['a']
+          def yes(a,k):return a[k].endswith('0xffffffff')
+          def no(a,k):return a[k].endswith('0x0')
+          assert no(app,'android:allowBackup') and no(app,'android:debuggable') and yes(app,'android:extractNativeLibs')
+          acts=[n['a'] for n in nodes if n['tag']=='activity'];assert len(acts)==1 and 'MainActivity' in acts[0]['android:name'] and yes(acts[0],'android:exported')
+          sv=[n['a'] for n in nodes if n['tag']=='service'];assert len(sv)==2
+          probe=next(a for a in sv if 'ProbeService' in a['android:name']);owner=next(a for a in sv if 'OwnerTokenService' in a['android:name'])
+          assert no(probe,'android:exported') and yes(probe,'android:isolatedProcess') and yes(probe,'android:stopWithTask')
+          assert no(owner,'android:exported') and ':owner_token' in owner['android:process'] and yes(owner,'android:stopWithTask')
+          print('PF450_INDEPENDENT_BINARY_MANIFEST_PERMISSIONLESS_NONEXPORTED_ISOLATED_OK')
+          PY
+          echo PF450_INDEPENDENT_FINAL_SIGNED_APK_READBACK_OK_NO_ANDROID_RUN

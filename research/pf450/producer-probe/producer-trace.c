@@ -51,7 +51,7 @@ ssize_t __wrap_write(int fd,const void *buf,size_t len){
     if(!state.active)return __real_write(fd,buf,len);
     int stage=PF_WRITE;attempt(stage);
     ssize_t rc;if(fault(stage)){errno=EACCES;rc=-1;}else rc=__real_write(fd,buf,len);
-    int e=errno;record(stage,rc,e,rc==0||(rc<0&&e!=EINTR));return rc;
+    int e=errno;if(rc<0&&e==EINTR){errno=e;return rc;}record(stage,rc,e,rc<=0);return rc;
 }
 int __wrap_fchmod(int fd,mode_t mode){
     if(!state.active)return __real_fchmod(fd,mode);
@@ -94,7 +94,7 @@ ssize_t __wrap_pread(int fd,void *buf,size_t len,off_t off){
     if(!state.active)return __real_pread(fd,buf,len,off);
     int stage=PF_HASH_PREAD;attempt(stage);
     ssize_t rc;if(fault(stage)){errno=EACCES;rc=-1;}else rc=__real_pread(fd,buf,len,off);
-    int e=errno;record(stage,rc,e,rc<0&&e!=EINTR);return rc;
+    int e=errno;if(rc<0&&e==EINTR){errno=e;return rc;}record(stage,rc,e,rc<0);return rc;
 }
 int __wrap_close(int fd){
     if(!state.active)return __real_close(fd);

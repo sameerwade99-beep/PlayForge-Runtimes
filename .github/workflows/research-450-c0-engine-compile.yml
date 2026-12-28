@@ -1,0 +1,115 @@
+name: PF450 C0 fixed Wine host candidate compile only
+on:
+  push:
+    branches: [research-450-c0-engine-adapter]
+    paths: ['.github/workflows/research-450-c0-engine-compile.yml']
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Strict opt-in native broker and supervisor source compile, no guest
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pf450-c0-engine/report" "$RUNNER_TEMP/pf450-c0-engine/build"
+          cd "$RUNNER_TEMP/pf450-c0-engine"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc make ninja-build pkg-config libglib2.0-dev libpixman-1-dev libffi-dev libssl-dev python3-venv gettext binutils
+          src="$GITHUB_WORKSPACE/research/pf450/wine-vfs-model"
+          cc -std=c11 -O2 -DPFW_C0_UNIFIED_HOST -Wall -Wextra -Werror -Wno-misleading-indentation -Wno-sign-compare -I"$src/native" -c "$src/native/pfw_native.c" -o report/native-broker.o
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation -I"$src/native" -c "$src/engine-adapter-draft/pf450-c0-supervisor.c" -o report/native-supervisor.o
+          echo PF450_C0_NATIVE_SOURCE_COMPILE_OK_NO_ENGINE | tee report/native-compile.txt
+      - name: Pinned exact QEMU source and fail-closed source patch
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-c0-engine"
+          ulimit -c 0
+          python3 -m venv meson-env
+          meson-env/bin/pip install 'meson==1.8.5'
+          curl -fL --retry 3 https://download.qemu.org/qemu-11.1.4.tar.xz -o qemu-11.1.4.tar.xz
+          echo '2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458  qemu-11.1.4.tar.xz' | sha256sum -c -
+          test "$(stat -c %s qemu-11.1.4.tar.xz)" = 141844288
+          tar -xJf qemu-11.1.4.tar.xz
+          src="$GITHUB_WORKSPACE/research/pf450/wine-vfs-model"
+          cd qemu-11.1.4
+          for f in boot vm vfs ipc exec dispatch; do cp "$src/engine-adapter-draft/pf450-c0-$f.inc" linux-user/; done
+          for f in control x86-ipc virtual-policy; do cp "$src/engine-adapter-draft/pf450-c0-$f.h" linux-user/; done
+          for v in 1 2 3 4 5 6; do cp "$src/native/pfw_wire_v$v.h" linux-user/; done
+          cp "$src/native/pfw_virtual_fdtable.h" "$src/native/pfw_v2_client_wire.h" linux-user/
+          python3 "$src/engine-adapter-draft/patch-c0-loader-review.py" --apply-source-review-only | tee ../report/source-patch.txt
+          python3 - "$src/engine-adapter-draft/patch-c0-guards.py" <<'PY'
+          import runpy,sys
+          runpy.run_path(sys.argv[1])['apply_c0_guards']()
+          PY
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          s=Path('linux-user/syscall.c').read_text(); i=s.index('#include "pf450-c0-dispatch.inc"')
+          assert 'ret = c0_dispatch(' in s[i:] and 'ret = do_syscall1(' not in s[i:]
+          d=Path('linux-user/pf450-c0-dispatch.inc').read_text()
+          assert 'default:pf450_c0_stop(' in d and 'do_syscall1(' not in d
+          assert 'return (prot & (PROT_READ | PROT_WRITE)) |' in Path('linux-user/mmap.c').read_text()
+          main=Path('linux-user/main.c').read_text()
+          assert 'target_environ = pf450_c0_env();' in main and 'target_argv = pf450_c0_argv();' in main
+          assert 'PF450_DYN_HOST_GUEST_BASE' not in main
+          assert 'PF450_DYN_MAIN_BIAS' not in Path('linux-user/elfload.c').read_text()
+          table={l.split()[2] for l in Path('linux-user/x86_64/syscall_64.tbl').read_text().splitlines() if l and l[0].isdigit()}
+          assert not (set(re.findall(r'TARGET_NR_(\w+)',d))-table)
+          print('PF450_C0_SOURCE_SCOPE_RECHECK_OK_NO_FALLBACK')
+          PY
+          sha256sum linux-user/mmap.c linux-user/main.c linux-user/linuxload.c linux-user/elfload.c linux-user/loader.h linux-user/syscall.c linux-user/signal.c linux-user/uaccess.c accel/tcg/user-exec.c tcg/region.c linux-user/pf450-c0-* linux-user/pfw_* > ../report/patched-source.sha256
+      - name: One bounded exact host candidate compile, no execution
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-c0-engine"
+          ulimit -c 0
+          export PATH="$PWD/meson-env/bin:$PATH"
+          cd build
+          ../qemu-11.1.4/configure --target-list=x86_64-linux-user --without-default-features --enable-tcg --disable-tcg-interpreter --disable-docs --disable-werror > ../report/configure.log 2>&1 || { tail -n 100 ../report/configure.log; exit 1; }
+          ninja -j2 qemu-x86_64 > ../report/build.log 2>&1 || { tail -n 140 ../report/build.log; exit 1; }
+          grep -F 'tcg/tcg.c' compile_commands.json >/dev/null
+          ! grep -F 'tcg/tci.c' compile_commands.json >/dev/null
+          sha256sum qemu-x86_64 | tee ../report/host-engine.sha256
+          readelf -W -h -l -d qemu-x86_64 > ../report/host-engine.elf
+          nm -a qemu-x86_64 > ../report/host-engine.symbols
+          grep -F 'pf450_c0_eof_fault' ../report/host-engine.symbols
+          grep -F 'pf450_c0_stop' ../report/host-engine.symbols
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct
+          b=Path('qemu-x86_64').read_bytes()
+          assert b[:7]==b'\x7fELF\x02\x01\x01'
+          assert struct.unpack_from('<H',b,18)[0]==62
+          e=struct.unpack_from('<Q',b,32)[0]; sz,n=struct.unpack_from('<HH',b,54)
+          assert sz==56 and 0<n<=64
+          for j in range(n):
+              t,f,*_=struct.unpack_from('<IIQQQQQQ',b,e+j*sz)
+              if t==1: assert f&3!=3
+              if t==0x6474e551: assert not f&1
+          for marker in (b'PF450_C0_FIXED_BOOT_READY', b'PF450_C0_BLOCKED_', b'PF450_C0_FIXED_WRAPPER_FROZEN'):
+              assert marker in b
+          print('PF450_C0_HOST_CANDIDATE_STATIC_ELF_OK_NO_WINE_NO_PE_NO_ANDROID')
+          PY
+          echo PF450_C0_HOST_CANDIDATE_COMPILE_COMPLETE_NOT_EXECUTED | tee ../report/compile-complete.txt
+      - name: Preserve exact configured build tree and successful objects even if candidate fails
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/pf450-c0-engine/build
+            ${{ runner.temp }}/pf450-c0-engine/qemu-11.1.4
+            ${{ runner.temp }}/pf450-c0-engine/meson-env
+          key: pf450-c0-host-configured-${{ github.run_id }}
+      - name: Retain diagnostics and exact engine if completed
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pf450-c0-host-candidate-compile
+          path: |
+            ${{ runner.temp }}/pf450-c0-engine/report/
+            ${{ runner.temp }}/pf450-c0-engine/build/qemu-x86_64
+            ${{ runner.temp }}/pf450-c0-engine/build/compile_commands.json
+          retention-days: 14

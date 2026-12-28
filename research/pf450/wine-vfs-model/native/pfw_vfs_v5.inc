@@ -49,7 +49,7 @@ static int v5_connect(struct pfw_session*s,unsigned role,struct desc*d,uint32_t 
  uint8_t*a=calloc(1,PFW_V4_QUEUE_BYTES),*b=calloc(1,PFW_V4_QUEUE_BYTES);if(!a||!b){free(a);free(b);return X_ENOMEM;}
  struct ipc_pair*p=&s->ipc[ix];p->used=p->stream=p->alive[0]=p->alive[1]=p->write_open[0]=p->write_open[1]=true;p->node[0]=d->node;p->node[1]=ni;p->q[0].buf=a;p->q[1].buf=b;
  s->queue_bytes+=2u*PFW_V4_QUEUE_BYTES;s->stream_count++;
- n->kind=PFW_VSTREAM_ENDPOINT;n->ipc=(uint16_t)ix;n->side=0;
+ n->kind=PFW_VSTREAM_ENDPOINT;n->ipc=(uint16_t)ix;n->side=0;p->identity=n->id;
  s->n[ni]=(struct node){.used=true,.kind=PFW_VSTREAM_ENDPOINT,.mode=0600,.id=s->serial++,.ipc=(uint16_t)ix,.side=1,.refs=1};
  s->d[di]=(struct desc){.used=true,.access=PFW_O_RDWR,.node=ni,.refs=1,.gen=++s->desc_serial};s->pending[s->pending_count++]=di;return 0;
 }

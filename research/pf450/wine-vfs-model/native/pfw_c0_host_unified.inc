@@ -89,11 +89,11 @@ static int c0_dispatch_special(struct pfw_session*s,unsigned role,uint16_t op,co
 /* Trusted in-process host fixture only: no worker or guest VM admission.
  * This intentionally does not provide a generic mapping wire operation. */
 int pfw_c0_host_probe(struct pfw_session*s,const struct pfw_authenticated_peer*p,const uint8_t h[16],size_t len,unsigned prot,unsigned flags,size_t off){
- int role=peer_role(s,p);if(role!=C0_ROLE_SERVER||!s->c0)return X_EACCES;
+ int role=peer_role(s,p);if(role!=C0_ROLE_SERVER||!s->c0||s->c0_worker_pending)return X_EACCES;
  struct node*n=c0_node_for_handle(s,(unsigned)role,h,NULL);if(!n)return X_EBADF;
  int e=c0_target_errno(s,c0_probe_rx(s->c0,(unsigned)role,&n->c0h,len,prot,flags,off));if(s->c0_fault)clear_session(s);return e;
 }
-int pfw_c0_host_map(struct pfw_session*s,const struct pfw_authenticated_peer*p,const uint8_t h[16],uint64_t gen,unsigned id,size_t len,unsigned prot,unsigned flags,size_t off,struct c0_lease*out){
+static int c0_map_impl(struct pfw_session*s,const struct pfw_authenticated_peer*p,const uint8_t h[16],uint64_t gen,unsigned id,size_t len,unsigned prot,unsigned flags,size_t off,struct c0_lease*out){
  int role=peer_role(s,p);if(role!=C0_ROLE_SERVER||!s->c0)return X_EACCES;
  struct node*n=c0_node_for_handle(s,(unsigned)role,h,NULL);if(!n)return X_EBADF;
  if(prot&C0_X)return X_EACCES;
@@ -102,7 +102,7 @@ int pfw_c0_host_map(struct pfw_session*s,const struct pfw_authenticated_peer*p,c
  if(e||s->c0_fault){clear_session(s);return e?e:X_EACCES;}
  n->c0_mapped=n->c0_promoted=true;n->refs++;*out=n->c0l;return 0;
 }
-int pfw_c0_host_unmap(struct pfw_session*s,const struct pfw_authenticated_peer*p,struct c0_lease*l,size_t len,size_t off){
+static int c0_unmap_impl(struct pfw_session*s,const struct pfw_authenticated_peer*p,struct c0_lease*l,size_t len,size_t off){
  int role=peer_role(s,p);if(role!=C0_ROLE_SERVER||!s->c0)return X_EACCES;if(!l||off||l->length!=len)return X_EINVAL;
  for(unsigned i=0;i<PFW_NODES_MAX;i++){struct node*n=&s->n[i];if(!n->used||!n->c0_tag||!n->c0_mapped||n->id!=l->node)continue;
   if(n->c0l.gen!=l->gen||n->c0l.section!=l->section||n->c0l.length!=l->length||n->c0l.trusted_view!=l->trusted_view||memcmp(n->c0l.token,l->token,16))return X_EBADF;
@@ -114,4 +114,35 @@ bool pfw_c0_host_state(struct pfw_session*s,size_t*logical,uint32_t*dirty,bool r
  if(!s||!s->c0||s->dead||!logical||!dirty||!retired)return false;
  size_t sum=0;for(unsigned i=0;i<PFW_NODES_MAX;i++){struct node*n=&s->n[i];if(n->used&&n->c0_tag){if(n->pages||n->base)return false;sum+=n->size;}}
  if(sum!=c0_logical(s->c0))return false;*logical=sum;*dirty=s->dirty;retired[0]=c0_retired_zero(s->c0,0);retired[1]=c0_retired_zero(s->c0,1);return true;
+}
+
+int pfw_c0_host_map(struct pfw_session*s,const struct pfw_authenticated_peer*p,const uint8_t h[16],uint64_t gen,unsigned id,size_t len,unsigned prot,unsigned flags,size_t off,struct c0_lease*out){
+ if(!s||s->c0_worker_bound)return X_EACCES;return c0_map_impl(s,p,h,gen,id,len,prot,flags,off,out);
+}
+int pfw_c0_host_unmap(struct pfw_session*s,const struct pfw_authenticated_peer*p,struct c0_lease*l,size_t len,size_t off){
+ if(!s||s->c0_worker_bound)return X_EACCES;return c0_unmap_impl(s,p,l,len,off);
+}
+bool pfw_c0_worker_bootstrap(struct pfw_session*s,const struct pfw_authenticated_peer*p,int out[2]){
+ if(peer_role(s,p)!=C0_ROLE_SERVER||!out||!s->c0||s->c0_worker_bound||s->c0_worker_pending||p->next!=1||c0_logical(s->c0))return false;
+ int a=c0_pinned_fd(s->c0,0),b=c0_pinned_fd(s->c0,1);if(a<0||b<0||a==b)return false;
+ s->c0_worker_bound=true;out[0]=a;out[1]=b;return true;
+}
+int pfw_c0_worker_prepare(struct pfw_session*s,const struct pfw_authenticated_peer*p,const uint8_t h[16],uint64_t gen,unsigned id,size_t len,unsigned prot,unsigned flags,size_t off,struct c0_lease*out,uint8_t challenge[16]){
+ if(peer_role(s,p)!=C0_ROLE_SERVER||!s->c0||!s->c0_worker_bound||s->c0_worker_pending||!out||!challenge)return X_EACCES;
+ int e=c0_map_impl(s,p,h,gen,id,len,prot,flags,off,out);if(e)return e;
+ if(!random_token(s,s->c0_pending_challenge,16)){clear_session(s);return X_EACCES;}
+ s->c0_pending_node=out->node;s->c0_worker_pending=true;memcpy(challenge,s->c0_pending_challenge,16);return 0;
+}
+int pfw_c0_worker_commit(struct pfw_session*s,const struct pfw_authenticated_peer*p,const uint8_t h[16],const struct c0_lease*l,const uint8_t challenge[16]){
+ if(peer_role(s,p)!=C0_ROLE_SERVER||!s->c0||!s->c0_worker_bound||!s->c0_worker_pending)return X_EACCES;
+ struct node*n=c0_node_for_handle(s,C0_ROLE_SERVER,h,NULL);uint8_t first[16]={0},last[16]={0},inv[16];
+ bool ok=n&&l&&challenge&&n->c0_mapped&&n->id==s->c0_pending_node&&l->node==n->id&&l->gen==n->c0l.gen&&l->section==n->c0l.section&&l->length==n->c0l.length&&l->trusted_view==n->c0l.trusted_view&&!memcmp(l->token,n->c0l.token,16)&&!memcmp(challenge,s->c0_pending_challenge,16)&&n->size>=32;
+ if(ok){for(unsigned i=0;i<16;i++)inv[i]=(uint8_t)(challenge[i]^0xffu);ok=!c0_io(s->c0,C0_ROLE_SERVER,&n->c0h,0,first,16,false)&&!c0_io(s->c0,C0_ROLE_SERVER,&n->c0h,n->size-16,last,16,false)&&!memcmp(first,challenge,16)&&!memcmp(last,inv,16);}
+ wipe(first,sizeof(first));wipe(last,sizeof(last));wipe(inv,sizeof(inv));
+ if(!ok){clear_session(s);return X_EACCES;}
+ s->c0_worker_pending=false;s->c0_pending_node=0;wipe(s->c0_pending_challenge,16);return 0;
+}
+int pfw_c0_worker_release(struct pfw_session*s,const struct pfw_authenticated_peer*p,struct c0_lease*l,size_t len,size_t off){
+ if(peer_role(s,p)!=C0_ROLE_SERVER||!s->c0||!s->c0_worker_bound||s->c0_worker_pending)return X_EACCES;
+ return c0_unmap_impl(s,p,l,len,off);
 }

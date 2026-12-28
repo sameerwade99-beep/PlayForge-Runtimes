@@ -93,7 +93,7 @@ static void compare_transcript(struct pfw_verified_catalogue*c,const char*expect
     openv(0,"/runtime/prefix/native-new",0,j);fstatv(0,j);fprintf(f,"RENAME %d\n",id==u64(result));closev(0,j);
     assert(!onepath(PFW_UNLINKAT,"/runtime/prefix/native-new"));fstatv(0,h);fprintf(f,"UNLINK %u\n",(unsigned)u16(result+30));closev(0,h);
     p64(payload,1327104);assert(!call(0,PFW_SECTION_NEW,payload,8));memcpy(h,result,16);
-    assert(!pwritev(0,h,1327103,(const uint8_t*)"Q",1));issue(0,h,1,PFW_NX_SECTION,ticket);assert(!receive(1,ticket,PFW_NX_SECTION,j));fstatv(1,j);uint64_t size=u64(result);
+    assert(!pwritev(0,h,1327103,(const uint8_t*)"Q",1));issue(0,h,1,PFW_NX_SECTION,ticket);assert(!receive(1,ticket,PFW_NX_SECTION,j));fstatv(1,j);uint64_t size=u64(result+8);
     assert(!preadv(1,j,1327103,1));char hash[65];hexhash(result,1,hash);fprintf(f,"SECTION %" PRIu64 " %s\n",size,hash);closev(0,h);closev(1,j);
     assert(!fclose(f));if(strcmp(transcript,expected)){fprintf(stderr,"transcript differs:\n%s",transcript);abort();}free(transcript);
     assert(openres(0,zeros,"/proc/self/maps",0,h)==13);

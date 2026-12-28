@@ -18,9 +18,11 @@
 #define C0_XMSG_CTRUNC 8u
 #define C0_XMSG_CLOEXEC UINT32_C(0x40000000)
 struct c0_xmsg {uint64_t iov,control;uint32_t cap;};
+/* x86 msghdr has uninitialized C padding in the pinned Wine callsites;
+ * never interpret padding as fields or copy it to the broker. */
 static inline bool c0_xmsg_decode(const uint8_t b[C0_XMSG_BYTES],struct c0_xmsg*m){
- if(!m||c0_u64(b)||c0_u32(b+8)||!c0_zero(b+12,4)||c0_u64(b+24)!=1||
-    !c0_u64(b+16)||c0_u64(b+40)>256||!c0_zero(b+52,4))return false;
+ if(!m||c0_u64(b)||c0_u32(b+8)||c0_u64(b+24)!=1||
+    !c0_u64(b+16)||c0_u64(b+40)>256)return false;
  m->iov=c0_u64(b+16);m->control=c0_u64(b+32);m->cap=(uint32_t)c0_u64(b+40);
  return (!!m->cap)==(!!m->control);
 }

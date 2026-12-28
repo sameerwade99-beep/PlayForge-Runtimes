@@ -1,9 +1,9 @@
-package com.playforge.pf450.platformcaps;
+package com.playforge.pf450.platformtelemetry;
 import android.os.*;
 final class Protocol {
-    static final String SERVICE="com.playforge.pf450.platformcaps.PROBE";
-    static final String CALLBACK="com.playforge.pf450.platformcaps.RESULT";
-    static final String TOKEN="com.playforge.pf450.platformcaps.TOKEN";
+    static final String SERVICE="com.playforge.pf450.platformtelemetry.PROBE";
+    static final String CALLBACK="com.playforge.pf450.platformtelemetry.RESULT";
+    static final String TOKEN="com.playforge.pf450.platformtelemetry.TOKEN";
     static final int RUN=IBinder.FIRST_CALL_TRANSACTION, CANCEL=RUN+1, DIE=RUN+2;
     static final int STARTED=RUN, PAUSED=RUN+1, RESULT=RUN+2;
     static final int VERSION=0, POSITIVE=1, NX=2, CANCEL_PHASE=3, OWNER_DEATH=4, TIMEOUT=5, SERVICE_DEATH=6;

@@ -14,7 +14,9 @@ struct pfw_transport_result{
  enum pfw_transport_code code;
  unsigned role,requests[2],credentials[2],unexpected_fds,closed_fds;
 };
-struct pfw_channel{int fd;struct pfw_kernel_peer expected;const struct pfw_authenticated_peer*peer;};
+struct pfw_channel{int fd;uint64_t dev,ino;bool prepared;struct pfw_kernel_peer expected;const struct pfw_authenticated_peer*peer;};
+/* Trusted supervisor only, before spawn/send: pin exact unnamed socketpair endpoint. */
+bool pfw_prepare_channel(int fd,struct pfw_channel *channel);
 bool pfw_enable_credentials(int fd);
 enum pfw_transport_code pfw_receive_packet(int fd,const struct pfw_kernel_peer *expected,uint8_t *buf,size_t capacity,size_t *len,unsigned *received,unsigned *closed);
 bool pfw_send_packet(int fd,const uint8_t *buf,size_t bytes);

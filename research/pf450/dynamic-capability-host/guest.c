@@ -90,6 +90,12 @@ void _start(void){
         CHECK(S(3,file,0,0,0,0,0)==0&&S(3,directory,0,0,0,0,0)==0,61);
         out("PF450_DYNAMIC_SERVER_CAPS_READY\n",32);
     }
-    CHECK(rd(0,data,1)==1&&data[0]=='y',70);
+    CHECK(rd(0,data,1)==1,70);
+    if(data[0]=='n'){
+        volatile unsigned char *p=(volatile unsigned char*)(uintptr_t)r;
+        p[0]=0xb8;p[1]=42;p[2]=0;p[3]=0;p[4]=0;p[5]=0xc3;
+        ((int(*)(void))(uintptr_t)r)();out("PF450_DYNAMIC_NX_UNEXPECTED\\n",28);die(72);
+    }
+    CHECK(data[0]=='y',70);
     CHECK(S(11,r,4096,0,0,0,0)==0,71);die(0);
 }

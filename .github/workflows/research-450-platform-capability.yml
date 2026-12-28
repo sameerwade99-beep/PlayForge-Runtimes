@@ -23,6 +23,9 @@ jobs:
           cc "${flags[@]}" -DPF_CHILD "$src/platform.c" -o host/libpf450_platform_child.so
           printf '#define PF_CHILD_SIZE %s\n#define PF_CHILD_SHA "%s"\n#define PF_HOST_NATIVE_DIR "%s"\n' "$(stat -c %s host/libpf450_platform_child.so)" "$(sha256sum host/libpf450_platform_child.so | cut -d' ' -f1)" "$PWD/host" > platform-pins.h
           cc "${flags[@]}" -I. -I"$inc" "$src/host.c" -o host-test
+          # Ephemeral CI host only: mount a deliberately non-executable tmpfs for the positive model.
+          sudo mount -t tmpfs -o noexec,nosuid,nodev,mode=1777,size=4m tmpfs /dev/shm
+          trap 'sudo umount /dev/shm' EXIT
           for mode in 0 2 3 4; do ./host-test "$mode"; done | tee report/host.txt
           cc "${flags[@]}" -DPF_HOST_RX_ALLOWED -I. -I"$inc" "$src/host.c" -o host-rx
           ./host-rx 6 | tee -a report/host.txt

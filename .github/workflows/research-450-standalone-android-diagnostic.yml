@@ -1,0 +1,183 @@
+name: PF450 separate SDK36 fixed research diagnostic (test signer only)
+on:
+  push:
+    branches: [research-450-qemu-linux-user]
+    paths: ['.github/workflows/research-450-standalone-android-diagnostic.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify source manifest and JVM phase gates before assembly
+        run: |
+          set -euo pipefail
+          src="$GITHUB_WORKSPACE/research/pf450/android-diagnostic"
+          mkdir -p "$RUNNER_TEMP/pf450-apk/report" "$RUNNER_TEMP/pf450-apk/jvm"
+          cd "$RUNNER_TEMP/pf450-apk"
+          python3 - "$src" <<'PY'
+          import pathlib, sys, xml.etree.ElementTree as E
+          p=pathlib.Path(sys.argv[1]);r=E.parse(p/'AndroidManifest.xml').getroot()
+          a='{http://schemas.android.com/apk/res/android}'
+          assert r.attrib['package']=='com.playforge.pf450.research'
+          assert all(x.tag in {'uses-sdk','application'} for x in r)
+          sdk=r.find('uses-sdk');assert sdk.attrib=={a+'minSdkVersion':'34',a+'targetSdkVersion':'36'}
+          app=r.find('application')
+          assert app.attrib[a+'allowBackup']=='false' and app.attrib[a+'debuggable']=='false' and app.attrib[a+'extractNativeLibs']=='true'
+          assert set(x.tag for x in app)=={'activity','service'}
+          act=app.findall('activity');assert len(act)==1 and act[0].attrib=={a+'name':'.MainActivity',a+'exported':'true'}
+          assert [x.attrib[a+'name'] for x in act[0].findall('intent-filter/action')]==['android.intent.action.MAIN']
+          assert [x.attrib[a+'name'] for x in act[0].findall('intent-filter/category')]==['android.intent.category.LAUNCHER']
+          sv={x.attrib[a+'name']:x for x in app.findall('service')}
+          assert set(sv)=={'.ProbeService','.OwnerTokenService'}
+          assert all(x.attrib[a+'exported']=='false' and x.attrib[a+'stopWithTask']=='true' and not list(x) for x in sv.values())
+          assert sv['.ProbeService'].attrib[a+'isolatedProcess']=='true'
+          assert sv['.OwnerTokenService'].attrib[a+'process']==':owner_token'
+          java='\n'.join(x.read_text() for x in (p/'java').rglob('*.java'))
+          for forbidden in ['ProcessBuilder','Runtime.getRuntime','ACTION_OPEN_DOCUMENT','getExternalStorage','android.permission.INTERNET','MANAGE_EXTERNAL_STORAGE','getIntent().get']:
+              assert forbidden not in java,forbidden
+          for marker in ['Process.isIsolated()', 'Binder.getCallingUid()', 'linkToDeath', 'Process.killProcess(Process.myPid())','PhaseGate.controls','PhaseGate.result','getApplicationInfo().nativeLibraryDir','NativeBridge.pidfdState']:
+              assert marker in java,marker
+          print('PF450_ANDROID_SOURCE_MANIFEST_PERMISSIONLESS_NONEXPORTED_ISOLATED_OK')
+          PY
+          javac -d jvm "$src/java/com/playforge/pf450/research/PhaseGate.java" "$src/test/com/playforge/pf450/research/PhaseGateTest.java"
+          java -cp jvm com.playforge.pf450.research.PhaseGateTest | tee report/jvm-tests.txt
+          grep -qx 'PF450_PHASE_GATE_JVM_TESTS_OK count=66' report/jvm-tests.txt
+      - name: Restore exact reviewed restricted engine, data and observed lifecycle helpers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-apk"
+          mkdir -p lib/arm64-v8a assets
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18017577282/zip > candidate.zip
+          echo 'ec6da21f398701f28cf8af3177cd306f299a2413d6e95d12b84e3fac7f04f81a  candidate.zip' | sha256sum -c -
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18018287533/zip > lifecycle.zip
+          echo 'a8846b5b2222e905753b3b75de859d5e9087e458fc14398e17bc600bfbc14748  lifecycle.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          p=pathlib.Path
+          def restore(z,key,digest,dest):
+              names=[n for n in z.namelist() if n==key or n.endswith('/'+key)]
+              assert len(names)==1,names
+              b=z.read(names[0]);assert hashlib.sha256(b).hexdigest()==digest,(key,digest)
+              p(dest).write_bytes(b)
+          with zipfile.ZipFile('candidate.zip') as z:
+              restore(z,'libplayforge_qemu_user_fixed_research.so','5548137fd4d8255805d6cb3497b9173c047557b76132c3b8c6358911c54bcd00','lib/arm64-v8a/libplayforge_qemu_user_fixed_research.so')
+              restore(z,'guest.data','e3649073b017bb8d2f525417a55ee1b0882b9f1df0040732264142fc3d390485','assets/guest.data')
+              restore(z,'fixture.data','a96347fefd2c52fb6a54bca5690018d87835382ce7c220a79c55e179976c792c','assets/fixture.data')
+              m=json.loads(z.read('manifest.json'));assert m['fixed_guest_only'] and m['host_evidence_run']==52214140298 and m['split_wx_required'] and not m['android_policy_changed']
+          with zipfile.ZipFile('lifecycle.zip') as z:
+              restore(z,'libplayforge_pf450_launcher.so','957071016b13943074da23709f9d1c213b20b2e04a3c943c6e553535dba00ad7','lib/arm64-v8a/libplayforge_pf450_launcher.so')
+              restore(z,'libplayforge_pf450_lifecycle.so','b3e832997227e346cada25c8ef3ce385bd8929a87e4776fad8bab7f18fd92cad','lib/arm64-v8a/libplayforge_pf450_lifecycle.so')
+              logs=[n for n in z.namelist() if n.endswith('/host-lifecycle.txt')]
+              assert len(logs)==1
+              text=z.read(logs[0]).decode()
+              for flag in ['PF450_NATIVE_EXACT_PIDFD_OBSERVER_HOST_OK','PF450_NATIVE_REAL_PARENT_DEATH_PDEATHSIG_CHILD_REAP_OK_HOST_ONLY','PF450_NATIVE_HOST_LIFECYCLE_PROOF_COMPLETE_NO_ANDROID_BINDER_OR_APK']:
+                  assert flag in text
+          assert p('assets/guest.data').stat().st_size==9392 and p('assets/fixture.data').stat().st_size==4096
+          print('PF450_ANDROID_EXACT_RETAINED_NATIVE_AND_SYNTHETIC_DATA_OK')
+          PY
+      - name: Compile only diagnostic Java/JNI and statically inspect DEX/native
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-apk"
+          src="$GITHUB_WORKSPACE/research/pf450/android-diagnostic"
+          sdk="$ANDROID_HOME/platforms/android-36/android.jar"
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          ndk="$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -f "$sdk";test -x "$bt/d8";test -x "$ndk/aarch64-linux-android34-clang"
+          mkdir -p classes dex
+          find "$src/java" -name '*.java' -print0 | xargs -0 javac -encoding UTF-8 -source 8 -target 8 -cp "$sdk" -d classes
+          jar cf classes.jar -C classes .
+          "$bt/d8" --min-api 34 --lib "$sdk" --output dex classes.jar
+          "$bt/dexdump" -d dex/classes.dex > report/dexdump.txt
+          for type in MainActivity ProbeService OwnerTokenService NativeBridge PhaseGate Protocol; do grep -q "Lcom/playforge/pf450/research/$type;" report/dexdump.txt; done
+          ! grep -Eq 'Ljava/net/|Ljava/lang/ProcessBuilder;|Ljava/lang/Runtime;' report/dexdump.txt
+          "$ndk/aarch64-linux-android34-clang" -Wall -Wextra -Werror -O2 -fPIC -shared -Wl,-z,max-page-size=16384 -Wl,--no-undefined "$src/native/jni-bridge.c" -L "$PWD/lib/arm64-v8a" -lplayforge_pf450_lifecycle -o lib/arm64-v8a/libplayforge_pf450_jni.so
+          for f in lib/arm64-v8a/*.so; do readelf -W -h -l -d -s "$f" > "report/$(basename "$f").elf"; done
+          python3 - <<'PY'
+          import pathlib,re,struct
+          for b in pathlib.Path('lib/arm64-v8a').glob('*.so'):
+              text=pathlib.Path('report',b.name+'.elf').read_text()
+              assert not re.search(r'\b(RPATH|RUNPATH|TEXTREL)\b',text)
+              needed=re.findall(r'Shared library: \[([^\]]+)\]',text)
+              assert all(n in {'libc.so','libm.so','libdl.so','liblog.so','libplayforge_pf450_lifecycle.so'} for n in needed),needed
+              if b.name.endswith('_jni.so'):
+                  assert 'libplayforge_pf450_lifecycle.so' in needed
+                  for method in ['produce','controls','run','pidfdState']:
+                      assert 'Java_com_playforge_pf450_research_NativeBridge_'+method in text
+              with b.open('rb') as f:
+                  h=f.read(64);assert h[:6]==b'\x7fELF\x02\x01' and struct.unpack_from('<HH',h,16)==(3,183)
+                  off=struct.unpack_from('<Q',h,32)[0];size,count=struct.unpack_from('<HH',h,54)
+                  assert size==56 and 0<count<256
+                  stack=loads=0
+                  for i in range(count):
+                      f.seek(off+i*size);typ,flags,o,v,pa,fs,ms,a=struct.unpack('<IIQQQQQQ',f.read(56))
+                      if typ==1:loads+=1;assert flags&3!=3 and a>=16384 and o%a==v%a and fs<=ms
+                      elif typ==0x6474e551:stack+=1;assert not flags&1
+                  assert loads>=2 and stack==1
+          print('PF450_ANDROID_DIAGNOSTIC_DEX_NATIVE_ARM64_16K_WX_OK')
+          PY
+          sha256sum assets/* lib/arm64-v8a/* dex/classes.dex > report/assembly-inputs.sha256
+      - name: Assemble and sign standalone research-only package with separate ephemeral signer
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-apk"
+          src="$GITHUB_WORKSPACE/research/pf450/android-diagnostic"
+          sdk="$ANDROID_HOME/platforms/android-36/android.jar"
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          mkdir -p deliver
+          "$bt/aapt2" link -I "$sdk" --manifest "$src/AndroidManifest.xml" --min-sdk-version 34 --target-sdk-version 36 -A assets -o unsigned.apk
+          zip -q -0 -j unsigned.apk dex/classes.dex
+          zip -q -0 -r unsigned.apk lib
+          "$bt/zipalign" -P 16 -f 4 unsigned.apk aligned.apk
+          pass=$(openssl rand -hex 16)
+          keytool -genkeypair -keystore research-test.jks -storepass "$pass" -keypass "$pass" -alias pf450-research -dname "CN=PF450 Standalone Research Only" -keyalg RSA -keysize 3072 -validity 365 -noprompt
+          "$bt/apksigner" sign --ks research-test.jks --ks-key-alias pf450-research --ks-pass "pass:$pass" --key-pass "pass:$pass" --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --out deliver/PF450-standalone-research.apk aligned.apk
+          rm research-test.jks
+          "$bt/apksigner" verify --verbose --print-certs deliver/PF450-standalone-research.apk | tee report/signer.txt
+          grep -q 'Verified using v2 scheme.*true' report/signer.txt
+          "$bt/zipalign" -c -P 16 4 deliver/PF450-standalone-research.apk
+          "$bt/aapt" dump badging deliver/PF450-standalone-research.apk | tee report/badging.txt
+          grep -q "package: name='com.playforge.pf450.research'" report/badging.txt
+          grep -q "targetSdkVersion:'36'" report/badging.txt
+          grep -q "sdkVersion:'34'" report/badging.txt
+          ! grep -q 'uses-permission:' report/badging.txt
+          "$bt/aapt" dump xmltree deliver/PF450-standalone-research.apk AndroidManifest.xml > report/manifest-tree.txt
+          grep -q 'isolatedProcess' report/manifest-tree.txt
+          ! grep -q 'uses-permission' report/manifest-tree.txt
+          python3 - <<'PY'
+          import hashlib,pathlib,zipfile
+          p=pathlib.Path
+          with zipfile.ZipFile('deliver/PF450-standalone-research.apk') as z:
+              assert z.testzip() is None
+              names={n for n in z.namelist() if not n.endswith('/')}
+              required={'AndroidManifest.xml','classes.dex','assets/guest.data','assets/fixture.data',*(str(x) for x in p('lib/arm64-v8a').glob('*.so'))}
+              assert names in [required,required|{'resources.arsc'}],names
+              for line in p('report/assembly-inputs.sha256').read_text().splitlines():
+                  digest,path=line.split()
+                  apkpath='classes.dex' if path=='dex/classes.dex' else path
+                  assert hashlib.sha256(z.read(apkpath)).hexdigest()==digest,path
+                  if path.startswith('lib/'):assert z.getinfo(apkpath).compress_type==zipfile.ZIP_STORED,path
+          print('PF450_ANDROID_STANDALONE_SIGNED_EXACT_PACKAGE_STATIC_OK_NO_DEVICE')
+          PY
+          sha256sum deliver/PF450-standalone-research.apk | tee report/apk.sha256
+          stat -c '%s bytes' deliver/PF450-standalone-research.apk | tee report/apk-size.txt
+      - name: Retain signed standalone APK only after static gates pass
+        uses: actions/upload-artifact@v4
+        with:
+          name: pf450-standalone-research-apk
+          path: ${{ runner.temp }}/pf450-apk/deliver/PF450-standalone-research.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain diagnostic source/static proof logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pf450-standalone-research-report
+          path: ${{ runner.temp }}/pf450-apk/report/
+          retention-days: 14

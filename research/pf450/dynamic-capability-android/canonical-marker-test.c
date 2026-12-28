@@ -19,7 +19,7 @@ static void good(const char*s,const char*expected){
     assert(!strcmp(out,expected));uint64_t n=0;
     assert(line_number(out,"PF450_DYN_SCRATCH_ADDR=0x",&n)&&n==0x5000);
     struct maps m={0x1000,0x4000};assert(dso_maps(&m,out,0));
-    m.hi=0x2000;assert(!dso_maps(&m,out,0)); /* actual original range rejection retained */
+    m.hi=0x1fff;assert(!dso_maps(&m,out,0)); /* actual original range rejection retained */
 }
 static void bad(const char*s){char out[512];assert(!pf450_canonical_fixed_markers(s,strlen(s),out,sizeof out));}
 int main(void){

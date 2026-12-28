@@ -18,4 +18,12 @@ bool pfw_c0_worker_bootstrap(struct pfw_session*,const struct pfw_authenticated_
 int pfw_c0_worker_prepare(struct pfw_session*,const struct pfw_authenticated_peer*,const uint8_t h[16],uint64_t,unsigned,size_t,unsigned,unsigned,size_t,struct c0_lease*,uint8_t challenge[16]);
 int pfw_c0_worker_commit(struct pfw_session*,const struct pfw_authenticated_peer*,const uint8_t h[16],const struct c0_lease*,const uint8_t challenge[16]);
 int pfw_c0_worker_release(struct pfw_session*,const struct pfw_authenticated_peer*,struct c0_lease*,size_t,size_t);
+/* Exact C0 role transition and immutable ELF data copy, trusted test only.
+ * Freeze returns 0 only after exact exec snapshot and empty client ledger;
+ * old peer becomes inactive. Resume after trusted PIDFD/EOF/replacement proof
+ * given by supervisor, never a guest operation. No host exec target supplied. */
+int pfw_c0_host_exec_request(struct pfw_session*,const struct pfw_authenticated_peer*,const char *path,const char *const argv[],size_t argc,const char *const env[],size_t envc,uint8_t epoch[16]);
+bool pfw_c0_host_exec_resume(struct pfw_session*,const uint8_t epoch[16]);
+bool pfw_c0_host_image_size(struct pfw_session*,const struct pfw_authenticated_peer*,unsigned id,size_t*out);
+bool pfw_c0_host_image_copy(struct pfw_session*,const struct pfw_authenticated_peer*,unsigned id,uint8_t*out,size_t len);
 #endif

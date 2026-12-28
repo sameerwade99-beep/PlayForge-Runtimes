@@ -59,9 +59,9 @@ static inline bool c0_xmsg_plan(const uint8_t*b,size_t n,uint32_t requested,uint
  if(used!=t)return false;*data=dn;*total=t;*flags=f;*cred=cl;*right=rl;return true;
 }
 static inline bool c0_xmsg_encode(uint8_t*out,size_t cap,const uint8_t*plan,
-                                   unsigned receiver,int fd){
+                                   size_t plan_len,unsigned receiver,int fd){
  uint32_t data,total,flags,cred,right;
- if(!c0_xmsg_plan(plan,48u+c0_u32(plan+16),64,(uint32_t)cap,receiver,&data,&total,&flags,&cred,&right)||
+ if(cap>256||!c0_xmsg_plan(plan,plan_len,64,(uint32_t)cap,receiver,&data,&total,&flags,&cred,&right)||
     (right?(fd<0||fd>511):fd!=-1)||(!out&&total))return false;
  if(!total)return true;memset(out,0,total);uint32_t used=0;
  if(cred){c0_p64(out,cred);c0_p32(out+8,1);c0_p32(out+12,2);memcpy(out+16,plan+36,cred-16);used=cred<28?cred:cap<32?(uint32_t)cap:32;}

@@ -12,9 +12,17 @@
 #include <sys/sysmacros.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <sys/socket.h>
 #include <stdio.h>
 #include <string.h>
 #include <dirent.h>
+#include <spawn.h>
+#include <stdlib.h>
+#include <time.h>
+#include <openssl/evp.h>
+#include <sys/statfs.h>
+#include <sys/statvfs.h>
+#include <linux/magic.h>
 #include "pf450-c0-control.h"
 #include "pfw_c0_host_unified.h"
 #include "pfw_host_transport_v6.h"
@@ -55,9 +63,11 @@ bool c0_supervisor_attach(struct c0_supervisor_worker*w,const struct pfw_channel
  * descriptors, never a guest fd. Both identities distinct and exact. */
 bool c0_supervisor_pin_data(struct c0_supervisor*c,const int data[2]){
  if(!c||!data||c->data_pinned||data[0]==data[1])return false;
- for(unsigned j=0;j<2;j++)if(fstat(data[j],&c->data[j])||!S_ISREG(c->data[j].st_mode)||
+ for(unsigned j=0;j<2;j++){struct statfs fs;struct statvfs v;
+ if(fstatfs(data[j],&fs)||fs.f_type!=(long)TMPFS_MAGIC||fstatvfs(data[j],&v)||!(v.f_flag&ST_NOEXEC)||(v.f_flag&ST_RDONLY)||
+  fstat(data[j],&c->data[j])||!S_ISREG(c->data[j].st_mode)||
   c->data[j].st_size!=(off_t)c0_data_size(j)||c->data[j].st_uid!=getuid()||
-  (c->data[j].st_mode&07777)!=0600||c->data[j].st_nlink)return false;
+  (c->data[j].st_mode&07777)!=0600||c->data[j].st_nlink)return false;}
  if(c->data[0].st_dev==c->data[1].st_dev&&c->data[0].st_ino==c->data[1].st_ino)return false;
  c->data_pinned=true;return true;
 }
@@ -175,4 +185,114 @@ bool c0_supervisor_ready(struct c0_supervisor*c,struct c0_supervisor_worker*w,ui
  uint8_t out[PFW_FRAME_MAX];size_t used=0;
  if(!pfw_v6_collect_ready(c->s,w->channel.peer,out,sizeof(out),&used))return false;
  return !used||pfw_send_packet(w->channel.fd,out,used);
+}
+
+/* Generated only after exact native engine build + independent static hash
+ * proof. No argv, environment, native path or digest supplied by guest or
+ * runtime user. Link fails until these exact reviewed constants exist. */
+extern const char pf450_c0_fixed_native_engine_path[];
+extern const uint8_t pf450_c0_fixed_native_engine_sha[32];
+extern const uint64_t pf450_c0_fixed_native_engine_size;
+struct c0_launch_io{int output[2];struct stat stdio[3],control;};
+static int c0_open_native_engine(struct stat*st){
+ const char*p=pf450_c0_fixed_native_engine_path;
+ if(!p||p[0]!='/'||!pf450_c0_fixed_native_engine_size||pf450_c0_fixed_native_engine_size>128u*1024u*1024u||
+    c0_zero(pf450_c0_fixed_native_engine_sha,32))return -1;
+ int fd=open(p,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);if(fd<0)return -1;
+ if(fstat(fd,st)||!S_ISREG(st->st_mode)||st->st_uid!=getuid()||st->st_nlink!=1||
+    (st->st_mode&07777)!=0500||st->st_size!=(off_t)pf450_c0_fixed_native_engine_size){close(fd);return -1;}
+ EVP_MD_CTX*h=EVP_MD_CTX_new();bool ok=h&&EVP_DigestInit_ex(h,EVP_sha256(),NULL)==1;uint8_t b[65536],sha[32];uint64_t count=0;unsigned hn=0;
+ while(ok&&count<pf450_c0_fixed_native_engine_size){size_t k=pf450_c0_fixed_native_engine_size-count;if(k>sizeof(b))k=sizeof(b);
+  ssize_t z=pread(fd,b,k,(off_t)count);if(z<0&&errno==EINTR)continue;if(z<=0||EVP_DigestUpdate(h,b,(size_t)z)!=1){ok=false;break;}count+=(uint64_t)z;}
+ if(ok)ok=count==pf450_c0_fixed_native_engine_size&&EVP_DigestFinal_ex(h,sha,&hn)==1&&hn==32&&!memcmp(sha,pf450_c0_fixed_native_engine_sha,32);
+ EVP_MD_CTX_free(h);struct stat after;
+ if(!ok||fstat(fd,&after)||after.st_dev!=st->st_dev||after.st_ino!=st->st_ino||after.st_size!=st->st_size||
+    after.st_ctim.tv_sec!=st->st_ctim.tv_sec||after.st_ctim.tv_nsec!=st->st_ctim.tv_nsec){close(fd);return -1;}
+ return fd;
+}
+static bool c0_native_exe_identity(pid_t pid,const struct stat*expect){
+ char p[80];if(snprintf(p,sizeof(p),"/proc/%ld/exe",(long)pid)>=(int)sizeof(p))return false;
+ struct stat st;return !stat(p,&st)&&st.st_dev==expect->st_dev&&st.st_ino==expect->st_ino&&st.st_size==expect->st_size;
+}
+static uint64_t c0_mono_ms(void){
+ struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t)||t.tv_sec<0||(uint64_t)t.tv_sec>UINT64_MAX/1000u)return 0;return (uint64_t)t.tv_sec*1000u+(uint64_t)t.tv_nsec/1000000u;
+}
+static bool c0_source_write(int fd,const uint8_t*b,size_t n,uint64_t deadline){
+ size_t done=0;while(done<n){uint64_t now=c0_mono_ms();if(!now||now>=deadline)return false;
+  struct pollfd p={fd,POLLOUT,0};int rc=poll(&p,1,(int)(deadline-now));if(rc<0&&errno==EINTR)continue;if(rc<=0||!(p.revents&POLLOUT))return false;
+  ssize_t z=write(fd,b+done,n-done);if(z<0&&(errno==EINTR||errno==EAGAIN))continue;if(z<=0)return false;done+=(size_t)z;
+ }return true;
+}
+static void c0_closefd(int*fd){if(*fd>=0){close(*fd);*fd=-1;}}
+/* Fixed launch owner must arrange signed catalogue and exact provider
+ * first. This host-only routine consumes boot-pack one-shot authority.
+ * Returns false on any error; caller MUST cancel and reap other live peer.
+ * No host path is read from request, no root, no general exec forwarding. */
+bool c0_supervisor_spawn_fixed(struct c0_supervisor*c,unsigned role,struct c0_launch_io*io){
+ if(!c||!c->s||!io||role<1||role>3)return false;
+ struct c0_supervisor_worker*w=&c->worker[role==2?1:0];
+ if(role==3?(!c->old_reaped||!w->reaped||c0_zero(c->frozen_epoch,16)):w->pid>0)return false;
+ *io=(struct c0_launch_io){.output={-1,-1}};
+ const struct pfw_authenticated_peer*p=role==3?NULL:pfw_test_peer(c->s,role==2?1:0);
+ uint8_t epoch[16]={0},stdio_token[3][16],header[C0_SOURCE_HEADER]={0};
+ if(role==3)memcpy(epoch,c->frozen_epoch,16);
+ uint64_t seq=pfw_c0_engine_peer_sequence(c->s,p,epoch);if(!seq)return false;
+ if(role==3?!pfw_c0_engine_frozen_stdio(c->s,epoch,stdio_token):!pfw_c0_engine_stdio(c->s,p,stdio_token))return false;
+ static const size_t sizes[]={0,6803976,7240184,6845232};size_t size=sizes[role];
+ uint8_t*pack=malloc(size);if(!pack)return false;
+ int engine=-1,source[2]={-1,-1},stdin_pipe[2]={-1,-1},stdout_pipe[2]={-1,-1},stderr_pipe[2]={-1,-1},channel[2]={-1,-1};
+ int data[2]={-1,-1},high[7]={-1,-1,-1,-1,-1,-1,-1};struct stat engine_st;pid_t pid=0;
+ posix_spawn_file_actions_t fa;posix_spawnattr_t attr;bool fa_ok=false,attr_ok=false,ok=false;
+ if(!pfw_c0_engine_bootpack(c->s,p,epoch,role,pack,size))goto done;
+ if(role==2&&(!pfw_c0_worker_bootstrap(c->s,p,data)||!c0_supervisor_pin_data(c,data)))goto done;
+ engine=c0_open_native_engine(&engine_st);if(engine<0)goto done;
+ /* Trusted supervisor SIGPIPE ignored for bounded source writes; do not
+  * silently change caller state. Child gets normal SIGPIPE disposition. */
+ struct sigaction sigpipe;if(sigaction(SIGPIPE,NULL,&sigpipe)||sigpipe.sa_handler!=SIG_IGN)goto done;
+ if(pipe2(source,O_CLOEXEC)||pipe2(stdin_pipe,O_CLOEXEC)||pipe2(stdout_pipe,O_CLOEXEC)||pipe2(stderr_pipe,O_CLOEXEC)||
+    socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,channel))goto done;
+ struct pfw_channel ch;if(!pfw_prepare_channel(channel[0],&ch)||!pfw_enable_credentials(channel[0])||!pfw_enable_credentials(channel[1]))goto done;
+ ch.peer=p;
+ int src[]={stdin_pipe[0],stdout_pipe[1],stderr_pipe[1],source[0],channel[1],data[0],data[1]};
+ unsigned n=role==2?7:5;
+ for(unsigned j=0;j<n;j++){high[j]=fcntl(src[j],F_DUPFD_CLOEXEC,64);if(high[j]<0)goto done;}
+ for(unsigned j=0;j<3;j++)if(fstat(src[j],&io->stdio[j]))goto done;
+ if(fstat(channel[1],&io->control))goto done;
+ if(posix_spawn_file_actions_init(&fa))goto done;fa_ok=true;
+ if(posix_spawnattr_init(&attr))goto done;attr_ok=true;
+ sigset_t defaults;sigemptyset(&defaults);sigaddset(&defaults,SIGPIPE);
+ if(posix_spawnattr_setsigdefault(&attr,&defaults)||posix_spawnattr_setflags(&attr,POSIX_SPAWN_SETSIGDEF))goto done;
+ for(unsigned j=0;j<n;j++)if(posix_spawn_file_actions_adddup2(&fa,high[j],(int)j))goto done;
+ if(posix_spawn_file_actions_addclosefrom_np(&fa,(int)n))goto done;
+ const char*arg=role==1?"--pf450-c0-wrapper":role==2?"--pf450-c0-server":"--pf450-c0-preloader";
+ char*argv[]={(char*)pf450_c0_fixed_native_engine_path,(char*)arg,NULL};char*env[]={"LC_ALL=C",NULL};
+ if(posix_spawn(&pid,argv[0],&fa,&attr,argv,env))goto done;
+ if(!c0_supervisor_attach(w,&ch,pid,role,epoch))goto done;
+ channel[0]=-1;
+ /* Exact child exe identity before any source bytes or virtual authority
+  * supplied, with fixed immutable source held open. */
+ if(!c0_native_exe_identity(pid,&engine_st)||!c0_worker_live(w))goto done;
+ c0_closefd(&stdin_pipe[0]);c0_closefd(&stdin_pipe[1]);c0_closefd(&source[0]);
+ c0_closefd(&stdout_pipe[1]);c0_closefd(&stderr_pipe[1]);c0_closefd(&channel[1]);
+ for(unsigned j=0;j<n;j++)c0_closefd(&high[j]);
+ memcpy(header,"PFC0SRC1",8);c0_p32(header+8,role);c0_p32(header+12,size);c0_p64(header+16,seq);
+ c0_p32(header+24,(uint32_t)getpid());c0_p32(header+28,getuid());c0_p32(header+32,getgid());
+ memcpy(header+40,epoch,16);memcpy(header+56,stdio_token,48);
+ if(role==2){for(unsigned j=0;j<2;j++){c0_p64(header+104+16*j,c->data[j].st_dev);c0_p64(header+112+16*j,c->data[j].st_ino);}}
+ int flags=fcntl(source[1],F_GETFL);if(flags<0||fcntl(source[1],F_SETFL,flags|O_NONBLOCK))goto done;
+ uint64_t now=c0_mono_ms();if(!now||now>UINT64_MAX-10000)goto done;
+ if(!c0_source_write(source[1],header,sizeof(header),now+10000)||!c0_source_write(source[1],pack,size,now+10000))goto done;
+ if(close(source[1])){source[1]=-1;goto done;}source[1]=-1;
+ io->output[0]=stdout_pipe[0];stdout_pipe[0]=-1;io->output[1]=stderr_pipe[0];stderr_pipe[0]=-1;ok=true;
+done:
+ if(fa_ok)posix_spawn_file_actions_destroy(&fa);if(attr_ok)posix_spawnattr_destroy(&attr);
+ for(unsigned j=0;j<7;j++)c0_closefd(&high[j]);c0_closefd(&engine);
+ for(unsigned j=0;j<2;j++){c0_closefd(&source[j]);c0_closefd(&stdin_pipe[j]);c0_closefd(&stdout_pipe[j]);c0_closefd(&stderr_pipe[j]);c0_closefd(&channel[j]);}
+ memset(pack,0,size);free(pack);
+ if(!ok&&pid>0){ /* owned direct child, never a user or guest-supplied PID */
+  if(w->pid==pid&&w->pidfd>=0)syscall(SYS_pidfd_send_signal,w->pidfd,SIGKILL,NULL,0);else kill(pid,SIGKILL);
+  int status;pid_t r;do{r=waitpid(pid,&status,0);}while(r<0&&errno==EINTR);
+  if(w->pid==pid){c0_closefd(&w->channel.fd);c0_closefd(&w->pidfd);w->reaped=r==pid;}
+ }
+ return ok;
 }

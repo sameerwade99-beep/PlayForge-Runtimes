@@ -1,0 +1,140 @@
+name: PF450 fixed two-image dynamic typed capability host proof (no Android)
+on:
+  push:
+    branches: [research-450-dynamic-capability-host]
+    paths: ['.github/workflows/research-450-dynamic-capability-host.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and pin exactly two fixed dynamic ELF images and real installed interpreter
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pf450-dynamic/report"
+          cd "$RUNNER_TEMP/pf450-dynamic"
+          src="$GITHUB_WORKSPACE/research/pf450/dynamic-capability-host"
+          gcc -nostdlib -shared -fPIC -Wl,-soname,libpf450caps.so -Wl,--build-id=none "$src/lib.c" -o libpf450caps.so
+          for role in 1 2;do
+            test "$role" = 1 && name=client || name=server
+            gcc -nostdlib -fPIE -pie -mstackrealign -fno-stack-protector -fno-builtin -Wl,--build-id=none,-z,now,-z,relro -Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2 -Wl,-rpath,/pf450/lib -DPF_ROLE="$role" "$src/guest.c" -L. -lpf450caps -o "$name"
+          done
+          dpkg-query -W libc6 > report/interpreter-package.txt
+          dpkg -V libc6 > report/interpreter-package-verify.txt
+          test ! -s report/interpreter-package-verify.txt
+          cp -L /lib64/ld-linux-x86-64.so.2 interpreter
+          printf ABCDEFGH > data
+          for f in client server interpreter libpf450caps.so;do readelf -W -h -l -d "$f" > "report/$f.elf";done
+          python3 - <<'PY'
+          import pathlib,hashlib,struct,re
+          p=pathlib.Path
+          files=['client','server','interpreter','libpf450caps.so','data'];names=['CLIENT','SERVER','INTERP','DSO','DATA']
+          allbytes=[];pins=[]
+          for f,n in zip(files,names):
+              b=p(f).read_bytes();allbytes.append(b);pins.extend([f'#define PF_{n}_SIZE {len(b)}',f'#define PF_{n}_SHA "{hashlib.sha256(b).hexdigest()}"'])
+              if f=='data':assert b==b'ABCDEFGH';continue
+              assert b[:7]==b'\x7fELF\x02\x01\x01' and struct.unpack_from('<HH',b,16)==(3,62)
+              off=struct.unpack_from('<Q',b,32)[0];sz,count=struct.unpack_from('<HH',b,54);assert sz==56 and 0<count<=16
+              for i in range(count):
+                  typ,flags,o,v,pa,fs,ms,a=struct.unpack_from('<IIQQQQQQ',b,off+i*sz)
+                  if typ==1:assert flags&3!=3 and fs<=ms and o+fs<=len(b)
+                  elif typ==0x6474e551:assert not flags&1
+              text=p('report',f+'.elf').read_text()
+              if f in ('client','server'):
+                  assert 'Requesting program interpreter: /lib64/ld-linux-x86-64.so.2' in text
+                  assert re.findall(r'Shared library: \[([^\]]+)\]',text)==['libpf450caps.so']
+                  assert 'Library runpath: [/pf450/lib]' in text
+              elif f=='libpf450caps.so':assert 'Shared library:' not in text and 'Library soname: [libpf450caps.so]' in text
+          pack=b''.join(allbytes);assert len(pack)<2*1024*1024
+          p('pack.bin').write_bytes(pack)
+          pins.extend([f'#define PF_PACK_SIZE {len(pack)}',f'#define PF_PACK_SHA "{hashlib.sha256(pack).hexdigest()}"'])
+          p('pf450-dynamic-pins.h').write_text('\n'.join(pins)+'\n')
+          print('PF450_DYNAMIC_REAL_INTERPRETER_DSO_TWO_IMAGES_PINNED',len(pack),hashlib.sha256(pack).hexdigest())
+          PY
+          sha256sum client server interpreter libpf450caps.so data pack.bin > report/input-pins.sha256
+      - name: Sign immutable model archive and verify tamper rejection before emulator compile
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-dynamic"
+          mkdir model-installed
+          python3 - <<'PY'
+          import pathlib,zipfile,struct
+          p=pathlib.Path
+          q=p('model-installed/base-resource.zip')
+          with zipfile.ZipFile(q,'w',compression=zipfile.ZIP_STORED) as z:
+              z.writestr('assets/not-guest',b'not guest')
+              z.write('pack.bin','assets/fixed-pack.data')
+          with zipfile.ZipFile(q) as z:a=z.getinfo('assets/fixed-pack.data');assert a.compress_type==0
+          b=bytearray(q.read_bytes());n,e=struct.unpack_from('<HH',b,a.header_offset+26);o=a.header_offset+30+n+e
+          assert b[o:o+a.file_size]==p('pack.bin').read_bytes();b[o]^=1;p('altered.zip').write_bytes(b)
+          PY
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout model-key.pem -out model-cert.pem -days 1 -subj '/CN=PF450 Fixed Dynamic Host Model Only' >/dev/null 2>&1
+          openssl cms -sign -binary -in model-installed/base-resource.zip -signer model-cert.pem -inkey model-key.pem -outform DER -out model.sig -nosmimecap -md sha256
+          openssl cms -verify -binary -inform DER -in model.sig -content model-installed/base-resource.zip -CAfile model-cert.pem -purpose any -out /dev/null
+          if openssl cms -verify -binary -inform DER -in model.sig -content altered.zip -CAfile model-cert.pem -purpose any -out /dev/null;then exit 1;fi
+          rm model-key.pem altered.zip
+          sudo chown root:root model-installed model-installed/base-resource.zip
+          sudo chmod 0444 model-installed/base-resource.zip
+          sudo chmod 0555 model-installed
+          test "$(id -u)" != 0
+          sha256sum model-installed/base-resource.zip model.sig > report/model.sha256
+          echo PF450_DYN_SIGNED_IMMUTABLE_HOST_MODEL_SOURCE_GATE_OK
+      - name: Build exact restricted QEMU host entrypoint once
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-dynamic"
+          ulimit -c 0
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc make ninja-build pkg-config libglib2.0-dev libpixman-1-dev libffi-dev python3-venv gettext
+          python3 -m venv meson-env
+          meson-env/bin/pip install 'meson==1.8.5'
+          export PATH="$PWD/meson-env/bin:$PATH"
+          curl -fL --retry 3 https://download.qemu.org/qemu-11.1.4.tar.xz -o qemu-11.1.4.tar.xz
+          echo '2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458  qemu-11.1.4.tar.xz' | sha256sum -c -
+          test "$(stat -c %s qemu-11.1.4.tar.xz)" = 141844288
+          tar -xJf qemu-11.1.4.tar.xz
+          src="$GITHUB_WORKSPACE/research/pf450/dynamic-capability-host"
+          cd qemu-11.1.4
+          cp "$src/dynamic-gate.inc" linux-user/pf450-dynamic-gate.inc
+          cp "$src/capability-syscalls.inc" linux-user/pf450-capability-syscalls.inc
+          cp ../pf450-dynamic-pins.h linux-user/
+          python3 "$src/patch-qemu.py" | tee ../report/source-scope.txt
+          sha256sum linux-user/mmap.c linux-user/main.c linux-user/linuxload.c linux-user/elfload.c linux-user/loader.h linux-user/syscall.c tcg/region.c linux-user/pf450-* > ../report/patched-source.sha256
+          cd ..
+          mkdir build
+          cd build
+          ../qemu-11.1.4/configure --target-list=x86_64-linux-user --without-default-features --enable-tcg --disable-tcg-interpreter --disable-docs --disable-werror > ../report/configure.log 2>&1 || { tail -n 80 ../report/configure.log;exit 1; }
+          ninja -j2 qemu-x86_64 > ../report/build.log 2>&1 || { tail -n 120 ../report/build.log;exit 1; }
+          grep -F 'tcg/tcg.c' compile_commands.json >/dev/null
+          ! grep -F 'tcg/tci.c' compile_commands.json >/dev/null
+          sha256sum qemu-x86_64 | tee ../report/host-engine.sha256
+      - name: Actual combined dynamic ELF and typed capability proof
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-dynamic"
+          ulimit -c 0
+          python3 "$GITHUB_WORKSPACE/research/pf450/dynamic-capability-host/host-proof.py" | tee report/evidence.txt
+          grep -qx PF450_DYN_HOST_COMPLETE_NO_ANDROID_NO_WINE_NO_FPS report/evidence.txt
+          sha256sum -c report/input-pins.sha256
+          sha256sum -c report/model.sha256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pf450-dynamic-host-proof
+          path: |
+            ${{ runner.temp }}/pf450-dynamic/report/
+            ${{ runner.temp }}/pf450-dynamic/client
+            ${{ runner.temp }}/pf450-dynamic/server
+            ${{ runner.temp }}/pf450-dynamic/interpreter
+            ${{ runner.temp }}/pf450-dynamic/libpf450caps.so
+            ${{ runner.temp }}/pf450-dynamic/data
+            ${{ runner.temp }}/pf450-dynamic/pack.bin
+            ${{ runner.temp }}/pf450-dynamic/pf450-dynamic-pins.h
+            ${{ runner.temp }}/pf450-dynamic/model-installed/base-resource.zip
+            ${{ runner.temp }}/pf450-dynamic/model-cert.pem
+            ${{ runner.temp }}/pf450-dynamic/model.sig
+            ${{ runner.temp }}/pf450-dynamic/build/qemu-x86_64
+          retention-days: 14

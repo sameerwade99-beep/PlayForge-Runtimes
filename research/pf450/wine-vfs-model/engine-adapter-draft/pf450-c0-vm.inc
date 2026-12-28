@@ -45,7 +45,8 @@ static struct c0_vm_region*c0_region_new(uint64_t a,uint64_t n,unsigned kind,uns
  for(unsigned i=0;i<C0_VM_MAX;i++)if(!c0_regions[i].used){c0_regions[i]=(struct c0_vm_region){.used=true,.kind=kind,.id=id,.base=a,.len=n};return &c0_regions[i];}
  pf450_c0_stop("VM_RECORD_LIMIT");
 }
-static int c0_host_prot(unsigned p){
+/* Logical guest bits only; QEMU target_to_host_prot enforces native NX. */
+static int c0_guest_prot(unsigned p){
  if(p&~7u||(p&6u)==6)return -1;return ((p&1)?PROT_READ:0)|((p&2)?PROT_WRITE:0)|((p&4)?PROT_EXEC:0);
 }
 static void c0_charge(uint64_t n){if(n>C0_VM_BYTES-c0_vm_charged)pf450_c0_stop("VM_BYTE_LIMIT");c0_vm_charged+=n;}
@@ -77,13 +78,13 @@ static bool c0_parse_elf(unsigned id,struct c0_elf*e){
 }
 static abi_long c0_signed_map(uint64_t a,uint64_t len,unsigned prot,unsigned flags,unsigned id,uint64_t off){
  struct c0_elf e;if(!c0_parse_elf(id,&e))pf450_c0_stop("ELF_NOT_PINNED");
- uint64_t n;if(!c0_round(len,&n)||off&4095||c0_host_prot(prot)<0||(flags&~(XMAP_PRIVATE|XMAP_FIXED|XMAP_DENYWRITE))||(flags&3)!=XMAP_PRIVATE)pf450_c0_stop("ELF_MAP_FLAGS");
+ uint64_t n;if(!c0_round(len,&n)||off&4095||c0_guest_prot(prot)<0||(flags&~(XMAP_PRIVATE|XMAP_FIXED|XMAP_DENYWRITE))||(flags&3)!=XMAP_PRIVATE)pf450_c0_stop("ELF_MAP_FLAGS");
  if(!(flags&XMAP_FIXED)){
   if(off||len!=e.extent||prot!=e.seg[0].prot||(a&&!c0_vm_range(a,n)))pf450_c0_stop("ELF_INITIAL_MAP_SHAPE");
   c0_charge(n);abi_long r=target_mmap(a,n,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);if(r==-1)return get_errno(r);
   struct c0_vm_region*v=c0_region_new(r,n,C0_VSIGNED,id);uint64_t fround;if(!c0_round(e.size,&fround))pf450_c0_stop("ELF_EOF_RANGE");
   uint64_t backed=MIN(fround,n);size_t bytes=MIN(e.size,(size_t)backed);
-  c0_protect_exact(r,backed,PROT_READ|PROT_WRITE);c0_copy(r,backed,e.data,bytes);c0_protect_exact(r,backed,c0_host_prot(prot));
+  c0_protect_exact(r,backed,PROT_READ|PROT_WRITE);c0_copy(r,backed,e.data,bytes);c0_protect_exact(r,backed,c0_guest_prot(prot));
   if(backed<n){v->guard_lo=r+backed;v->guard_hi=r+n;}return r;
  }
  struct c0_vm_region*v=c0_region_at(a,n);if(!v||v->kind!=C0_VSIGNED||v->id!=id||!c0_vm_range(a,n))pf450_c0_stop("ELF_FIXED_NOT_OWNED");
@@ -91,13 +92,14 @@ static abi_long c0_signed_map(uint64_t a,uint64_t len,unsigned prot,unsigned fla
   uint64_t start=q->va&~UINT64_C(4095);
   if(a==v->base+start&&len==end-start&&off==(q->off&~UINT64_C(4095))&&prot==q->prot){match=true;break;}}
  uint64_t fround;if(!match||!c0_round(e.size,&fround)||off>=e.size||n>fround-off)pf450_c0_stop("ELF_FIXED_SEGMENT_SHAPE");
- c0_protect_exact(a,n,PROT_READ|PROT_WRITE);c0_copy(a,n,e.data+off,MIN((uint64_t)e.size-off,n));c0_protect_exact(a,n,c0_host_prot(prot));
- if(!c0_guard_overlay(v,a,a+n))pf450_c0_stop("ELF_EOF_SPLIT");return a;
+ /* Exact validated signed PT_LOAD overlay is the sole guard retirement path. */
+ if(!c0_guard_overlay(v,a,a+n))pf450_c0_stop("ELF_EOF_SPLIT");
+ c0_protect_exact(a,n,PROT_READ|PROT_WRITE);c0_copy(a,n,e.data+off,MIN((uint64_t)e.size-off,n));c0_protect_exact(a,n,c0_guest_prot(prot));return a;
 }
 static abi_long c0_anon_map(uint64_t a,uint64_t len,unsigned prot,unsigned flags,int fd,uint64_t off){
- uint64_t n;if(!c0_round(len,&n)||fd!=-1||off||c0_host_prot(prot)<0||(prot&4u)||(flags&3)!=XMAP_PRIVATE)pf450_c0_stop("ANON_MAP_FLAGS");
+ uint64_t n;if(!c0_round(len,&n)||fd!=-1||off||c0_guest_prot(prot)<0||(prot&4u)||(flags&3)!=XMAP_PRIVATE)pf450_c0_stop("ANON_MAP_FLAGS");
  if(flags==(XMAP_FIXED|XMAP_PRIVATE|XMAP_ANON|XMAP_NORESERVE))return c0_sparse_map(a,len,prot,flags,fd,off);
- if(flags==(XMAP_PRIVATE|XMAP_ANON|XMAP_NOREPLACE)&&!prot&&len==4096&&c0_role==3&&a&&(a&(a-1))==0&&a>=UINT64_C(1)<<46){
+ if(flags==(XMAP_PRIVATE|XMAP_ANON|XMAP_NOREPLACE)&&!prot&&len==4096&&c0_role==3&&a&&(a&(a-1))==0&&a>=(UINT64_C(1)<<46)){
   if(a>C0_X64_MAX)return -TARGET_ENOMEM; /* exact source address-limit probe only */
   if(!c0_vm_range(a,n)||!page_check_range_empty(a,a+n-1))return -TARGET_EEXIST;
   abi_long r=target_mmap(a,n,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
@@ -110,14 +112,15 @@ static abi_long c0_anon_map(uint64_t a,uint64_t len,unsigned prot,unsigned flags
    for(unsigned i=0;i<e.n;i++){struct c0_load*q=&e.seg[i];uint64_t from,to;if(q->ms<=q->fs||!c0_round(q->va+q->fs,&from)||!c0_round(q->va+q->ms,&to))continue;
     if(from<to&&a==v->base+from&&len==to-from&&prot==q->prot){match=true;break;}}
    if(!match)pf450_c0_stop("ELF_BSS_SHAPE");
-   c0_protect_exact(a,n,PROT_READ|PROT_WRITE);c0_copy(a,n,NULL,0);c0_protect_exact(a,n,c0_host_prot(prot));if(!c0_guard_overlay(v,a,a+n))pf450_c0_stop("ELF_BSS_GUARD_SPLIT");return a;
+   if(!c0_guard_overlay(v,a,a+n))pf450_c0_stop("ELF_BSS_GUARD_SPLIT");
+   c0_protect_exact(a,n,PROT_READ|PROT_WRITE);c0_copy(a,n,NULL,0);c0_protect_exact(a,n,c0_guest_prot(prot));return a;
   }
   /* Only exact pre-handshake source overlays: DOS range and Wine virtual heap. */
   if(v->kind!=C0_VSPARSE||v->converted||prot!=3||!((v->id==0&&a==0x10000&&n==0x100000)||(v->id==3&&a==UINT64_C(0x7fffffdb0000)&&n==0x240000)))pf450_c0_stop("SPARSE_OVERLAY_SHAPE");
   c0_charge(n);c0_protect_exact(a,n,PROT_READ|PROT_WRITE);c0_copy(a,n,NULL,0);v->converted=true;return a;
  }
  if(flags!=(XMAP_PRIVATE|XMAP_ANON)||n>16u*1024u*1024u||(a&&!c0_vm_range(a,n)))pf450_c0_stop("ANON_MAP_SHAPE");
- c0_charge(n);abi_long r=target_mmap(a,n,c0_host_prot(prot),MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+ c0_charge(n);abi_long r=target_mmap(a,n,c0_guest_prot(prot),MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
  if(r==-1)return get_errno(r);c0_region_new(r,n,C0_VANON,0);return r;
 }
 static abi_long c0_probe_rx(const uint8_t token[16],uint64_t len,unsigned prot,unsigned flags,uint64_t off){
@@ -129,7 +132,7 @@ static abi_long c0_shared_map(const uint8_t token[16],uint64_t gen,uint64_t a,ui
  uint8_t q[96]={0},reply[96];memcpy(q,token,16);c0_p64(q+16,gen);c0_p32(q+24,id);c0_p32(q+28,prot);c0_p32(q+32,flags);c0_p64(q+36,len);c0_p64(q+44,off);
  uint32_t err=pf450_c0_control(C0_MAP_PREPARE,q,reply);if(err||c0_zero(reply+4,16)||c0_zero(reply+20,16)||!c0_zero(reply+36,60))pf450_c0_stop("SHARED_PREPARE");
  uint8_t lease[16],challenge[16];memcpy(lease,reply+4,16);memcpy(challenge,reply+20,16);
- c0_charge(len);abi_long r=target_mmap(0,len,c0_host_prot(prot),MAP_SHARED,id?C0_NATIVE_D1:C0_NATIVE_D0,0);
+ c0_charge(len);abi_long r=target_mmap(0,len,c0_guest_prot(prot),MAP_SHARED,id?C0_NATIVE_D1:C0_NATIVE_D0,0);
  if(r==-1)pf450_c0_stop("SHARED_NATIVE_MAP");struct c0_vm_region*v=c0_region_new(r,len,C0_VSHARED,id);memcpy(v->lease,lease,16);
  void*p=lock_user(VERIFY_WRITE,r,len,0);if(!p)pf450_c0_stop("SHARED_ALIAS_PTR");memcpy(p,challenge,16);for(unsigned i=0;i<16;i++)((uint8_t*)p)[len-16+i]=challenge[i]^0xff;unlock_user(p,r,len);
  memset(q,0,sizeof(q));memcpy(q,token,16);memcpy(q+16,lease,16);memcpy(q+32,challenge,16);c0_p64(q+48,(uintptr_t)g2h_untagged(r));c0_p64(q+56,len);
@@ -141,12 +144,12 @@ static abi_long c0_shared_map(const uint8_t token[16],uint64_t gen,uint64_t a,ui
  return r;
 }
 static abi_long c0_vm_protect(uint64_t a,uint64_t len,unsigned p){
- uint64_t n;if(!c0_round(len,&n)||n>16u*1024u*1024u||a&4095||!c0_vm_range(a,n)||c0_host_prot(p)<0)pf450_c0_stop("MPROTECT_SHAPE");
+ uint64_t n;if(!c0_round(len,&n)||n>16u*1024u*1024u||a&4095||!c0_vm_range(a,n)||c0_guest_prot(p)<0)pf450_c0_stop("MPROTECT_SHAPE");
  if(p&&pf450_c0_eof_range(a,n))pf450_c0_stop("MPROTECT_EOF_GUARD");
  for(uint64_t x=a;x<a+n;x+=4096){int f=page_get_flags(x);if(!(f&PAGE_VALID))return -TARGET_ENOMEM;
   if((p&4u)&&!(f&PAGE_EXEC))pf450_c0_stop("MPROTECT_NEW_GUEST_EXEC");}
  struct c0_vm_region*v=c0_region_at(a,n);if(v&&v->kind==C0_VSHARED)pf450_c0_stop("SHARED_MPROTECT_UNSUPPORTED");
- c0_protect_exact(a,n,c0_host_prot(p));return 0;
+ c0_protect_exact(a,n,c0_guest_prot(p));return 0;
 }
 static abi_long c0_vm_unmap(uint64_t a,uint64_t len){
  uint64_t n;if(!c0_round(len,&n)||a&4095||!c0_vm_range(a,n))pf450_c0_stop("MUNMAP_SHAPE");

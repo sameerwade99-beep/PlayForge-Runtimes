@@ -127,7 +127,7 @@ public final class MainActivity extends Activity {
             boolean privateDenied=begun.values[0]==OsConstants.EACCES||begun.values[0]==OsConstants.EPERM||begun.values[0]==OsConstants.ENOENT;
             boolean networkDenied=begun.values[1]==OsConstants.EACCES||begun.values[1]==OsConstants.EPERM;
             log("PF450_ANDROID_ISOLATION phase="+name(phase)+" distinct_uid="+(begun.uid!=begun.owner)+" private_errno="+begun.values[0]+" socket_errno="+begun.values[1]);
-            require(privateDenied&&networkDenied,"isolated negative policy");
+            require(PhaseGate.controls(begun.values)&&privateDenied&&networkDenied,"isolated negative policy");
             if(phase>=Protocol.CANCEL_PHASE){
                 Event pause=cb.take(Protocol.PAUSED,12);observed=pause.fd;
                 if(phase==Protocol.CANCEL_PHASE)Protocol.call(binding.binder,Protocol.SERVICE,Protocol.CANCEL,p->p.writeLong(t));
@@ -147,7 +147,7 @@ public final class MainActivity extends Activity {
             Event end=cb.take(Protocol.RESULT,18);int[] r=end.values;
             int expected=phase==Protocol.NX?1:phase==Protocol.CANCEL_PHASE?2:phase==Protocol.OWNER_DEATH?3:phase==Protocol.TIMEOUT?4:0;
             boolean clean=phase<=Protocol.NX;
-            require(r[0]==expected&&r[2]==1&&r[3]==(clean?1:0)&&r[4]==((phase==Protocol.POSITIVE||phase>=Protocol.CANCEL_PHASE)?1:0)&&end.closed==1,"phase gate "+name(phase)+" outcome="+r[0]+" status="+r[1]+" reaped="+r[2]+" eof="+r[3]+" maps="+r[4]+" errno="+r[6]);
+            require(PhaseGate.result(phase,r,end.closed)&&r[0]==expected&&r[3]==(clean?1:0),"phase gate "+name(phase)+" outcome="+r[0]+" status="+r[1]+" reaped="+r[2]+" eof="+r[3]+" maps="+r[4]+" errno="+r[6]);
             finished=true;
             log("PF450_ANDROID_PHASE_OK "+name(phase)+" outcome="+r[0]+" status="+r[1]+" reaped="+r[2]+" eof="+r[3]+" maps="+r[4]+" descriptors_closed="+end.closed);
         }finally{
@@ -162,10 +162,10 @@ public final class MainActivity extends Activity {
     }
     private void sequence(){
         log("PF450 SDK36 — fixed research only, no Wine/game/FPS certification");
-        File sentinel=new File(getCacheDir(),"pf450-sentinel");StructStat initial=null;boolean created=false,ok=false;
+        File sentinel=new File(getCacheDir(),"pf450-sentinel");StructStat initial=null,createdIdentity=null;boolean created=false,ok=false;
         try{
             require(getApplicationInfo().targetSdkVersion==36&&!Process.isIsolated(),"parent identity");
-            require(sentinel.createNewFile(),"sentinel exists; no overwrite");created=true;
+            require(sentinel.createNewFile(),"sentinel exists; no overwrite");created=true;createdIdentity=Os.lstat(sentinel.getAbsolutePath());
             Os.chmod(sentinel.getAbsolutePath(),0600);
             try(FileOutputStream out=new FileOutputStream(sentinel)){out.write(SENTINEL);out.getFD().sync();}
             initial=Os.lstat(sentinel.getAbsolutePath());require(sentinelSame(sentinel,initial),"sentinel identity");
@@ -177,7 +177,7 @@ public final class MainActivity extends Activity {
         }catch(Exception|LinkageError e){log("PF450_ANDROID_INCOMPLETE "+e.getClass().getSimpleName()+": "+String.valueOf(e.getMessage()));}
         finally{
             boolean clean=false;
-            if(created)try{clean=initial!=null&&sentinelSame(sentinel,initial)&&sentinel.delete()&&!sentinel.exists();}catch(Exception ignored){}
+            if(created)try{StructStat now=Os.lstat(sentinel.getAbsolutePath());clean=createdIdentity!=null&&now.st_dev==createdIdentity.st_dev&&now.st_ino==createdIdentity.st_ino&&now.st_uid==Process.myUid()&&sentinel.delete()&&!sentinel.exists();}catch(Exception ignored){}
             log("PF450_ANDROID_PRIVATE_SENTINEL_CLEANUP="+clean);
             if(ok&&clean)log("PF450_ANDROID_RESTRICTED_FIXED_RESEARCH_COMPLETE_NO_WINE_NO_GAME_NO_FPS");
             else log("PF450_ANDROID_RESTRICTED_FIXED_RESEARCH_BLOCKED_OR_CANCELLED");

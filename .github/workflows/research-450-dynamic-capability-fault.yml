@@ -1,0 +1,83 @@
+name: PF450 retained dynamic fixed-image host fault diagnosis (no rebuild)
+on:
+  push:
+    branches: [research-450-dynamic-capability-host]
+    paths: ['.github/workflows/research-450-dynamic-capability-fault.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  debug:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore exact failed-proof engine and signed pack without recompiling
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pf450-dynamic-fault"
+          cd "$RUNNER_TEMP/pf450-dynamic-fault"
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18057082051/zip > retained.zip
+          echo '3ad5ed0344135c6c004f9ffec161701c7337b137553bff78aa5aa0935422e1d7  retained.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import pathlib,zipfile
+          with zipfile.ZipFile('retained.zip') as z:
+              for n in z.namelist():
+                  if n.endswith('/'):continue
+                  p=pathlib.Path(n);assert not p.is_absolute() and '..' not in p.parts
+                  p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(z.read(n))
+          PY
+          echo '695ae09d17ab577582f0ed2c1c6d5919dc427fede40155a91422fac0ea4d3079  build/qemu-x86_64' | sha256sum -c -
+          sha256sum -c report/input-pins.sha256
+          sha256sum -c report/model.sha256
+          openssl cms -verify -binary -inform DER -in model.sig -content model-installed/base-resource.zip -CAfile model-cert.pem -purpose any -out /dev/null
+          sudo chown root:root model-installed model-installed/base-resource.zip
+          sudo chmod 0444 model-installed/base-resource.zip
+          sudo chmod 0555 model-installed
+          chmod 0755 build/qemu-x86_64
+          command -v gdb >/dev/null || { sudo apt-get update -qq;sudo apt-get install -y --no-install-recommends gdb; }
+      - name: Inspect exact owned synthetic child at first guest fault
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-dynamic-fault"
+          ulimit -c 0
+          python3 - "$GITHUB_WORKSPACE/research/pf450/dynamic-capability-host/host-proof.py" <<'PY' | tee report/fault-debug.txt
+          import sys,pathlib,subprocess,select,time,os
+          source=pathlib.Path(sys.argv[1]).read_text().split("run();run('nx');run('cancel')")[0]
+          loc="    for i,p in enumerate(procs):\n        h="
+          assert source.count(loc)==1
+          hook="""    global debugger,debugprefix
+              debugger=subprocess.Popen(['sudo','-n','gdb','-nx','-batch','-p',str(procs[0]['pid']),
+                  '-ex','set pagination off','-ex','set confirm off','-ex','handle SIGSEGV nostop noprint pass',
+                  '-ex','break queue_signal','-ex','printf "PF450_DYN_GDB_READY\\\\n"','-ex','continue',
+                  '-ex','info args','-ex','p/x env->eip','-ex','p/x env->regs[4]',
+                  '-ex','p/x info->_sifields._sigfault._addr','-ex','x/12i (void*)env->eip',
+                  '-ex','x/20gx (void*)env->regs[4]','-ex','bt','-ex','info proc mappings','-ex','detach'],
+                  stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+              debugprefix=bytearray();deadline=time.monotonic()+15
+              while b'PF450_DYN_GDB_READY' not in debugprefix:
+                  assert time.monotonic()<deadline,debugprefix
+                  if select.select([debugger.stdout],[],[],.1)[0]:
+                      b=os.read(debugger.stdout.fileno(),4096)
+                      if not b:raise AssertionError(debugprefix)
+                      debugprefix.extend(b)
+          """
+          source=source.replace(loc,hook+loc)
+          exec(compile(source,'host-proof-instrumented.py','exec'))
+          ps,fd,st=spawn_pair()
+          try:
+              b,_=debugger.communicate(timeout=20)
+              print((bytes(debugprefix)+b).decode(errors='replace'))
+              pump(ps,5)
+              print('PF450_DYN_GDB_THE_SAME_FAULT_REPRODUCED',[(p['status'],p['stderr'].decode(errors='replace')) for p in ps])
+              assert any(p['status']==-11 for p in ps)
+          finally:destroy(ps);os.close(fd)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pf450-dynamic-host-only-fault-report
+          path: ${{ runner.temp }}/pf450-dynamic-fault/report/fault-debug.txt
+          retention-days: 14

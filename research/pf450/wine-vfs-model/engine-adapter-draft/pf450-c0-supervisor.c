@@ -28,7 +28,7 @@
 #include "pfw_c0_host_unified.h"
 #include "pfw_host_transport_v6.h"
 struct c0_supervisor_worker{
- struct pfw_channel channel;
+ struct pfw_channel channel;struct stat fd_pin[7];bool fd_pinned;
  int pidfd;pid_t pid;unsigned role;uint64_t seq;bool ready,frozen,reaped;uint8_t epoch[16];
 };
 #include "pf450-c0-observer.inc"
@@ -81,12 +81,22 @@ bool c0_supervisor_pin_data(struct c0_supervisor*c,const int data[2]){
  if(c->data[0].st_dev==c->data[1].st_dev&&c->data[0].st_ino==c->data[1].st_ino)return false;
  c->data_pinned=true;return true;
 }
+static bool c0_worker_fds_exact(const struct c0_supervisor_worker*w){
+ if(!w->fd_pinned||!c0_worker_live(w))return false;char path[80];
+ if(snprintf(path,sizeof(path),"/proc/%ld/fd",(long)w->pid)>=(int)sizeof(path))return false;
+ DIR*d=opendir(path);if(!d)return false;unsigned mask=0,expected=w->role==2?0x77u:0x17u;bool ok=true;struct dirent*e;errno=0;
+ while((e=readdir(d))){if(e->d_name[0]=='.')continue;char*end;long i=strtol(e->d_name,&end,10);
+  if(*end||i<0||i>6||!(expected&(1u<<i))||(mask&(1u<<i))){ok=false;break;}mask|=1u<<i;
+  struct stat st;if(fstatat(dirfd(d),e->d_name,&st,0)||st.st_dev!=w->fd_pin[i].st_dev||st.st_ino!=w->fd_pin[i].st_ino||
+    (st.st_mode&S_IFMT)!=(w->fd_pin[i].st_mode&S_IFMT)){ok=false;break;}errno=0;
+ }if(errno)ok=false;if(closedir(d))ok=false;return ok&&mask==expected&&c0_worker_live(w);
+}
 /* The trusted worker reported a native address for one fixed shared alias;
  * supervisor checks exact live child map, never dereferences its address.
  * Reject noncanonical/range, offset, extra overlap, W+X, wrong identity. */
 static bool c0_map_exact(const struct c0_supervisor*c,const struct c0_supervisor_worker*w,unsigned id,uint64_t addr,bool absent){
  size_t len=c0_data_size(id);
- if(id>1||!c->data_pinned||addr<4096||(addr&4095)||addr>UINT64_MAX-len||!c0_worker_live(w))return false;
+ if(id>1||!c->data_pinned||!c0_worker_fds_exact(w)||addr<4096||(addr&4095)||addr>UINT64_MAX-len||!c0_worker_live(w))return false;
  char path[80];if(snprintf(path,sizeof(path),"/proc/%ld/maps",(long)w->pid)>=(int)sizeof(path))return false;
  FILE*f=fopen(path,"re");if(!f)return false;char line[4096];unsigned hits=0,lines=0;bool ok=true;
  while(fgets(line,sizeof(line),f)){
@@ -149,7 +159,7 @@ bool c0_supervisor_control(struct c0_supervisor*c,struct c0_supervisor_worker*w,
  unsigned op=c0_u32(frame+4);memset(out,0,C0_CONTROL_BYTES);memcpy(out,frame,32);
  const uint8_t*q=frame+32;uint8_t*r=out+32;
  if(op==C0_READY){
-  if(w->ready||!c0_zero(q,96))return false;
+  if(w->ready||!c0_zero(q,96)||!c0_worker_fds_exact(w))return false;
   if(w->role==3){if(!c->old_reaped||memcmp(w->epoch,c->frozen_epoch,16)||!pfw_c0_host_exec_resume(c->s,w->epoch))return false;
    w->channel.peer=pfw_test_peer(c->s,0);if(!w->channel.peer)return false;}
   else if(!w->channel.peer)return false;
@@ -293,6 +303,8 @@ bool c0_supervisor_spawn_fixed(struct c0_supervisor*c,unsigned role,struct c0_la
  if(posix_spawn(&pid,argv[0],&fa,&attr,argv,env))goto done;
  if(!c0_supervisor_attach(w,&ch,pid,role,epoch)){if(w->pid==pid)w->channel.fd=-1;goto done;}
  channel[0]=-1;
+ for(unsigned j=0;j<3;j++)w->fd_pin[j]=io->stdio[j];w->fd_pin[4]=io->control;
+ if(role==2){w->fd_pin[5]=c->data[0];w->fd_pin[6]=c->data[1];}w->fd_pinned=true;
  /* Exact child exe identity before any source bytes or virtual authority
   * supplied, with fixed immutable source held open. */
  if(!c0_native_exe_identity(pid,&engine_st)||!c0_worker_live(w))goto done;

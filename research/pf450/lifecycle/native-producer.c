@@ -34,8 +34,8 @@ int pf450_make_fixed_data(int which,const unsigned char *bytes,size_t size){
     char self[64];if(snprintf(self,sizeof(self),"/proc/self/fd/%d",w)>=(int)sizeof(self)){errno=EINVAL;goto fail;}
     ro=open(self,O_RDONLY|O_CLOEXEC);
     if(ro<0)goto fail;
-    int flags=fcntl(ro,F_GETFL);
-    if(flags<0||(flags&O_ACCMODE)!=O_RDONLY||((fcntl(ro,F_GET_SEALS)&required)!=required)||fstat(ro,&b)||
+    int flags=fcntl(ro,F_GETFL),ro_seals=fcntl(ro,F_GET_SEALS);
+    if(flags<0||(flags&O_ACCMODE)!=O_RDONLY||ro_seals<0||ro_seals!=seals||(ro_seals&required)!=required||fstat(ro,&b)||
        a.st_dev!=b.st_dev||a.st_ino!=b.st_ino||a.st_mode!=b.st_mode||a.st_size!=b.st_size||pf_hash_fd(ro,size,hash)||strcmp(hash,want)){errno=EPERM;goto fail;}
     if(close(w)){w=-1;goto fail;}w=-1;
     if(fstat(ro,&c)||b.st_dev!=c.st_dev||b.st_ino!=c.st_ino||b.st_mode!=c.st_mode||b.st_size!=c.st_size||lseek(ro,0,SEEK_CUR)!=0){errno=EPERM;goto fail;}

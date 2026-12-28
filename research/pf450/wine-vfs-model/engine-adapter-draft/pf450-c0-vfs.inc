@@ -32,12 +32,12 @@ static const uint8_t*c0_fd(abi_long a){
 }
 static bool c0_guest_copy_in(uint64_t a,void*out,size_t n){
  if(!n)return true;if(!c0_vm_range(a,n))return false;
- if(c0_guard_range(a,n))pf450_c0_stop("EOF_GUARD_COPY_IN");
+ if(pf450_c0_eof_range(a,n))pf450_c0_stop("EOF_GUARD_COPY_IN");
  void*p=lock_user(VERIFY_READ,a,n,1);if(!p)return false;memcpy(out,p,n);unlock_user(p,a,0);return true;
 }
 static void*c0_guest_copy_out_lock(uint64_t a,size_t n){
  if(!n||!c0_vm_range(a,n))return NULL;
- if(c0_guard_range(a,n))pf450_c0_stop("EOF_GUARD_COPY_OUT");
+ if(pf450_c0_eof_range(a,n))pf450_c0_stop("EOF_GUARD_COPY_OUT");
  return lock_user(VERIFY_WRITE,a,n,0);
 }
 static bool c0_guest_copy_out(uint64_t a,const void*in,size_t n){

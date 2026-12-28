@@ -30,7 +30,7 @@ static bool c0_vm_range(uint64_t a,uint64_t n){
 static bool c0_round(uint64_t n,uint64_t*out){if(!n||n>UINT64_MAX-4095)return false;*out=(n+4095)&~UINT64_C(4095);return *out!=0;}
 static bool c0_over(uint64_t a,uint64_t n,uint64_t b,uint64_t m){return n&&m&&a<b+m&&b<a+n;}
 bool pf450_c0_eof_fault(vaddr a){for(unsigned i=0;i<C0_VM_MAX;i++){struct c0_vm_region*r=&c0_regions[i];if(r->used&&r->kind==C0_VSIGNED&&r->guard_lo<r->guard_hi&&a>=r->guard_lo&&a<r->guard_hi)return true;}return false;}
-static bool c0_guard_range(uint64_t a,uint64_t n){for(unsigned i=0;i<C0_VM_MAX;i++){struct c0_vm_region*r=&c0_regions[i];if(r->used&&r->kind==C0_VSIGNED&&r->guard_lo<r->guard_hi&&c0_over(a,n,r->guard_lo,r->guard_hi-r->guard_lo))return true;}return false;}
+bool pf450_c0_eof_range(uint64_t a,uint64_t n){if(!n||a>UINT64_MAX-n)return false;for(unsigned i=0;i<C0_VM_MAX;i++){struct c0_vm_region*r=&c0_regions[i];if(r->used&&r->kind==C0_VSIGNED&&r->guard_lo<r->guard_hi&&c0_over(a,n,r->guard_lo,r->guard_hi-r->guard_lo))return true;}return false;}
 static bool c0_guard_overlay(struct c0_vm_region*r,uint64_t a,uint64_t b){
  if(r->guard_lo>=r->guard_hi||a>=r->guard_hi||b<=r->guard_lo)return true;
  if(a<=r->guard_lo){r->guard_lo=MIN(b,r->guard_hi);return true;}
@@ -142,7 +142,7 @@ static abi_long c0_shared_map(const uint8_t token[16],uint64_t gen,uint64_t a,ui
 }
 static abi_long c0_vm_protect(uint64_t a,uint64_t len,unsigned p){
  uint64_t n;if(!c0_round(len,&n)||n>16u*1024u*1024u||a&4095||!c0_vm_range(a,n)||c0_host_prot(p)<0)pf450_c0_stop("MPROTECT_SHAPE");
- if(p&&c0_guard_range(a,n))pf450_c0_stop("MPROTECT_EOF_GUARD");
+ if(p&&pf450_c0_eof_range(a,n))pf450_c0_stop("MPROTECT_EOF_GUARD");
  for(uint64_t x=a;x<a+n;x+=4096){int f=page_get_flags(x);if(!(f&PAGE_VALID))return -TARGET_ENOMEM;
   if((p&4u)&&!(f&PAGE_EXEC))pf450_c0_stop("MPROTECT_NEW_GUEST_EXEC");}
  struct c0_vm_region*v=c0_region_at(a,n);if(v&&v->kind==C0_VSHARED)pf450_c0_stop("SHARED_MPROTECT_UNSUPPORTED");

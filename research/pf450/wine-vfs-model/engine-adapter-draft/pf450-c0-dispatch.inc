@@ -194,11 +194,62 @@ static abi_long c0_entropy(uint64_t addr,uint64_t n,abi_long flags){
  uint8_t b[256];ssize_t z;do{z=getrandom(b,n,flags);}while(z<0&&errno==EINTR);
  if(z<0)return get_errno(z);if((uint64_t)z>n)pf450_c0_stop("ENTROPY_RESULT");return c0_guest_copy_out(addr,b,z)?z:-TARGET_EFAULT;
 }
+#include "pf450-c0-virtual-policy.h"
+static abi_long c0_limit(abi_long pid,abi_long resource,uint64_t newp,uint64_t oldp){
+ if(!c0_virtual_pid_valid(c0_role,pid))return -TARGET_ESRCH;
+ if((uint64_t)resource>UINT_MAX)return -TARGET_EINVAL;
+ uint64_t lim[2];int e=c0_rlimit_get((unsigned)resource,guest_stack_size,lim);if(e)return -e;
+ uint8_t b[16];if(newp){
+  if(!c0_guest_copy_in(newp,b,16))return -TARGET_EFAULT;
+  uint64_t in[2]={c0_u64(b),c0_u64(b+8)};e=c0_rlimit_set(resource,guest_stack_size,in);if(e)return -e;
+ }
+ if(oldp){c0_p64(b,lim[0]);c0_p64(b+8,lim[1]);if(!c0_guest_copy_out(oldp,b,16))return -TARGET_EFAULT;}
+ return 0;
+}
+static abi_long c0_sched_affinity(abi_long pid,abi_long cap,uint64_t addr,bool set){
+ if(cap!=C0_X_CPUSET_BYTES)return -TARGET_EINVAL;uint8_t mask[C0_X_CPUSET_BYTES];
+ if(set){if(!c0_guest_copy_in(addr,mask,sizeof(mask)))return -TARGET_EFAULT;return -c0_affinity_set(c0_role,pid,sizeof(mask),mask);}
+ int e=c0_affinity_get(c0_role,pid,sizeof(mask),mask);if(e)return -e;
+ /* Raw Linux sched_getaffinity returns actual one-word mask length;
+  * glibc zeroes any remaining userspace buffer. */
+ return c0_guest_copy_out(addr,mask,8)?8:-TARGET_EFAULT;
+}
+static abi_long c0_vfs_dupe(abi_long fd,abi_long dst,bool exact){
+ int a,b;uint32_t e;c0_fd_init();if(!c0_x86_int(fd,&a)||(exact&&!c0_x86_int(dst,&b)))return -TARGET_EBADF;
+ int result;if(!pfw_fd_dup(&c0_fds,c0_fdcall,NULL,a,exact?b:-1,exact,&result,&e))pf450_c0_stop("DUP_REPLY");return e?-(abi_long)e:result;
+}
+static abi_long c0_vfs_fchdir(abi_long fd){
+ const uint8_t*t=c0_fd(fd);if(!t)return -TARGET_EBADF;size_t n;uint32_t e=c0_vfs_rpc(PFW_V2_CWD_SET_FD,t,16,NULL,0,&n);
+ if(n)pf450_c0_stop("FCHDIR_REPLY");return -(abi_long)e;
+}
+static abi_long c0_vfs_rename(abi_long olddir,uint64_t old,abi_long newdir,uint64_t newpath){
+ uint8_t r[36+2*PFW_PATH_MAX];size_t z,k,n;int e=c0_path(old,r+16,&z);if(e)return -e;
+ e=c0_path_dir(r,olddir,r+16);if(e)return -e;e=c0_path(newpath,r+16+z+16,&k);if(e)return -e;
+ e=c0_path_dir(r+16+z,newdir,r+16+z+16);if(e)return -e;
+ e=c0_vfs_rpc(PFW_RENAMEAT,r,32+z+k,NULL,0,&n);if(n)pf450_c0_stop("RENAME_REPLY");return -e;
+}
+static abi_long c0_vfs_xattr(abi_long fd,uint64_t path,uint64_t name,uint64_t value,uint64_t count,bool byfd){
+ (void)value;if(count>16384)pf450_c0_stop("XATTR_COUNT");uint8_t r[24+2*PFW_PATH_MAX];size_t at=20,z,n;int e;
+ if(byfd){const uint8_t*t=c0_fd(fd);if(!t)return -TARGET_EBADF;memcpy(r,t,16);}
+ else{e=c0_path(path,r+at,&z);if(e)return -e;e=c0_path_dir(r,-100,r+at);if(e)return -e;at+=z;}
+ c0_p32(r+16,count);e=c0_path(name,r+at,&z);if(e)return -e;at+=z;
+ /* Exact absent user.DOSATTRIB/user.WINEREPARSE only; broker validates
+  * path, type and source-backed absence. No native xattr access. */
+ e=c0_vfs_rpc(byfd?PFW_V3_FGETXATTR:PFW_V3_GETXATTR,r,at,NULL,0,&n);
+ if(n||!e)pf450_c0_stop("XATTR_UNEXPECTED_SUCCESS");return -e;
+}
 static abi_long c0_dispatch(CPUArchState*env,int num,abi_long a,abi_long b,abi_long c,abi_long d,abi_long e,abi_long f,abi_long g,abi_long h){
  (void)g;(void)h;switch(num){
  case TARGET_NR_open:return c0_vfs_open(-100,a,b,c);
  case TARGET_NR_openat:return c0_vfs_open(a,b,c,d);
  case TARGET_NR_close:return c0_vfs_close(a);
+ case TARGET_NR_dup:return c0_vfs_dupe(a,0,false);
+ case TARGET_NR_dup2:return c0_vfs_dupe(a,b,true);
+ case TARGET_NR_fchdir:return c0_vfs_fchdir(a);
+ case TARGET_NR_rename:return c0_vfs_rename(-100,a,-100,b);
+ case TARGET_NR_renameat:return c0_vfs_rename(a,b,c,d);
+ case TARGET_NR_getxattr:return c0_vfs_xattr(0,a,b,c,d,false);
+ case TARGET_NR_fgetxattr:return c0_vfs_xattr(a,0,b,c,d,true);
  case TARGET_NR_read:return c0_ipc_read(a,b,c);
  case TARGET_NR_write:return c0_vfs_write_typed(a,b,c);
  case TARGET_NR_writev:return c0_vfs_writev(a,b,c);
@@ -242,6 +293,13 @@ static abi_long c0_dispatch(CPUArchState*env,int num,abi_long a,abi_long b,abi_l
  case TARGET_NR_arch_prctl:
   if(a!=0x1002&&a!=0x1003)pf450_c0_stop("ARCH_PRCTL_UNTRACED");
   return do_arch_prctl(env,a,b); /* exact QEMU guest FS operations only */
+ case TARGET_NR_getrlimit:return c0_limit(0,a,0,b);
+ case TARGET_NR_setrlimit:return c0_limit(0,a,b,0);
+ case TARGET_NR_prlimit64:return c0_limit(a,b,c,d);
+ case TARGET_NR_sched_getaffinity:return c0_sched_affinity(a,b,c,false);
+ case TARGET_NR_sched_setaffinity:return c0_sched_affinity(a,b,c,true);
+ case TARGET_NR_setpriority:return -c0_priority_set(c0_role,a,b,c);
+ case TARGET_NR_prctl:if(a==0x59616d61&&b==(c0_role==2?2001:2002))return -TARGET_EACCES;pf450_c0_stop("PRCTL_UNTRACED");
  case TARGET_NR_getpid:case TARGET_NR_gettid:return c0_role==2?2002:2001;
  case TARGET_NR_getuid:case TARGET_NR_geteuid:case TARGET_NR_getgid:case TARGET_NR_getegid:return 1001;
  case TARGET_NR_set_tid_address:

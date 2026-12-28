@@ -70,8 +70,9 @@ jobs:
           print("PF450_PINNED_GUEST_HOST_PERMISSIONS_AND_FAIL_CLOSED_SPLIT_WX_SOURCE_OK")
           PY
           # Add fixed-source capability gate; this is a separate host-only executable.
-          cp "$GITHUB_WORKSPACE/research/pf450/fixed-fd-guest.c" ../guest.c
-          gcc -static -O2 -Wall -Wextra -Werror -fno-pie -no-pie ../guest.c -o ../guest
+          cp "$GITHUB_WORKSPACE/research/pf450/fixed-fd-guest.S" ../guest.S
+          gcc -nostdlib -static -fno-pie -no-pie -Wl,--build-id=none ../guest.S -o ../guest
+          ! readelf -W -l ../guest | grep -q INTERP
           python3 - <<'PY'
           import hashlib
           from pathlib import Path
@@ -179,7 +180,7 @@ jobs:
           name: pf450-host-fixed-fd-proof
           path: |
             ${{ runner.temp }}/pf450-host/report/
-            ${{ runner.temp }}/pf450-host/guest.c
+            ${{ runner.temp }}/pf450-host/guest.S
             ${{ runner.temp }}/pf450-host/guest
             ${{ runner.temp }}/pf450-host/fixture.bin
           retention-days: 14

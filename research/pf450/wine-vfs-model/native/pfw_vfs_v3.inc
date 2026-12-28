@@ -14,12 +14,12 @@ static void parent_changed(struct pfw_session*s,const char*a,const char*b){
  char p[PFW_PATH_CAP],q[PFW_PATH_CAP];strcpy(p,a);poppath(p);int i=findnode(s,p);if(i>=0)touch_data(&s->n[i]);
  if(b){strcpy(q,b);poppath(q);if(strcmp(p,q)){i=findnode(s,q);if(i>=0)touch_data(&s->n[i]);}}
 }
-static int v3_xattr(struct node*n,const char*attr,uint32_t count){
+static int v3_xattr(struct pfw_session*s,struct node*n,const char*attr,uint32_t count){
  if(!n->used)return X_ENOENT;if(!regular_dir(n))return X_EINVAL;
  if(count>PFW_IO_MAX)return X_EINVAL;
  if(!metadata_perm(n,0400))return X_EACCES;
  /* Only exact known tracked virtual absence; no native xattr lookup. */
- return strcmp(attr,"user.DOSATTRIB")?X_ENOTSUP:X_ENODATA;
+ return !strcmp(attr,"user.DOSATTRIB")||(s->protocol==PFW_PROTOCOL_V5&&!strcmp(attr,"user.WINEREPARSE"))?X_ENODATA:X_ENOTSUP;
 }
 static unsigned dir_links(struct pfw_session*s,const struct node*n){
  if(!n->linked)return 0;
@@ -32,7 +32,7 @@ static uint64_t v3_dev(const struct node*n){return n->prefix?UINT64_C(0x50465732
 static void stat_x86(struct pfw_session*s,struct node*n,uint8_t*out){
  memset(out,0,PFW_V3_STAT_BYTES);p64(out,v3_dev(n));p64(out+8,n->id);
  p64(out+16,n->kind==PFW_DIR?dir_links(s,n):(n->linked?1u:0u));
- p32(out+24,(n->kind==PFW_DIR?0040000u:n->kind==PFW_FIXED_SYMLINK?0120000u:0100000u)|n->mode);
+ p32(out+24,(n->kind==PFW_DIR?0040000u:n->kind==PFW_FIXED_SYMLINK?0120000u:n->kind==PFW_VSOCKET_PATH?0140000u:0100000u)|n->mode);
  p32(out+28,1001);p32(out+32,1001);p64(out+48,n->size);p64(out+56,PFW_PAGE_BYTES);
  /* Logical virtual 512-byte blocks, not actual disk allocation. */
  p64(out+64,(n->size+511u)/512u);
@@ -91,7 +91,7 @@ static bool operation_v3(struct pfw_session*s,unsigned role,uint16_t op,const ui
   if(op==PFW_V3_GETXATTR){if(!patharg(b,n,&at,p)||!patharg(b,n,&at,attr)||at!=n)return false;
    e=resolve(s,role,b,p,false,true,path);if(e)break;ni=findnode(s,path);if(ni<0){e=X_ENOENT;break;}node=&s->n[ni];
   }else{if(!patharg(b,n,&at,attr)||at!=n)return false;e=getdesc(s,role,b,&d);if(e)break;node=&s->n[d->node];}
-  e=v3_xattr(node,attr,count);break;
+  e=v3_xattr(s,node,attr,count);break;
  case PFW_V3_FSTATFS:case PFW_V3_FSTAT_X86:
   if(n!=16)return false;e=getdesc(s,role,b,&d);if(e)break;node=&s->n[d->node];
   if(!regular_dir(node)){e=X_EINVAL;break;}

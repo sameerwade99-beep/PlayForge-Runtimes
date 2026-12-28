@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdbool.h>
@@ -16,6 +17,8 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "pf_sha256.h"
+#include "pf_supervisor_pins.h"
 #define PF_LAUNCHER "libplayforge_pf450_launcher.so"
 #define CAP 65536
 enum pf_mode{PF_VERSION,PF_POSITIVE,PF_NX,PF_PAUSE};
@@ -27,7 +30,9 @@ static bool fd_fifo(int fd){struct stat s;return fd>=0&&!fstat(fd,&s)&&S_ISFIFO(
 static bool native_dir_ok(const char *dir){
     struct stat s;if(!dir||lstat(dir,&s)||!S_ISDIR(s.st_mode)||(s.st_mode&0022)||strstr(dir,"/../")||strstr(dir,"/./"))return false;
 #ifdef __ANDROID__
-    return !strncmp(dir,"/data/app/",10)&&(s.st_uid==0||s.st_uid==1000)&&s.st_uid!=getuid();
+    const char suffix[]="/lib/arm64", needle[]="/com.playforge.pf450.research-";
+    size_t len=strlen(dir);const char *pkg=strstr(dir,needle);
+    return !strncmp(dir,"/data/app/",10)&&len>=sizeof(suffix)-1&&!strcmp(dir+len-(sizeof(suffix)-1),suffix)&&pkg&&strchr(pkg+sizeof(needle)-1,'/')==dir+len-(sizeof(suffix)-1)&&(s.st_uid==0||s.st_uid==1000)&&s.st_uid!=getuid();
 #else
     return !strcmp(dir,PF_HOST_NATIVE_DIR)&&s.st_uid==getuid();
 #endif
@@ -65,14 +70,30 @@ static int read_output(int *fd,char *buf,size_t *used){
         return -1;
     }
 }
+static bool write_safe(int fd,const char *b,size_t n){
+    sigset_t set,old,pending;sigemptyset(&set);sigaddset(&set,SIGPIPE);
+    if(pthread_sigmask(SIG_BLOCK,&set,&old))return false;
+    bool was_pending=false;if(!sigpending(&pending))was_pending=sigismember(&pending,SIGPIPE)==1;
+    ssize_t rc=write(fd,b,n);int saved=errno;
+    if(rc<0&&saved==EPIPE&&!was_pending){struct timespec z={0,0};sigtimedwait(&set,NULL,&z);}
+    if(pthread_sigmask(SIG_SETMASK,&old,NULL))return false;
+    errno=saved;return rc==(ssize_t)n;
+}
 static void kill_reap(pid_t pid,int pidfd,int *status,bool *reaped){
     if(*reaped)return;
     /* Own exact unreaped child cannot have PID reused. Fallback only emergency
        cleanup after pidfd acquisition failed; never a success or continued run. */
     if(pidfd>=0){if(pidfd_send_signal(pidfd,SIGKILL,NULL,0)&&errno!=ESRCH){}}
     else if(pid>1){kill(pid,SIGKILL);}
-    pid_t w;do{w=waitpid(pid,status,0);}while(w<0&&errno==EINTR);
-    *reaped=w==pid;
+    int64_t end=now_ms()+2000;
+    while(now_ms()<end){
+        pid_t w=waitpid(pid,status,WNOHANG);
+        if(w==pid){*reaped=true;return;}
+        if(w<0&&errno!=EINTR)return;
+        struct timespec delay={0,10000000};nanosleep(&delay,NULL);
+    }
+    /* Caller must terminate isolated supervisor if exact reap cannot be proven;
+       never report normal or release it as a clean session. */
 }
 struct pf_result pf450_run(const char *dir,enum pf_mode mode,int guest,int data,int control,int timeout_ms,int notify_fd){
     struct pf_result r={.outcome=PF_BLOCKED,.status=-1,.pid=-1};
@@ -88,6 +109,14 @@ struct pf_result pf450_run(const char *dir,enum pf_mode mode,int guest,int data,
 #else
     if(ls.st_uid!=getuid())return r;
 #endif
+    int launcher_fd=open(launch,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if(launcher_fd<0)return r;
+    struct stat initial,after;char hash[65];
+    bool launcher_ok=!fstat(launcher_fd,&initial)&&initial.st_dev==ls.st_dev&&initial.st_ino==ls.st_ino&&
+        initial.st_mode==ls.st_mode&&initial.st_size==PF_LAUNCHER_SIZE&&!pf_hash_fd(launcher_fd,PF_LAUNCHER_SIZE,hash)&&!strcmp(hash,PF_LAUNCHER_SHA)&&
+        !fstat(launcher_fd,&after)&&initial.st_dev==after.st_dev&&initial.st_ino==after.st_ino&&initial.st_mode==after.st_mode;
+    if(close(launcher_fd))launcher_ok=false;
+    if(!launcher_ok)return r;
     char parent[32];snprintf(parent,sizeof(parent),"%ld",(long)getpid());
     const char *phase=mode==PF_VERSION?"--version":mode==PF_NX?"--pf450-fixed-nx":"--pf450-fixed-positive";
     char *args[]={launch,(char*)phase,parent,NULL};char *env[]={"LC_ALL=C",NULL};
@@ -133,11 +162,12 @@ struct pf_result pf450_run(const char *dir,enum pf_mode mode,int guest,int data,
         }
         if(out[0]>=0&&p[0].revents&&read_output(&out[0],stdout_buf,&used_out))goto done;
         if(err[0]>=0&&p[1].revents&&read_output(&err[0],stderr_buf,&used_err))goto done;
+        if(used_out+used_err>=CAP)goto done;
         if(!sent&&has_data&&mode!=PF_NX&&strstr(stdout_buf,"PF450_FD_GUEST_RX_AND_SMC_OK_42_43\n")){
             if(!map_check(pid,guest,data))goto done;
             r.maps=true;sent=true;
-            if(notify_fd>=0)dprintf(notify_fd,"PF450_SUPERVISOR_PAUSED pid=%ld\n",(long)pid);
-            if(mode!=PF_PAUSE){if(write(in[1],"y",1)!=1)goto done;close_fd(&in[1]);}
+            if(notify_fd>=0){char msg[80];int n=snprintf(msg,sizeof(msg),"PF450_SUPERVISOR_PAUSED pid=%ld\n",(long)pid);if(n<=0||n>=(int)sizeof(msg)||!write_safe(notify_fd,msg,(size_t)n))goto done;}
+            if(mode!=PF_PAUSE){if(!write_safe(in[1],"y",1))goto done;close_fd(&in[1]);}
         }
         if(!r.reaped){pid_t w=waitpid(pid,&r.status,WNOHANG);if(w==pid)r.reaped=true;else if(w<0&&errno!=EINTR)goto done;}
     }
@@ -149,6 +179,7 @@ struct pf_result pf450_run(const char *dir,enum pf_mode mode,int guest,int data,
 done:
     close_fd(&in[0]);close_fd(&in[1]);close_fd(&out[1]);close_fd(&err[1]);
     if(pid>0&&!r.reaped)kill_reap(pid,pidfd,&r.status,&r.reaped);
+    if(pid>0&&!r.reaped)r.outcome=PF_BLOCKED;
     /* Only a normal poll/drain path has r.eof true; cancelled/forced never
        masquerade as clean EOF even if exact child is successfully reaped. */
     close_fd(&out[0]);close_fd(&err[0]);close_fd(&pidfd);

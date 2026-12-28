@@ -84,7 +84,7 @@ static abi_long vc_map(abi_ulong a,abi_ulong n,int p,int f,abi_long fd,abi_long 
         if(scratch_mapped||a||n!=4096||p!=3||f!=MAP_SHARED||off)return -TARGET_EACCES;
         r=target_mmap(0,n,p,MAP_SHARED,5,0);
         if(r==-1)return get_errno(r);
-        scratch_start=r;scratch_mapped=true;map_budget+=n;return r;
+        scratch_start=r;scratch_mapped=true;map_budget+=n;fprintf(stderr,"PF450_DYN_SCRATCH_ADDR=0x%" PRIx64 "\\n",(uint64_t)r);return r;
     }
     if(f&~flags_ok||(f&MAP_PRIVATE)==0)return -TARGET_EACCES;
     if(f&MAP_ANONYMOUS){
@@ -104,6 +104,7 @@ static abi_long vc_map(abi_ulong a,abi_ulong n,int p,int f,abi_long fd,abi_long 
     size_t rest=size-off;if(rest>n)rest=n;
     memcpy(dst,bytes+off,rest);memset((uint8_t*)dst+rest,0,n-rest);unlock_user(dst,r,n);
     if(temp!=p&&target_mprotect(r,n,p)!=0)abort();
+    fprintf(stderr,"PF450_DYN_DSO_MAP=0x%" PRIx64 ":%" PRIu64 "\\n",(uint64_t)r,(uint64_t)n);
     map_budget+=n;return r;
 }
 static int vc_real(abi_long fd,bool write){
@@ -205,6 +206,13 @@ static abi_long pf450_dyn_dispatch(CPUArchState *env,int no,abi_long a,abi_long 
         int64_t base=c==SEEK_SET?0:c==SEEK_CUR?(int64_t)vc_offset(o):c==SEEK_END?(int64_t)n:-1;
         if(base<0||b>65536||b< -65536||base+b<0||base+b>65536)return -TARGET_EINVAL;
         vc_set(o,base+b);return base+b;
+    }
+    case TARGET_NR_getdents64:{
+        if(!o||o->id!=VC_DIR)return -TARGET_EBADF;
+        if(vc_offset(o))return 0;if(c<24)return -TARGET_EINVAL;
+        uint8_t dent[24]={0};uint64_t ino=0x4500+VC_DATA,off=1;uint16_t reclen=24;
+        memcpy(dent,&ino,8);memcpy(dent+8,&off,8);memcpy(dent+16,&reclen,2);dent[18]=8;memcpy(dent+19,"data",5);
+        if(!vc_putbytes(dent,b,sizeof(dent)))return -TARGET_EFAULT;vc_set(o,1);return 24;
     }
     case TARGET_NR_dup:return o?vc_handle(o):-TARGET_EBADF;
     case TARGET_NR_close:if(o){handles[a-VC_BASE]=NULL;o->refs--;return 0;}return -TARGET_EBADF;

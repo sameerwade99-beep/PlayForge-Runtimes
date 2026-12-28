@@ -183,4 +183,5 @@ jobs:
             ${{ runner.temp }}/pf450-host/guest.S
             ${{ runner.temp }}/pf450-host/guest
             ${{ runner.temp }}/pf450-host/fixture.bin
+            ${{ runner.temp }}/pf450-host/build/qemu-x86_64
           retention-days: 14

@@ -69,7 +69,7 @@ public final class ProbeService extends Service {
             String sentinel=getApplicationInfo().dataDir+"/cache/pf450-sentinel";
             int[] checks=NativeBridge.controls(sentinel);
             started(s,checks);
-            if(checks!=null&&checks.length==2&&(isolatedErr(checks[0])||checks[0]==OsConstants.ENOENT)&&isolatedErr(checks[1])){
+            if(PhaseGate.controls(checks)){
                 int mode=s.phase<Protocol.CANCEL_PHASE?s.phase:3;
                 int timeout=s.phase==Protocol.TIMEOUT?3500:(s.phase>=Protocol.CANCEL_PHASE?10000:15000);
                 result=NativeBridge.run(getApplicationInfo().nativeLibraryDir,mode,s.guest==null?-1:s.guest.getFd(),

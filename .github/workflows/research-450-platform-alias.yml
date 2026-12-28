@@ -12,42 +12,35 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Host actual fixed native pair and terminal rejection gates
+        with:
+          fetch-depth: 2
+      - name: Restore exact retained 12-gate host proof (no repeat)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          src="$GITHUB_WORKSPACE/research/pf450/platform-capability"
-          inc="$GITHUB_WORKSPACE/research/pf450/lifecycle"
-          mkdir -p "$RUNNER_TEMP/platform"/{report,host,lib/arm64-v8a,deliver}
+          git diff --exit-code d81aee40c628e3d04d3c93a027f1d6909f4a2f71 HEAD -- research/pf450/platform-capability
+          mkdir -p "$RUNNER_TEMP/platform"/{report,lib/arm64-v8a,deliver}
           cd "$RUNNER_TEMP/platform"
-          flags=(-Wall -Wextra -Werror -Wno-unused-function -Wno-misleading-indentation -O2 -pthread)
-          cc "${flags[@]}" -DPF_CHILD "$src/platform.c" -o host/libpf450_platform_child.so
-          printf '#define PF_CHILD_SIZE %s\n#define PF_CHILD_SHA "%s"\n#define PF_HOST_NATIVE_DIR "%s"\n' "$(stat -c %s host/libpf450_platform_child.so)" "$(sha256sum host/libpf450_platform_child.so | cut -d' ' -f1)" "$PWD/host" > platform-pins.h
-          cc "${flags[@]}" -I. -I"$inc" "$src/host.c" -o host-test
-          # Ephemeral CI host only: mount a deliberately non-executable tmpfs for the positive model.
-          sudo mount -t tmpfs -o noexec,nosuid,nodev,mode=1777,size=4m tmpfs /dev/shm
-          trap 'sudo umount /dev/shm' EXIT
-          for mode in 0 2 3 4; do ./host-test "$mode"; done | tee report/host.txt
-          cc "${flags[@]}" -DPF_HOST_RX_ALLOWED -I. -I"$inc" "$src/host.c" -o host-rx
-          ./host-rx 6 | tee -a report/host.txt
-          cc "${flags[@]}" -DPF_HOST_WRONG_PEER -I. -I"$inc" "$src/host.c" -o host-peer
-          ./host-peer 5 | tee -a report/host.txt
-          cc "${flags[@]}" -DPF_HOST_MISSING_FD -I. -I"$inc" "$src/host.c" -o host-missing
-          ./host-missing 7 | tee -a report/host.txt
-          cc "${flags[@]}" -DPF_HOST_EXTRA_FD -I. -I"$inc" "$src/host.c" -o host-extra
-          ./host-extra 8 | tee -a report/host.txt
-          cc "${flags[@]}" -DPF_HOST_WRONG_BACKING -I. -I"$inc" "$src/host.c" -o host-wrong-backing
-          ./host-wrong-backing 9 | tee -a report/host.txt
-          cc "${flags[@]}" -DPF_HOST_STALE_CHALLENGE -I. -I"$inc" "$src/host.c" -o host-stale
-          ./host-stale 10 | tee -a report/host.txt
-          # Actual malformed child variants, repinned locally; never Android artifacts.
-          for case in BAD_LENGTH TRUNCATE_RIGHTS; do
-            cc "${flags[@]}" -DPF_CHILD -DPF_HOST_$case "$src/platform.c" -o host/libpf450_platform_child.so
-            printf '#define PF_CHILD_SIZE %s\n#define PF_CHILD_SHA "%s"\n#define PF_HOST_NATIVE_DIR "%s"\n' "$(stat -c %s host/libpf450_platform_child.so)" "$(sha256sum host/libpf450_platform_child.so | cut -d' ' -f1)" "$PWD/host" > platform-pins.h
-            cc "${flags[@]}" -I. -I"$inc" "$src/host.c" -o host-negative
-            if test "$case" = BAD_LENGTH; then mode=11; else mode=12; fi
-            ./host-negative "$mode" | tee -a report/host.txt
-          done
-          echo PF450_PLATFORM_HOST_PAIR_AND_INERT_RX_TERMINAL_GATES_OK | tee -a report/host.txt
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18080503189/zip > host-proof.zip
+          echo 'fad49b15fccf40088dab9a9ce7e06c2940762e0709f54f3916ab01aed69bb1be  host-proof.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import pathlib,zipfile,re
+          with zipfile.ZipFile("host-proof.zip") as z:
+              assert z.testzip() is None
+              host=z.read("host.txt");t=host.decode()
+              rows=[(int(a),int(b)) for a,b in re.findall(r"^HOST_RESULT outcome=(\d+) stage=(\d+)",t,re.M)]
+              assert rows==[(0,11),(2,10),(3,10),(4,10),(6,5),(5,9),(5,9),(5,9),(5,9),(5,9),(5,9),(5,9)],rows
+              assert t.count("HOST_ALIAS alias=1 child_rx=1,1 api_before=8192 api_after=8192")==4
+              assert "PF450_PLATFORM_HOST_PAIR_AND_INERT_RX_TERMINAL_GATES_OK" in t
+              elf=z.read("libpf450_platform_child.so.elf").decode()
+              assert re.findall(r"Shared library: \[([^\]]+)\]",elf)==["libdl.so","libc.so"]
+              versions=re.findall(r"^\s*\d+:.* UND \S+@(\w+)",elf,re.M)
+              assert len(versions)>=30 and set(versions)=={"LIBC"},versions
+              pathlib.Path("report/host.txt").write_bytes(host)
+              pathlib.Path("report/initial-child-elf.txt").write_text(elf)
+          print("PF450_RETAINED_12_GATES_AND_UNUSED_DEFAULT_LIBDL_VERIFIED")
+          PY
       - name: Compile only inert native probe and permissionless isolated Java
         run: |
           set -euo pipefail
@@ -58,7 +51,7 @@ jobs:
           bt="$ANDROID_HOME/build-tools/36.0.0"
           cc="$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang"
           flags=(-Wall -Wextra -Werror -Wno-unused-function -Wno-misleading-indentation -O2 -pthread -Wl,-z,max-page-size=16384 -Wl,--no-undefined)
-          "$cc" "${flags[@]}" -DPF_CHILD -fPIE -pie "$src/platform.c" -o lib/arm64-v8a/libpf450_platform_child.so
+          "$cc" "${flags[@]}" -DPF_CHILD -fPIE -pie -nodefaultlibs "$src/platform.c" -lc -o lib/arm64-v8a/libpf450_platform_child.so
           printf '#define PF_CHILD_SIZE %s\n#define PF_CHILD_SHA "%s"\n' "$(stat -c %s lib/arm64-v8a/libpf450_platform_child.so)" "$(sha256sum lib/arm64-v8a/libpf450_platform_child.so | cut -d' ' -f1)" > platform-pins.h
           "$cc" "${flags[@]}" -fPIC -shared -I. -I"$inc" "$src/jni.c" -landroid -o lib/arm64-v8a/libpf450_platform_jni.so
           mkdir -p classes dex

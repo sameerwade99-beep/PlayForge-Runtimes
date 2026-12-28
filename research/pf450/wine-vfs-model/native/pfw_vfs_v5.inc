@@ -47,11 +47,11 @@ static int v5_connect(struct pfw_session*s,unsigned role,struct desc*d,uint32_t 
  unsigned ni=0,di=0,ix=0;while(ni<PFW_NODES_MAX&&s->n[ni].used)ni++;while(di<MAX_DESC&&s->d[di].used)di++;while(ix<PFW_V4_PIPE_MAX+PFW_V4_STREAM_MAX&&s->ipc[ix].used)ix++;
  if(ni==PFW_NODES_MAX||ix==PFW_V4_PIPE_MAX+PFW_V4_STREAM_MAX)return X_ENOSPC;if(di==MAX_DESC)return X_EMFILE;
  uint8_t*a=calloc(1,PFW_V4_QUEUE_BYTES),*b=calloc(1,PFW_V4_QUEUE_BYTES);if(!a||!b){free(a);free(b);return X_ENOMEM;}
- struct ipc_pair*p=&s->ipc[ix];p->used=p->stream=p->alive[0]=p->alive[1]=true;p->node[0]=d->node;p->node[1]=ni;p->q[0].buf=a;p->q[1].buf=b;
+ struct ipc_pair*p=&s->ipc[ix];p->used=p->stream=p->alive[0]=p->alive[1]=p->write_open[0]=p->write_open[1]=true;p->node[0]=d->node;p->node[1]=ni;p->q[0].buf=a;p->q[1].buf=b;
  s->queue_bytes+=2u*PFW_V4_QUEUE_BYTES;s->stream_count++;
  n->kind=PFW_VSTREAM_ENDPOINT;n->ipc=(uint16_t)ix;n->side=0;
  s->n[ni]=(struct node){.used=true,.kind=PFW_VSTREAM_ENDPOINT,.mode=0600,.id=s->serial++,.ipc=(uint16_t)ix,.side=1,.refs=1};
- s->d[di]=(struct desc){.used=true,.access=PFW_O_RDWR,.node=ni,.refs=1};s->pending[s->pending_count++]=di;return 0;
+ s->d[di]=(struct desc){.used=true,.access=PFW_O_RDWR,.node=ni,.refs=1,.gen=++s->desc_serial};s->pending[s->pending_count++]=di;return 0;
 }
 static int v5_accept(struct pfw_session*s,unsigned role,struct desc*d,uint8_t*out){
  if(role!=1||d->node!=s->listener||s->n[d->node].kind!=PFW_VLISTENER||!s->listening)return X_EACCES;
@@ -74,7 +74,7 @@ static bool v5_safe_right(struct pfw_session*s,struct node*sender,uint32_t di){
 static int v5_send(struct pfw_session*s,unsigned role,struct desc*d,const uint8_t*data,uint32_t count,uint32_t held,uint32_t*done){
  struct node*n=&s->n[d->node];if(n->kind!=PFW_VSTREAM_ENDPOINT)return X_EINVAL;
  struct ipc_pair*p=&s->ipc[n->ipc];unsigned dest=1u-n->side;*done=0;
- if(!count)return held==V5_NONE?0:X_EINVAL;if(!p->alive[dest])return X_EPIPE;
+ if(!count)return held==V5_NONE?0:X_EINVAL;if(!p->alive[dest]||(s->protocol==PFW_PROTOCOL_V6&&!p->write_open[n->side]))return X_EPIPE;
  struct node*peer=&s->n[p->node[dest]];struct fifo*q=&p->q[dest];uint32_t room=PFW_V4_QUEUE_BYTES-q->used;
  if(!room||(held!=V5_NONE&&room<count))return d->nonblock?X_EAGAIN:PFW_V4_WOULD_BLOCK;
  bool record=held!=V5_NONE||peer->passcred;int ci=-1;
@@ -89,7 +89,7 @@ static int v5_recv(struct pfw_session*s,unsigned role,struct desc*d,uint32_t cou
  uint32_t di=(uint32_t)(d-s->d);if(count>(recvmsg?PFW_V5_RECV_MAX:PFW_IO_MAX-20u)||cap>PFW_V5_CONTROL_MAX)return X_EINVAL;
  if(s->iotx[role].active||s->tx[role].active||io_pending(s,di))return PFW_V2_BUSY;
  struct ipc_pair*p=&s->ipc[n->ipc];struct fifo*q=&p->q[n->side];
- if(!q->used&&count&&p->alive[1u-n->side])return d->nonblock?X_EAGAIN:PFW_V4_WOULD_BLOCK;
+ if(!q->used&&count&&p->alive[1u-n->side]&&(s->protocol!=PFW_PROTOCOL_V6||p->write_open[1u-n->side]))return d->nonblock?X_EAGAIN:PFW_V4_WOULD_BLOCK;
  if(count>q->used)count=q->used;
  uint64_t mask=0,pos=q->read_pos,end=pos+count;
  int first=-1,right=-1;

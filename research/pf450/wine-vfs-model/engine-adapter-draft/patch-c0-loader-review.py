@@ -88,8 +88,7 @@ replace(p,
     /* Pack stays pinned for virtual library/data reads. */
     fixed_cache = NULL;
     if (ret == 0) {
-        fprintf(stderr, "PF450_DYN_HOST_GUEST_BASE=0x%" PRIxPTR "\\n",
-                (uintptr_t)guest_base);
+        fprintf(stderr, "PF450_C0_FIXED_MAIN_LOADED\\n");
     }""")
 assert "execfd" not in p.read_text()
 
@@ -275,9 +274,9 @@ replace(p,
 # Dynamic interpreter is exactly the signed immutable pack cache; no host path open.
 p=Path("linux-user/elfload.c")
 replace(p,"static void load_elf_interp(const char *filename, struct image_info *info,\n                            char bprm_buf[BPRM_BUF_SIZE])\n{\n    struct elfhdr ehdr;\n    ImageSource src;\n    int fd, retval;\n    Error *err = NULL;\n\n    fd = open(path(filename), O_RDONLY);\n    if (fd < 0) {\n        error_setg_file_open(&err, errno, filename);\n        error_report_err(err);\n        exit(-1);\n    }\n\n    retval = read(fd, bprm_buf, BPRM_BUF_SIZE);\n    if (retval < 0) {\n        error_setg_errno(&err, errno, \"Error reading file header\");\n        error_reportf_err(err, \"%s: \", filename);\n        exit(-1);\n    }\n\n    src.fd = fd;\n    src.cache = bprm_buf;\n    src.cache_size = retval;\n\n    load_elf_image(filename, &src, info, &ehdr, NULL);\n}","extern const uint8_t *pf450_dyn_image(int id,size_t *length);\nstatic void load_elf_interp(const char *filename, struct image_info *info,\n                            char bprm_buf[BPRM_BUF_SIZE])\n{\n    struct elfhdr ehdr;\n    size_t length = 0;\n    const uint8_t *cache = pf450_dyn_image(9,&length);\n    (void)bprm_buf;\n    if (strcmp(filename,\"/lib64/ld-linux-x86-64.so.2\") || !cache ||\n        length < BPRM_BUF_SIZE || length > UINT_MAX) {\n        fprintf(stderr,\"PF450_DYN_DENY_INTERPRETER\\n\");\n        exit(64);\n    }\n    ImageSource src = {.fd=-1,.cache=cache,.cache_size=length};\n    load_elf_image(filename,&src,info,&ehdr,NULL);\n    fprintf(stderr,\"PF450_DYN_PINNED_INTERPRETER_CACHE_LOADED\\n\");\n}")
-replace(p,"    load_elf_image(bprm->filename, &bprm->src, info, &ehdr, &elf_interpreter);","    load_elf_image(bprm->filename, &bprm->src, info, &ehdr, &elf_interpreter);\n    fprintf(stderr,\"PF450_DYN_MAIN_BIAS=0x%\" PRIx64 \"\\n\",(uint64_t)info->load_bias);")
+replace(p,"    load_elf_image(bprm->filename, &bprm->src, info, &ehdr, &elf_interpreter);","    load_elf_image(bprm->filename, &bprm->src, info, &ehdr, &elf_interpreter);\n    fprintf(stderr,\"PF450_C0_MAIN_LOAD_OK\\n\");")
 replace(p,'        load_elf_interp(elf_interpreter, &interp_info, bprm->buf);',
-          '        load_elf_interp(elf_interpreter, &interp_info, bprm->buf);\n        fprintf(stderr,"PF450_DYN_INTERP_BIAS=0x%" PRIx64 "\\n",(uint64_t)interp_info.load_bias);')
+          '        load_elf_interp(elf_interpreter, &interp_info, bprm->buf);\n        fprintf(stderr,"PF450_C0_INTERP_LOAD_OK\\n");')
 # All guest syscalls enter one explicit typed capability dispatcher.
 p=Path("linux-user/syscall.c")
 replace(p,"abi_long do_syscall(CPUArchState *cpu_env, int num, abi_long arg1,",

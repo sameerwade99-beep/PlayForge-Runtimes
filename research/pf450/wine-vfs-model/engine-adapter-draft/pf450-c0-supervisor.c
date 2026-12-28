@@ -149,6 +149,30 @@ bool c0_supervisor_reap_frozen(struct c0_supervisor*c,struct c0_supervisor_worke
  struct pollfd d={w->pidfd,POLLIN,0};if(poll(&d,1,2000)<=0||!(d.revents&POLLIN))return false;
  int st;pid_t pid;do{pid=waitpid(w->pid,&st,0);}while(pid<0&&errno==EINTR);
  if(pid!=w->pid)return false;w->reaped=true;
- if(close(w->channel.fd)||close(w->pidfd))return false;w->channel.fd=w->pidfd=-1;
+ int cherr=close(w->channel.fd),pderr=close(w->pidfd);w->channel.fd=w->pidfd=-1;if(cherr||pderr)return false;
  if(!WIFEXITED(st)||WEXITSTATUS(st)!=C0_EXIT_FROZEN)return false;c->old_reaped=true;return true;
+}
+
+/* Actual fixed credentialed actor dispatch. Supervisor poll owns deadline,
+ * exact PIDFD, cancellation and failure cleanup. No generic frame routing.
+ * V6 returns zero response only for the trusted deferred WAIT_RESUME. */
+bool c0_supervisor_step(struct c0_supervisor*c,struct c0_supervisor_worker*w){
+ if(!c||!w||w->frozen||!c0_worker_live(w)||!c0_channel_identity(w))return false;
+ uint8_t req[PFW_FRAME_MAX],resp[PFW_FRAME_MAX];size_t n=0,z=0;unsigned got=0,closed=0;
+ if(pfw_receive_packet(w->channel.fd,&w->channel.expected,req,sizeof(req),&n,&got,&closed)!=PFW_TRANSPORT_OK||got||closed||n<4)return false;
+ if(c0_u32(req)==C0_CONTROL_MAGIC){
+  if(!c0_supervisor_control(c,w,req,n,resp))return false;z=C0_CONTROL_BYTES;
+ }else if(c0_u32(req)==PFW_FRAME_MAGIC){
+  if(!w->ready||!w->channel.peer||n<PFW_HEADER_BYTES||c0_u16(req+4)!=PFW_PROTOCOL_V6||
+      !pfw_dispatch_frame(c->s,w->channel.peer,req,n,resp,sizeof(resp),&z))return false;
+  if(!z)return c0_u16(req+6)==PFW_V6_WAIT_RESUME;
+ }else return false;
+ return pfw_send_packet(w->channel.fd,resp,z);
+}
+bool c0_supervisor_ready(struct c0_supervisor*c,struct c0_supervisor_worker*w,uint64_t monotonic_ns){
+ if(!c||!w||!w->ready||w->frozen||!c0_worker_live(w)||!c0_channel_identity(w)||!w->channel.peer||
+    !pfw_v6_advance_time(c->s,monotonic_ns))return false;
+ uint8_t out[PFW_FRAME_MAX];size_t used=0;
+ if(!pfw_v6_collect_ready(c->s,w->channel.peer,out,sizeof(out),&used))return false;
+ return !used||pfw_send_packet(w->channel.fd,out,used);
 }

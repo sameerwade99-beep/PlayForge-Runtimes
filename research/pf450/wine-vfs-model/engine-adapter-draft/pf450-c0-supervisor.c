@@ -33,7 +33,7 @@ struct c0_supervisor_worker{
 };
 #include "pf450-c0-observer.inc"
 struct c0_supervisor{
- struct c0_observer observer;bool stop_sent;
+ struct c0_observer observer;bool stop_sent,server_listening,wrapper_started;
  struct pfw_session*s;
  struct c0_supervisor_worker worker[2];
  struct stat data[2];bool data_pinned;
@@ -202,6 +202,7 @@ bool c0_supervisor_step(struct c0_supervisor*c,struct c0_supervisor_worker*w){
   struct c0_obs_pre before=c0_obs_before(c->s,w->channel.peer,req,n);
   if(!pfw_dispatch_frame(c->s,w->channel.peer,req,n,resp,sizeof(resp),&z))return false;
   if(!z)return c0_u16(req+6)==PFW_V6_WAIT_RESUME;
+  if(w->role==2&&c0_u16(req+6)==PFW_V5_LISTEN&&z==40&&!c0_u32(resp+32)&&!c0_u32(resp+36))c->server_listening=true;
   if(!c0_obs_after(&c->observer,c->s,w->channel.peer,w->role==2,&before,req,n,resp,z))return false;
   if(c->observer.complete){
    /* Client CLOSE has committed; terminal replaces normal syscall reply,
@@ -372,11 +373,15 @@ struct c0_run_result c0_supervisor_run(const struct pfw_verified_catalogue*cat){
  struct sigaction old,ignore={.sa_handler=SIG_IGN};sigemptyset(&ignore.sa_mask);bool changed=false,good=false;
  if(sigaction(SIGPIPE,&ignore,&old))return result;changed=true;
  if(!pfw_c0_host_session_create(cat,&c.s))goto cleanup;
- if(!c0_supervisor_spawn_fixed(&c,2,&io[1])||!c0_supervisor_spawn_fixed(&c,1,&io[0]))goto cleanup;
+ if(!c0_supervisor_spawn_fixed(&c,2,&io[1]))goto cleanup;
  uint64_t start=c0_mono_ms();if(!start||start>UINT64_MAX-30000)goto cleanup;uint64_t deadline=start+30000;
  for(;;){
   uint64_t now=c0_mono_ms();if(!now||now>=deadline)goto cleanup;
   for(unsigned i=0;i<2;i++)if(!c0_drain_io(&io[i],counts[i],false))goto cleanup;
+  /* Source Wine server_connect() would fork a server if listener absent.
+   * Never expose that unsupported branch: wait for actual committed
+   * server LISTEN on the exact virtual channel before native wrapper. */
+  if(c.server_listening&&!c.wrapper_started){if(!c0_supervisor_spawn_fixed(&c,1,&io[0]))goto cleanup;c.wrapper_started=true;}
   if(c.worker[0].frozen){
    if(!c0_supervisor_reap_frozen(&c,&c.worker[0])||!c0_drain_io(&io[0],counts[0],true))goto cleanup;
    result.old_reaped=true;memset(counts[0],0,sizeof(counts[0]));

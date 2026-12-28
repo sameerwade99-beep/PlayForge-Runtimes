@@ -83,7 +83,7 @@ jobs:
               assert 0<len(v)<2_000_000
           Path("linux-user/pf450-fixed-pins.h").write_text("".join("#define PF450_%s_SIZE %d\n#define PF450_%s_SHA \"%s\"\n"%(name,len(v),name,hashlib.sha256(v).hexdigest()) for name,v in [("GUEST",g),("DATA",b)]))
           PY
-          cp "$GITHUB_WORKSPACE/research/pf450/fixed-fd-gate.inc" linux-user/
+          cp "$GITHUB_WORKSPACE/research/pf450/fixed-fd-gate.inc" linux-user/pf450-fixed-fd-gate.inc
           python3 - <<'PY'
           from pathlib import Path
           p=Path("linux-user/main.c")

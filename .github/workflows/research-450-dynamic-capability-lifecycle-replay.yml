@@ -1,0 +1,127 @@
+name: PF450 exact retained dynamic proof independent lifecycle replay (no build)
+on:
+  push:
+    branches: [research-450-dynamic-capability-host]
+    paths: ['.github/workflows/research-450-dynamic-capability-lifecycle-replay.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read back exact signed pack, successful engine and evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pf450-dynamic-lifecycle"
+          cd "$RUNNER_TEMP/pf450-dynamic-lifecycle"
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18055719078/zip > retained.zip
+          echo 'd46245978febb0fa75a63ffb6576b614d7484dc957f352dbd844c2541fabe5a8  retained.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import pathlib,zipfile
+          with zipfile.ZipFile('retained.zip') as z:
+              for n in z.namelist():
+                  if n.endswith('/'):continue
+                  p=pathlib.Path(n);assert not p.is_absolute() and '..' not in p.parts
+                  p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(z.read(n))
+          ev=pathlib.Path('report/evidence.txt').read_text()
+          assert ev.count('PF450_DYN_HOST_MAPS_ALL_GUEST_NX_SPLIT_WX_TYPED_FD_OK')==6 and ev.count('PF450_DYN_HOST_NEGATIVE')==6
+          for line in ["PF450_DYN_HOST_PAIR positive REAPED_AND_EOF [0, 0]","PF450_DYN_HOST_PAIR nx REAPED_AND_EOF [-11, 0]","PF450_DYN_HOST_PAIR cancel REAPED_AND_EOF [-9, -9]","PF450_DYN_HOST_COMPLETE_NO_ANDROID_NO_WINE_NO_FPS"]:assert line in ev
+          PY
+          echo 'ce115988aeded567e760c7d6ad469b8847f0bdfc257f157dab4088bdaf0d8f11  build/qemu-x86_64' | sha256sum -c -
+          sha256sum -c report/input-pins.sha256
+          sha256sum -c report/model.sha256
+          openssl cms -verify -binary -inform DER -in model.sig -content model-installed/base-resource.zip -CAfile model-cert.pem -purpose any -out /dev/null
+          sudo chown root:root model-installed model-installed/base-resource.zip
+          sudo chmod 0444 model-installed/base-resource.zip
+          sudo chmod 0555 model-installed
+          chmod 0755 build/qemu-x86_64
+          echo PF450_DYN_RETAINED_EXACT_ENGINE_PACK_SUCCESS_EVIDENCE_READBACK_OK_NO_REBUILD
+      - name: Replay actual pair and prove deadline, real supervisor death and foreign credential rejection
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-dynamic-lifecycle"
+          ulimit -c 0
+          python3 - "$GITHUB_WORKSPACE/research/pf450/dynamic-capability-host/host-proof.py" <<'PY' | tee report/lifecycle-replay.txt
+          import sys,pathlib
+          source=pathlib.Path(sys.argv[1]).read_text().split("run();run('nx');run('cancel')")[0]
+          marker="        write_all(slots[i][7],struct.pack('<9Q',*h)+data)"
+          assert source.count(marker)==1
+          source=source.replace(marker,"        if bad=='foreign_peer' and i==1:h[1]+=100000\n"+marker)
+          exec(compile(source,'host-proof-replay.py','exec'))
+          run()
+          ps,fd,st=spawn_pair('foreign_peer')
+          try:
+              pump(ps,10)
+              assert ps[1]['status']==50 and ps[0]['status']!=0 and all(b'CAPS_READY' not in p['stdout'] for p in ps),[(p['status'],p['stdout'],p['stderr']) for p in ps]
+              print('PF450_DYN_HOST_FOREIGN_PEER_CREDENTIAL_DENIED_BOTH_REAPED')
+          finally:destroy(ps);os.close(fd)
+          ps,fd,st=spawn_pair()
+          try:
+              pump(ps,20,True)
+              end=time.monotonic()+0.25
+              poll=select.poll()
+              for p in ps:poll.register(p['pidfd'],select.POLLIN)
+              while time.monotonic()<end:assert not poll.poll(20)
+              destroy(ps);assert all(p['status']==-9 for p in ps)
+              print('PF450_DYN_HOST_FIXED_DEADLINE_EXACT_PIDFD_CANCEL_REAP_OK')
+          finally:destroy(ps);os.close(fd)
+          # Separate true supervisor process; outer is subreaper solely for host proof.
+          ri,wi=pipe();supervisor=os.fork()
+          if supervisor==0:
+              os.close(ri)
+              try:
+                  ps,fd,st=spawn_pair();pump(ps,20,True)
+                  assert os.write(wi,struct.pack('<QQ',ps[0]['pid'],ps[1]['pid']))==16
+                  os.close(wi)
+                  while True:time.sleep(1)
+              except BaseException:os._exit(99)
+          os.close(wi);sfd=os.pidfd_open(supervisor);children=[];pfds=[]
+          try:
+              assert select.select([ri],[],[],20)[0],'supervisor not ready'
+              b=os.read(ri,16);assert len(b)==16
+              children=list(struct.unpack('<QQ',b));assert len(set(children))==2
+              for pid in children:
+                  status=pathlib.Path('/proc',str(pid),'status').read_text()
+                  assert re.search(r'^PPid:\s*'+str(supervisor)+r'$',status,re.M)
+                  pfds.append(os.pidfd_open(pid))
+              signal.pidfd_send_signal(sfd,signal.SIGKILL)
+              w,st=os.waitpid(supervisor,0);assert w==supervisor and os.waitstatus_to_exitcode(st)==-9
+              poll=select.poll()
+              for fd in pfds:poll.register(fd,select.POLLIN)
+              deadline=time.monotonic()+5;seen=set()
+              while len(seen)<2 and time.monotonic()<deadline:
+                  for fd,events in poll.poll(100):
+                      if events&(select.POLLIN|select.POLLHUP):seen.add(fd)
+              assert seen==set(pfds),'child survived supervisor death'
+              for pid in children:
+                  w,st=os.waitpid(pid,0);assert w==pid and os.waitstatus_to_exitcode(st)==-9
+              print('PF450_DYN_HOST_TRUE_SUPERVISOR_DEATH_BOTH_PDEATHSIG_PIDFD_REAP_OK')
+          finally:
+              safe_close(ri)
+              for fd in pfds:
+                  try:signal.pidfd_send_signal(fd,signal.SIGKILL)
+                  except ProcessLookupError:pass
+                  safe_close(fd)
+              try:signal.pidfd_send_signal(sfd,signal.SIGKILL)
+              except ProcessLookupError:pass
+              safe_close(sfd)
+              for pid in [supervisor,*children]:
+                  try:os.waitpid(pid,0)
+                  except ChildProcessError:pass
+          assert hashlib.sha256(bundle.read_bytes()).hexdigest()==orig
+          print('PF450_DYN_RETAINED_HOST_LIFECYCLE_REPLAY_COMPLETE_NO_ANDROID_WINE_FPS')
+          PY
+          grep -qx PF450_DYN_RETAINED_HOST_LIFECYCLE_REPLAY_COMPLETE_NO_ANDROID_WINE_FPS report/lifecycle-replay.txt
+          sha256sum -c report/input-pins.sha256
+          sha256sum -c report/model.sha256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pf450-dynamic-host-lifecycle-independent-report
+          path: ${{ runner.temp }}/pf450-dynamic-lifecycle/report/
+          retention-days: 14

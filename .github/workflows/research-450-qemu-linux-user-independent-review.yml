@@ -1,0 +1,106 @@
+name: PF450 independent quarantine review (no build/run)
+on:
+  push:
+    branches: [research-450-qemu-linux-user]
+    paths: ['.github/workflows/research-450-qemu-linux-user-independent-review.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Independently verify original retained artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18017260995/zip > candidate.zip
+          echo '9dffa3e959052e83fb463c37f5233515e637c59cb493c9efaf51047eb47b3c29  candidate.zip' | sha256sum -c -
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18016587409/zip > report.zip
+          echo 'b7ee8b7b33cdae6357dace9681af7282ba46610e2137787a229cdd7ce87ae08a  report.zip' | sha256sum -c -
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18014778064/zip > host.zip
+          echo 'a6e7809b052c836ddd4b50b1fd438ce1c0d1fd192774bbacbb5c5776d1d6a71e  host.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import hashlib, json, pathlib, re, stat, struct, subprocess, tarfile, zipfile
+          z=zipfile.ZipFile('candidate.zip')
+          names={'libplayforge_qemu_user_research.so','config-host.h','qemu-android-elf.txt','ndk.txt','qemu-dependency-versions.txt','qemu-portability.txt','build-recipe.yml','manifest.json','corresponding-source.tar.xz','SHA256SUMS'}
+          assert set(z.namelist())==names and len(z.infolist())==len(names),z.namelist()
+          p=pathlib.Path('review-candidate')
+          p.mkdir()
+          for a in z.infolist():
+              assert stat.S_IFMT(a.external_attr>>16) in (0,stat.S_IFREG) and 0<a.file_size<250_000_000
+              with z.open(a) as src,(p/a.filename).open('wb') as dst:
+                  import shutil
+                  shutil.copyfileobj(src,dst)
+          expected={'libplayforge_qemu_user_research.so','corresponding-source.tar.xz','build-recipe.yml','manifest.json'}
+          for line in (p/'SHA256SUMS').read_text().splitlines():
+              digest,name=line.split()
+              assert name in expected
+              expected.remove(name)
+              assert hashlib.file_digest((p/name).open('rb'),'sha256').hexdigest()==digest
+          assert not expected
+          m=json.loads((p/'manifest.json').read_text())
+          assert m=={'scope':'research ELF only; not run on Android; not an installable APK','qemu':'11.1.4','abi':'arm64-v8a','ndk_api':34,'interpreter_only':False,'android_policy_changed':False,'linux_user_research_only':True,'split_wx_required':True,'no_jit_temp_file_fallback':True,'guest_execution':False,'build_commit':'35890589d06c01808c4227741890f376ae0f7889','build_run':'52211764699','file':'libplayforge_qemu_user_research.so','bytes':13928624,'sha256':'ff184cc1557a67bcc1412b6817aae31a96605e8859ceab41abef46df7541b068','dt_needed':['libc.so','libm.so']},m
+          b=p/m['file']
+          assert b.stat().st_size==m['bytes']
+          assert hashlib.file_digest(b.open('rb'),'sha256').hexdigest()==m['sha256']
+          text=subprocess.check_output(['readelf','-W','-h','-l','-d',str(b)],text=True)
+          assert '/system/bin/linker64' in text
+          assert sorted(re.findall(r'Shared library: \[([^\]]+)\]',text))==m['dt_needed']
+          assert not re.search(r'\b(RPATH|RUNPATH|TEXTREL)\b',text)
+          with b.open('rb') as e:
+              h=e.read(64); assert h[:6]==b'\x7fELF\x02\x01'
+              assert struct.unpack_from('<HH',h,16)==(3,183)
+              off=struct.unpack_from('<Q',h,32)[0]
+              size,count=struct.unpack_from('<HH',h,54)
+              assert size==56 and 0<count<256
+              stack=loads=interp=0
+              for i in range(count):
+                  e.seek(off+i*size)
+                  typ,flags,o,v,pa,fs,ms,a=struct.unpack('<IIQQQQQQ',e.read(56))
+                  if typ==1:
+                      loads+=1
+                      assert flags&3!=3 and a>=16384 and a&(a-1)==0 and o%a==v%a and o+fs<=b.stat().st_size and fs<=ms
+                  elif typ==0x6474e551:
+                      stack+=1
+                      assert flags&1==0
+                  elif typ==3:
+                      interp+=1; e.seek(o); assert e.read(fs)==b'/system/bin/linker64\x00'
+              assert stack==interp==1 and loads>=2
+          assert (p/'build-recipe.yml').read_bytes()==subprocess.check_output(['git','show','35890589d06c01808c4227741890f376ae0f7889:.github/workflows/research-450-qemu-linux-user-bionic-native-headers.yml'])
+          print('PF450_INDEPENDENT_ARCHIVE_MANIFEST_ELF_16K_WX_DEPENDENCY_RECIPE_OK')
+          wanted={'qemu-11.1.4/'+x for x in ['VERSION','COPYING','linux-user/mmap.c','linux-user/main.c','tcg/region.c','linux-user/syscall_defs.h','linux-user/signal.c','linux-user/syscall.c','meson.build','util/oslib-posix.c']}
+          wanted|={'libffi/LICENSE','glib-source/COPYING'}
+          selected={}
+          with tarfile.open(p/'corresponding-source.tar.xz','r|xz') as t:
+              for mem in t:
+                  if mem.name in wanted:
+                      assert mem.isfile() and mem.name not in selected and mem.size<1_000_000
+                      selected[mem.name]=t.extractfile(mem).read()
+          assert set(selected)==wanted,(wanted-set(selected))
+          q=lambda x:selected['qemu-11.1.4/'+x]
+          assert q('VERSION').strip()==b'11.1.4'
+          blob=q('linux-user/mmap.c')
+          assert hashlib.sha1(b'blob '+str(len(blob)).encode()+b'\x00'+blob).hexdigest()=='cc0c2ee6c2770f5d26c64c834a696b1796e251cf'
+          assert b'object_property_set_bool(OBJECT(accel), "split-wx",' in q('linux-user/main.c')
+          assert b'qemu_memfd_create("tcg-jit", size, false, 0, 0, errp)' in q('tcg/region.c')
+          assert b'qemu_memfd_alloc("tcg-jit"' not in q('tcg/region.c')
+          assert b'pf450_reserved_padding' in q('linux-user/syscall_defs.h')
+          assert b'pf450_sigorset' in q('linux-user/signal.c')
+          print('PF450_INDEPENDENT_CORRESPONDING_SOURCE_PINNED_GUEST_MMAP_AND_JIT_POLICY_OK')
+          with zipfile.ZipFile('host.zip') as h:
+              names=h.namelist()
+              print('Original host proof entries:',names)
+              reports=[x for x in names if x.endswith('/evidence.txt') or x=='evidence.txt']
+              assert len(reports)==1
+              ev=h.read(reports[0]).decode()
+              for flag in ['PF450_HOST_GUEST_RX_SMC_NX_OK','PF450_HOST_GUEST_FILE_DATA_ONLY_AND_SPLIT_WX_OK','PF450_HOST_SOURCE_UNCHANGED_OK']:
+                  assert flag in ev,flag
+          print('PF450_INDEPENDENT_HOST_EVIDENCE_OK_NOT_ANDROID')
+          PY
+          echo PF450_INDEPENDENT_STATIC_REVIEW_COMPLETE_NO_ANDROID_OR_WINE_RUN

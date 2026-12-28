@@ -86,13 +86,66 @@ static abi_long c0_brk(uint64_t request){
  c0_charge(new-old);abi_long result=target_mmap(old,new-old,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
  if(result==-1)return target_brk;if(result!=(abi_long)old)pf450_c0_stop("BRK_IDENTITY");target_brk=request;return target_brk;
 }
+static abi_long c0_vfs_writev(abi_long fd,uint64_t addr,abi_long count){
+ const uint8_t*t=c0_fd(fd);if(!t)return -TARGET_EBADF;int cnt;if(!c0_x86_int(count,&cnt)||cnt<=0||cnt>6)pf450_c0_stop("WRITEV_COUNT");
+ uint8_t vec[6*16];if(!c0_guest_copy_in(addr,vec,(size_t)cnt*16))return -TARGET_EFAULT;
+ size_t total=0;for(int i=0;i<cnt;i++){uint64_t n=c0_u64(vec+16*i+8);if(n>PFW_IO_MAX-total)pf450_c0_stop("WRITEV_LIMIT");total+=n;}
+ size_t prefix=18+4u*cnt;uint8_t*r=g_malloc(prefix+total),out[4];memcpy(r,t,16);c0_p16(r+16,cnt);size_t at=prefix;
+ for(int i=0;i<cnt;i++){uint64_t n=c0_u64(vec+16*i+8);c0_p32(r+18+4*i,n);if(!c0_guest_copy_in(c0_u64(vec+16*i),r+at,n)){g_free(r);return -TARGET_EFAULT;}at+=n;}
+ size_t z;uint32_t e=c0_ipc_rpc(PFW_V6_WRITEV,r,prefix+total,out,4,&z,PFW_V6_OUT);g_free(r);
+ if(e)return -(abi_long)e;if(z!=4||c0_u32(out)>total)pf450_c0_stop("WRITEV_REPLY");return c0_u32(out);
+}
+static abi_long c0_vfs_write_typed(abi_long fd,uint64_t addr,uint64_t count){
+ const uint8_t*t=c0_fd(fd);if(!t)return -TARGET_EBADF;if(count>PFW_IO_MAX)pf450_c0_stop("WRITE_LIMIT");
+ uint8_t*r=g_malloc(20+count),out[4];memcpy(r,t,16);c0_p32(r+16,count);
+ if(!c0_guest_copy_in(addr,r+20,count)){g_free(r);return -TARGET_EFAULT;}
+ size_t n;uint32_t e=c0_ipc_rpc(PFW_WRITE,r,20+count,out,4,&n,PFW_V6_OUT);g_free(r);
+ if(e)return -(abi_long)e;if(n!=4||c0_u32(out)>count)pf450_c0_stop("WRITE_REPLY");return c0_u32(out);
+}
+static abi_long c0_vfs_fcntl(abi_long fd,abi_long cmd,abi_long value){
+ const uint8_t*t=c0_fd(fd);if(!t)return -TARGET_EBADF;
+ unsigned op;bool set;
+ if(cmd==1){op=PFW_V2_GET_FD_FLAGS;set=false;}else if(cmd==2){op=PFW_V2_SET_FD_FLAGS;set=true;}
+ else if(cmd==3){op=PFW_V2_GET_STATUS;set=false;}else if(cmd==4){op=PFW_V2_SET_STATUS;set=true;}
+ else if(cmd==6||cmd==7){
+  uint8_t flock[32],r[36]={0};if(!c0_guest_copy_in(value,flock,sizeof(flock)))return -TARGET_EFAULT;
+  if(c0_u16(flock)!=1||c0_u16(flock+2)||c0_u64(flock+8)||c0_u64(flock+16)!=1)pf450_c0_stop("LOCK_UNTRACED_SHAPE");
+  memcpy(r,t,16);c0_p16(r+16,1);c0_p64(r+28,1);size_t n;uint32_t er=pf450_c0_rpc(PFW_V6_LOCK_SET,r,36,NULL,0,&n);
+  if(n||er>4095)pf450_c0_stop("LOCK_INTERNAL_STATUS");
+  if(er!=TARGET_EAGAIN||cmd==6)return -(abi_long)er;
+  uint8_t q[44]={0},ticket[16];memcpy(q,t,16);c0_p16(q+16,PFW_V6_WAIT_LOCK);c0_p64(q+28,UINT64_MAX);
+  if(pf450_c0_rpc(PFW_V6_WAIT_ARM,q,44,ticket,16,&n)||n!=16||c0_zero(ticket,16))pf450_c0_stop("LOCK_WAIT_ARM");
+  er=pf450_c0_rpc(PFW_V6_WAIT_RESUME,ticket,16,NULL,0,&n);if(n||er>4095)pf450_c0_stop("LOCK_WAIT_RESUME");return -(abi_long)er;
+ }else pf450_c0_stop("FCNTL_UNTRACED");
+ uint8_t r[20],out[4];size_t n;memcpy(r,t,16);if(set)c0_p32(r+16,value);
+ uint32_t er=c0_vfs_rpc(op,r,set?20:16,set?NULL:out,set?0:4,&n);
+ if(er)return -(abi_long)er;if(n!=(set?0u:4u))pf450_c0_stop("FCNTL_REPLY");return set?0:c0_u32(out);
+}
+static abi_long c0_vfs_umask(abi_long mode){
+ if((uint64_t)mode>0777u)return -TARGET_EINVAL;uint8_t q[4],r[4];size_t n;c0_p32(q,mode);
+ uint32_t e=c0_vfs_rpc(PFW_V3_UMASK,q,4,r,4,&n);if(e)return -(abi_long)e;if(n!=4||c0_u32(r)>0777)pf450_c0_stop("UMASK_REPLY");return c0_u32(r);
+}
+static abi_long c0_vfs_dents(abi_long fd,uint64_t a,uint64_t cap){
+ const uint8_t*t=c0_fd(fd);if(!t)return -TARGET_EBADF;if(cap>PFW_V2_DENTS_DATA_MAX)pf450_c0_stop("DENTS_SIZE");
+ uint8_t r[20],*out=g_malloc(20+cap);size_t n;memcpy(r,t,16);c0_p32(r+16,cap);
+ uint32_t e=c0_vfs_rpc(PFW_V2_DENTS_PREPARE,r,20,out,20+cap,&n);if(e){g_free(out);return -(abi_long)e;}
+ if(n<20||c0_zero(out,16)||c0_u32(out+16)!=n-20||n-20>cap)pf450_c0_stop("DENTS_REPLY");
+ size_t got=n-20;void*dst=got?c0_guest_copy_out_lock(a,got):NULL;
+ if(got&&!dst){if(c0_vfs_rpc(PFW_V2_DENTS_ABORT,out,16,NULL,0,&n)||n)pf450_c0_stop("DENTS_ABORT");g_free(out);return -TARGET_EFAULT;}
+ if(c0_vfs_rpc(PFW_V2_DENTS_COMMIT,out,16,NULL,0,&n)||n)pf450_c0_stop("DENTS_COMMIT");
+ if(got){memcpy(dst,out+20,got);unlock_user(dst,a,got);}g_free(out);return got;
+}
 static abi_long c0_dispatch(CPUArchState*env,int num,abi_long a,abi_long b,abi_long c,abi_long d,abi_long e,abi_long f,abi_long g,abi_long h){
  (void)g;(void)h;switch(num){
  case TARGET_NR_open:return c0_vfs_open(-100,a,b,c);
  case TARGET_NR_openat:return c0_vfs_open(a,b,c,d);
  case TARGET_NR_close:return c0_vfs_close(a);
  case TARGET_NR_read:return c0_ipc_read(a,b,c);
- case TARGET_NR_write:return c0_vfs_write(a,b,c);
+ case TARGET_NR_write:return c0_vfs_write_typed(a,b,c);
+ case TARGET_NR_writev:return c0_vfs_writev(a,b,c);
+ case TARGET_NR_fcntl:return c0_vfs_fcntl(a,b,c);
+ case TARGET_NR_umask:return c0_vfs_umask(a);
+ case TARGET_NR_getdents64:return c0_vfs_dents(a,b,c);
  case TARGET_NR_pread64:return c0_vfs_positional(a,b,c,d,false);
  case TARGET_NR_pwrite64:return c0_vfs_positional(a,b,c,d,true);
  case TARGET_NR_lseek:return c0_vfs_lseek(a,b,c);

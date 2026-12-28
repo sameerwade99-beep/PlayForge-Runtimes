@@ -39,7 +39,8 @@ static bool inventory(bool guest){
         if(fstat((int)n,&st)||(n<=2&&!S_ISFIFO(st.st_mode))||(n>2&&!S_ISREG(st.st_mode))){ok=false;break;}
         errno=0;
     }
-    if(errno||closedir(d))ok=false;
+    if(errno)ok=false;
+    if(closedir(d))ok=false;
     return ok&&seen==((1u<<(max+1))-1);
 }
 int main(int argc,char **argv,char **env){
@@ -63,6 +64,9 @@ int main(int argc,char **argv,char **env){
     const char suffix[]="/lib/arm64";
     size_t len=strlen(path);
     if(strncmp(path,"/data/app/",10)||len<sizeof(suffix)-1||strcmp(path+len-(sizeof(suffix)-1),suffix))return deny("NATIVE_DIR");
+    const char needle[]="/com.playforge.pf450.research-";
+    const char *pkg=strstr(path,needle);
+    if(!pkg||strchr(pkg+sizeof(needle)-1,'/')!=path+len-(sizeof(suffix)-1))return deny("PACKAGE_IDENTITY");
 #else
     if(strcmp(path,PF_HOST_NATIVE_DIR))return deny("NATIVE_DIR");
 #endif

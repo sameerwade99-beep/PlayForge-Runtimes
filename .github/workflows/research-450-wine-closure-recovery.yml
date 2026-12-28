@@ -1,0 +1,39 @@
+name: PF450 exact original Ubuntu Wine guest closure acquisition (no install or build)
+on:
+  push:
+    branches: [research-450-wine-vfs-model]
+    paths: ['.github/workflows/research-450-wine-closure-recovery.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  closure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore exact retained interpreter and verify source identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pf450-closure"
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18055719078/zip > "$RUNNER_TEMP/pf450-dynamic.zip"
+          echo 'd46245978febb0fa75a63ffb6576b614d7484dc957f352dbd844c2541fabe5a8  '"$RUNNER_TEMP/pf450-dynamic.zip" | sha256sum -c -
+          test -f /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          command -v gpgv
+          command -v dpkg-deb
+      - name: Authenticate original package from signed snapshot, read eight ELF members and four original fixtures
+        run: |
+          set -euo pipefail
+          src="$GITHUB_WORKSPACE/research/pf450/wine-vfs-model"
+          python3 "$src/recover_closure.py" "$RUNNER_TEMP/pf450-closure" "$src/trace-closure-pins.json" "$RUNNER_TEMP/pf450-dynamic.zip"
+          (cd "$RUNNER_TEMP/pf450-closure"; sha256sum -c closure-manifest.sha256)
+      - name: Retain exact authenticated public package and read-only verified closure data
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pf450-authenticated-original-wine-guest-closure-data
+          path: ${{ runner.temp }}/pf450-closure/
+          if-no-files-found: error
+          retention-days: 14

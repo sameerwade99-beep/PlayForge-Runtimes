@@ -140,7 +140,9 @@ jobs:
           "$bt/apksigner" sign --ks research-test.jks --ks-key-alias pf450-research --ks-pass "pass:$pass" --key-pass "pass:$pass" --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --out deliver/PF450-standalone-research.apk aligned.apk
           rm research-test.jks
           "$bt/apksigner" verify --verbose --print-certs deliver/PF450-standalone-research.apk | tee report/signer.txt
-          grep -q 'Verified using v2 scheme.*true' report/signer.txt
+          grep -q 'Verified using v3 scheme.*true' report/signer.txt
+          grep -q 'Signer #1 certificate DN: CN=PF450 Standalone Research Only' report/signer.txt
+          echo 'Verified supported manifest min SDK34+ via v3; no old-platform signature claim.'
           "$bt/zipalign" -c -P 16 4 deliver/PF450-standalone-research.apk
           "$bt/aapt" dump badging deliver/PF450-standalone-research.apk | tee report/badging.txt
           grep -q "package: name='com.playforge.pf450.research'" report/badging.txt

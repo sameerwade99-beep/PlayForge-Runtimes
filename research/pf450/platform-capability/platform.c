@@ -200,8 +200,8 @@ struct result platform_run(const char *dir,int control,bool pause,int timeout,ob
 #if !defined(__ANDROID__) && defined(PF_HOST_WRONG_PEER)
     h[1].pid=getpid();
 #endif
-    if(!wr(in[0][1],&h[0],sizeof(h[0]))||!wr(in[1][1],&h[1],sizeof(h[1]))){r.error=errno;goto done;}
     r.stage=ST_READY;char ready[2][sizeof(struct fd_telemetry)+1]={{0},{0}};size_t got[2]={0,0};bool sent=false,denied=false;int64_t drain_deadline=0;
+    if(!wr(in[0][1],&h[0],sizeof(h[0]))||!wr(in[1][1],&h[1],sizeof(h[1]))){r.error=errno;denied=true;drain_deadline=now()+300;}
     for(;;){
         int64_t t=now();if(t<0||t>=deadline){r.outcome=denied?BLOCKED:TIMEOUT;goto done;}if(denied&&t>=drain_deadline){r.error=EPROTO;goto done;}
         struct pollfd p[3]={{control,POLLIN,0},{out[0][0],POLLIN,0},{out[1][0],POLLIN,0}};

@@ -1,0 +1,145 @@
+/* Source-only C0 exact target x86-64 dispatch. Do NOT hook into engine until
+ * complete trace coverage and reviewed supervisor terminal observer.
+ * Default is terminal, never stock do_syscall1 or generic host forwarding. */
+#include "pf450-c0-control.h"
+#include "pf450-c0-vm.inc"
+#include "pf450-c0-vfs.inc"
+#include "pf450-c0-ipc.inc"
+#include "pf450-c0-exec.inc"
+static abi_long c0_vfs_positional(abi_long fd,uint64_t a,uint64_t count,abi_long off,bool write_op){
+ const uint8_t*t=c0_fd(fd);if(!t)return -TARGET_EBADF;if(off<0)return -TARGET_EINVAL;
+ if(count>PFW_IO_MAX)pf450_c0_stop("POSITIONAL_SIZE");
+ uint8_t meta[PFW_META_BYTES];size_t n;uint32_t e=c0_vfs_rpc(PFW_FSTAT,t,16,meta,sizeof(meta),&n);
+ if(e)return -(abi_long)e;if(n!=sizeof(meta))pf450_c0_stop("POSITIONAL_META");
+ uint16_t kind=c0_u16(meta+28);
+ if(!write_op&&(kind==PFW_RUNTIME||kind==PFW_PINNED_GLIBC||kind==PFW_PINNED_SYSTEM_DATA||kind==PFW_FIXED_PE))
+  return c0_vfs_bulk(fd,a,count,true,off);
+ if(kind!=PFW_PREFIX)pf450_c0_stop("POSITIONAL_KIND");
+ uint8_t*q=g_malloc(28+(write_op?count:0));memcpy(q,t,16);c0_p64(q+16,off);c0_p32(q+24,count);
+ if(write_op){
+  if(!c0_guest_copy_in(a,q+28,count)){g_free(q);return -TARGET_EFAULT;}
+  uint8_t out[4];e=c0_vfs_rpc(PFW_PWRITE,q,28+count,out,4,&n);g_free(q);
+  if(e)return -(abi_long)e;if(n!=4||c0_u32(out)>count)pf450_c0_stop("PWRITE_REPLY");return c0_u32(out);
+ }
+ void*dst=count?c0_guest_copy_out_lock(a,count):NULL;
+ if(count&&!dst){g_free(q);return -TARGET_EFAULT;}
+ uint8_t*out=g_malloc(count?count:1);e=c0_vfs_rpc(PFW_PREAD,q,28,out,count,&n);g_free(q);
+ if(e){if(dst)unlock_user(dst,a,0);g_free(out);return -(abi_long)e;}
+ if(n>count)pf450_c0_stop("PREAD_REPLY");if(n)memcpy(dst,out,n);if(dst)unlock_user(dst,a,n);g_free(out);return n;
+}
+static abi_long c0_vfs_truncate(abi_long fd,abi_long len){
+ const uint8_t*t=c0_fd(fd);if(!t)return -TARGET_EBADF;if(len<0)return -TARGET_EINVAL;
+ uint8_t r[24];size_t n;memcpy(r,t,16);c0_p64(r+16,len);uint32_t e=c0_vfs_rpc(PFW_FTRUNCATE,r,24,NULL,0,&n);
+ if(n)pf450_c0_stop("TRUNCATE_REPLY");return -(abi_long)e;
+}
+static abi_long c0_vfs_pathop(unsigned op,abi_long dir,uint64_t path,uint32_t mode,uint32_t flags){
+ unsigned at=op==PFW_V3_ACCESS?24:op==PFW_V3_MKDIR_MODE||op==PFW_V3_CHMOD_MODE?20:16;
+ uint8_t r[26+PFW_PATH_MAX];size_t n,z;int e=c0_path(path,r+at,&z);if(e)return -e;
+ e=c0_path_dir(r,dir,r+at);if(e)return -e;if(at>=20)c0_p32(r+16,mode);if(at==24)c0_p32(r+20,flags);
+ e=c0_vfs_rpc(op,r,at+z,NULL,0,&n);if(n)pf450_c0_stop("PATHOP_REPLY");return -e;
+}
+static abi_long c0_vfs_readlink(abi_long dir,uint64_t path,uint64_t addr,uint64_t cap){
+ if(!cap)return -TARGET_EINVAL;
+ uint8_t r[18+PFW_PATH_MAX],out[PFW_PATH_MAX];size_t z,n;int e=c0_path(path,r+16,&z);if(e)return -e;
+ e=c0_path_dir(r,dir,r+16);if(e)return -e;e=c0_vfs_rpc(PFW_READLINKAT,r,16+z,out,sizeof(out),&n);
+ if(e)return -e;if(!n||n>sizeof(out)||memchr(out,0,n))pf450_c0_stop("READLINK_REPLY");
+ n=MIN(n,cap);return c0_guest_copy_out(addr,out,n)?(abi_long)n:-TARGET_EFAULT;
+}
+static abi_long c0_vfs_getcwd(uint64_t addr,uint64_t cap){
+ uint8_t out[PFW_PATH_MAX+1];size_t n;uint32_t e=c0_vfs_rpc(PFW_V2_CWD_GET,NULL,0,out,sizeof(out),&n);
+ if(e)return -(abi_long)e;if(n<2||n>sizeof(out)||out[0]!='/'||out[n-1]||memchr(out,0,n-1))pf450_c0_stop("CWD_REPLY");
+ if(n>cap)return -TARGET_ERANGE;return c0_guest_copy_out(addr,out,n)?(abi_long)n:-TARGET_EFAULT;
+}
+static abi_long c0_vfs_newstat(abi_long dir,uint64_t path,uint64_t out,abi_long flags){
+ if(flags!=0&&flags!=0x100&&flags!=0x1000)pf450_c0_stop("STATAT_FLAGS");
+ uint8_t first;if(!c0_guest_copy_in(path,&first,1))return -TARGET_EFAULT;
+ if(!first&&flags==0x1000)return c0_vfs_stat(dir,out);
+ if(flags==0x1000)pf450_c0_stop("STATAT_EMPTY_ONLY");
+ return c0_vfs_statat(dir,path,out,flags!=0x100);
+}
+static abi_long c0_vfs_statfs(abi_long fd,uint64_t addr){
+ const uint8_t*t=c0_fd(fd);if(!t)return -TARGET_EBADF;
+ uint8_t out[PFW_V3_STATFS_BYTES];size_t n;uint32_t e=c0_vfs_rpc(PFW_V3_FSTATFS,t,16,out,sizeof(out),&n);
+ if(e)return -(abi_long)e;if(n!=sizeof(out)||c0_u64(out)!=PFW_V3_FS_TYPE)pf450_c0_stop("STATFS_REPLY");
+ return c0_guest_copy_out(addr,out,n)?0:-TARGET_EFAULT;
+}
+static abi_long c0_vfs_mmap(uint64_t addr,uint64_t len,unsigned prot,unsigned flags,abi_long fd,uint64_t off){
+ int f;if(!c0_x86_int(fd,&f))return -TARGET_EBADF;
+ if(flags&XMAP_ANON)return c0_anon_map(addr,len,prot,flags,f,off);
+ const uint8_t*t=c0_fd(fd);if(!t)return -TARGET_EBADF;uint8_t m[PFW_META_BYTES];size_t n;
+ uint32_t e=c0_vfs_rpc(PFW_FSTAT,t,16,m,sizeof(m),&n);if(e)return -(abi_long)e;if(n!=sizeof(m))pf450_c0_stop("MMAP_META");
+ uint64_t id=c0_u64(m),size=c0_u64(m+8);unsigned kind=c0_u16(m+28),linked=c0_u16(m+30);
+ if(kind==PFW_RUNTIME||kind==PFW_PINNED_GLIBC){
+  size_t actual=0;if(id>UINT_MAX||!pf450_dyn_image((int)id,&actual)||actual!=size||!linked)pf450_c0_stop("MMAP_UNPINNED_IMAGE");
+  return c0_signed_map(addr,len,prot,flags,(unsigned)id,off);
+ }
+ if(kind!=PFW_PREFIX||c0_role!=2||linked)pf450_c0_stop("MMAP_NONFIXED_DATA");
+ if(prot&4u)return c0_probe_rx(t,len,prot,flags,off);
+ if(size!=len)pf450_c0_stop("MMAP_SECTION_SIZE");return c0_shared_map(t,id,addr,len,prot,flags,off);
+}
+static abi_long c0_brk(uint64_t request){
+ if(!request||request<initial_target_brk)return target_brk;uint64_t old,new;
+ if(!c0_round(target_brk,&old)||!c0_round(request,&new)||new<initial_target_brk||new-initial_target_brk>16u*1024u*1024u)return target_brk;
+ if(new==old){target_brk=request;return target_brk;}
+ if(new<old){if(!c0_vm_range(new,old-new)||target_munmap(new,old-new))pf450_c0_stop("BRK_UNMAP");target_brk=request;return target_brk;}
+ if(!c0_vm_range(old,new-old)||!page_check_range_empty(old,new-1))return target_brk;
+ c0_charge(new-old);abi_long result=target_mmap(old,new-old,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
+ if(result==-1)return target_brk;if(result!=(abi_long)old)pf450_c0_stop("BRK_IDENTITY");target_brk=request;return target_brk;
+}
+static abi_long c0_dispatch(CPUArchState*env,int num,abi_long a,abi_long b,abi_long c,abi_long d,abi_long e,abi_long f,abi_long g,abi_long h){
+ (void)g;(void)h;switch(num){
+ case TARGET_NR_open:return c0_vfs_open(-100,a,b,c);
+ case TARGET_NR_openat:return c0_vfs_open(a,b,c,d);
+ case TARGET_NR_close:return c0_vfs_close(a);
+ case TARGET_NR_read:return c0_ipc_read(a,b,c);
+ case TARGET_NR_write:return c0_vfs_write(a,b,c);
+ case TARGET_NR_pread64:return c0_vfs_positional(a,b,c,d,false);
+ case TARGET_NR_pwrite64:return c0_vfs_positional(a,b,c,d,true);
+ case TARGET_NR_lseek:return c0_vfs_lseek(a,b,c);
+ case TARGET_NR_ftruncate:return c0_vfs_truncate(a,b);
+ case TARGET_NR_fstat:return c0_vfs_stat(a,b);
+ case TARGET_NR_stat:return c0_vfs_statat(-100,a,b,true);
+ case TARGET_NR_lstat:return c0_vfs_statat(-100,a,b,false);
+ case TARGET_NR_newfstatat:return c0_vfs_newstat(a,b,c,d);
+ case TARGET_NR_fstatfs:return c0_vfs_statfs(a,b);
+ case TARGET_NR_access:return c0_vfs_pathop(PFW_V3_ACCESS,-100,a,b,0);
+ case TARGET_NR_faccessat:return c0_vfs_pathop(PFW_V3_ACCESS,a,b,c,0);
+ case TARGET_NR_faccessat2:return c0_vfs_pathop(PFW_V3_ACCESS,a,b,c,d);
+ case TARGET_NR_chdir:return c0_vfs_pathop(PFW_V2_CWD_SET_PATH,-100,a,0,0);
+ case TARGET_NR_getcwd:return c0_vfs_getcwd(a,b);
+ case TARGET_NR_mkdir:return c0_vfs_pathop(PFW_V3_MKDIR_MODE,-100,a,b,0);
+ case TARGET_NR_mkdirat:return c0_vfs_pathop(PFW_V3_MKDIR_MODE,a,b,c,0);
+ case TARGET_NR_chmod:return c0_vfs_pathop(PFW_V3_CHMOD_MODE,-100,a,b,0);
+ case TARGET_NR_unlink:return c0_vfs_pathop(PFW_UNLINKAT,-100,a,0,0);
+ case TARGET_NR_unlinkat:if(c)pf450_c0_stop("UNLINKAT_FLAGS");return c0_vfs_pathop(PFW_UNLINKAT,a,b,0,0);
+ case TARGET_NR_readlink:return c0_vfs_readlink(-100,a,b,c);
+ case TARGET_NR_readlinkat:return c0_vfs_readlink(a,b,c,d);
+ case TARGET_NR_mmap:return c0_vfs_mmap(a,b,c,d,e,f);
+ case TARGET_NR_mprotect:return c0_vm_protect(a,b,c);
+ case TARGET_NR_munmap:return c0_vm_unmap(a,b);
+ case TARGET_NR_brk:return c0_brk(a);
+ case TARGET_NR_arch_prctl:
+  if(a!=0x1002&&a!=0x1003)pf450_c0_stop("ARCH_PRCTL_UNTRACED");
+  return do_arch_prctl(env,a,b); /* exact QEMU guest FS operations only */
+ case TARGET_NR_getpid:case TARGET_NR_gettid:return c0_role==2?2002:2001;
+ case TARGET_NR_getuid:case TARGET_NR_geteuid:case TARGET_NR_getgid:case TARGET_NR_getegid:return 1001;
+ case TARGET_NR_set_tid_address:
+  if(a&&!c0_vm_range(a,4))return -TARGET_EFAULT;
+  get_task_state(env_cpu(env))->child_tidptr=a;return c0_role==2?2002:2001;
+ case TARGET_NR_set_robust_list:case TARGET_NR_rseq:return -TARGET_ENOSYS; /* source-backed unsupported guest ABI */
+ case TARGET_NR_socket:return c0_ipc_socket(a,b,c);
+ case TARGET_NR_connect:return c0_ipc_path(a,b,c,false);
+ case TARGET_NR_bind:return c0_ipc_path(a,b,c,true);
+ case TARGET_NR_listen:return c0_ipc_listen(a,b);
+ case TARGET_NR_accept:return c0_ipc_accept(a,b,c,0);
+ case TARGET_NR_accept4:return c0_ipc_accept(a,b,c,d);
+ case TARGET_NR_setsockopt:return c0_ipc_opt(a,b,c,d,e);
+ case TARGET_NR_pipe:return c0_ipc_pipe(a,0);
+ case TARGET_NR_pipe2:return c0_ipc_pipe(a,b);
+ case TARGET_NR_sendmsg:return c0_ipc_sendmsg(a,b,c);
+ case TARGET_NR_recvmsg:return c0_ipc_recvmsg(a,b,c);
+ case TARGET_NR_execve:return c0_worker_exec(a,b,c);
+ case TARGET_NR_userfaultfd:return -TARGET_ENOSYS; /* actual Wine source handles unsupported write-watch */
+ default:pf450_c0_stop("UNIMPLEMENTED_TARGET_SYSCALL");
+ }
+}

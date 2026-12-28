@@ -148,23 +148,84 @@ static abi_long c0_epoll_ctl(abi_long ep,abi_long op,abi_long fd,uint64_t event)
  if(ctl!=2){uint8_t ev[12];if(!c0_guest_copy_in(event,ev,12))return -TARGET_EFAULT;memcpy(q+40,ev,12);}
  size_t n;uint32_t e=c0_vfs_rpc(PFW_V6_EPOLL_CTL,q,52,NULL,0,&n);if(n)pf450_c0_stop("EPOLL_CTL_REPLY");return -(abi_long)e;
 }
-static abi_long c0_epoll_wait(abi_long ep,uint64_t events,abi_long max,abi_long ms){
+static abi_long c0_epoll_wait_ns(abi_long ep,uint64_t events,abi_long max,uint64_t sec,uint64_t ns){
  const uint8_t*t=c0_fd(ep);if(!t)return -TARGET_EBADF;
- if(max<=0||max>PFW_V6_INTEREST_MAX||ms<-1||ms>30000)pf450_c0_stop("EPOLL_WAIT_SHAPE");
+ if(max<=0||max>PFW_V6_INTEREST_MAX||ns>=UINT64_C(1000000000)||(sec==UINT64_MAX?ns!=0:sec>30||(sec==30&&ns)))pf450_c0_stop("EPOLL_WAIT_SHAPE");
  size_t cap=(size_t)max*12;void*dst=c0_guest_copy_out_lock(events,cap);if(!dst)return -TARGET_EFAULT;
  uint8_t out[4+12*PFW_V6_INTEREST_MAX],r[44]={0},ticket[16];size_t n;memcpy(r,t,16);c0_p32(r+16,max);
  uint32_t e=c0_vfs_rpc(PFW_V6_EPOLL_NOW,r,20,out,sizeof(out),&n);
  if(e)goto done_err;
  if(n<4||c0_u32(out)>max||n!=4+12u*c0_u32(out))pf450_c0_stop("EPOLL_NOW_REPLY");
- if(!c0_u32(out)&&ms){
+ if(!c0_u32(out)&&(sec||ns)){
   memset(r,0,44);memcpy(r,t,16);c0_p16(r+16,PFW_V6_WAIT_EPOLL);c0_p32(r+24,max);
-  c0_p64(r+28,ms==-1?UINT64_MAX:(uint64_t)ms/1000);c0_p64(r+36,ms==-1?0:((uint64_t)ms%1000)*1000000);
+  c0_p64(r+28,sec);c0_p64(r+36,ns);
   if(pf450_c0_rpc(PFW_V6_WAIT_ARM,r,44,ticket,16,&n)||n!=16||c0_zero(ticket,16))pf450_c0_stop("EPOLL_ARM");
   e=pf450_c0_rpc(PFW_V6_WAIT_RESUME,ticket,16,out,sizeof(out),&n);if(e>4095)pf450_c0_stop("EPOLL_INTERNAL_STATUS");if(e)goto done_err;
   if(n<4||c0_u32(out)>max||n!=4+12u*c0_u32(out))pf450_c0_stop("EPOLL_WAIT_REPLY");
  }
  unsigned got=c0_u32(out);if(got)memcpy(dst,out+4,12u*got);unlock_user(dst,events,12u*got);return got;
 done_err:unlock_user(dst,events,0);return -(abi_long)e;
+}
+static abi_long c0_epoll_wait(abi_long ep,uint64_t events,abi_long max,abi_long ms){
+ if(ms<-1||ms>30000)pf450_c0_stop("EPOLL_WAIT_MSEC");
+ return c0_epoll_wait_ns(ep,events,max,ms==-1?UINT64_MAX:(uint64_t)ms/1000,ms==-1?0:(uint64_t)(ms%1000)*1000000);
+}
+static abi_long c0_epoll_pwait2(abi_long ep,uint64_t events,abi_long max,uint64_t timeout,uint64_t mask){
+ if(mask)pf450_c0_stop("EPOLL_PWAIT2_NONEMPTY_MASK");
+ uint64_t sec=UINT64_MAX,ns=0;if(timeout){uint8_t t[16];if(!c0_guest_copy_in(timeout,t,16))return -TARGET_EFAULT;sec=c0_u64(t);ns=c0_u64(t+8);if(sec==UINT64_MAX)return -TARGET_EINVAL;}
+ return c0_epoll_wait_ns(ep,events,max,sec,ns);
+}
+/* poll(2), fixed virtual readiness only. The fallback multi-FD wait uses
+ * ephemeral broker epoll, not a host FD or host socket. Exact duplicate
+ * entries preserve their requested masks and returned count. */
+struct c0_poll_row{int32_t fd;uint16_t requested,returned;};
+static uint16_t c0_poll_filter(uint32_t actual,uint32_t requested){
+ return actual&(requested|PFW_V6_ERR|PFW_V6_HUP|PFW_V6_NVAL);
+}
+static abi_long c0_poll(uint64_t addr,abi_long count,abi_long ms){
+ if(count<0||count>PFW_V6_INTEREST_MAX||ms<-1||ms>30000)pf450_c0_stop("POLL_SHAPE");
+ size_t bytes=(size_t)count*8;uint8_t raw[PFW_V6_INTEREST_MAX*8];struct c0_poll_row rows[PFW_V6_INTEREST_MAX];
+ if(bytes&&!c0_guest_copy_in(addr,raw,bytes))return -TARGET_EFAULT;
+ void*dst=bytes?c0_guest_copy_out_lock(addr,bytes):NULL;if(bytes&&!dst)return -TARGET_EFAULT;
+ unsigned ready=0;for(unsigned i=0;i<(unsigned)count;i++){
+  struct c0_poll_row*x=&rows[i];x->fd=(int32_t)c0_u32(raw+i*8);x->requested=c0_u16(raw+i*8+4);x->returned=0;
+  if(x->requested&~(PFW_V6_IN|PFW_V6_OUT|PFW_V6_ERR|PFW_V6_HUP|PFW_V6_NVAL))pf450_c0_stop("POLL_UNTRACED_EVENTS");
+  if(x->fd<0)continue;const uint8_t*t=c0_fd(x->fd);
+  if(!t){x->returned=PFW_V6_NVAL;ready++;continue;}
+  uint8_t q[20],out[4];size_t n;memcpy(q,t,16);c0_p32(q+16,x->requested&(PFW_V6_IN|PFW_V6_OUT));
+  uint32_t e=c0_vfs_rpc(PFW_V6_POLL_ONE,q,20,out,4,&n);
+  if(e||n!=4||(c0_u32(out)&~(PFW_V6_IN|PFW_V6_OUT|PFW_V6_ERR|PFW_V6_HUP|PFW_V6_NVAL)))pf450_c0_stop("POLL_UNSUPPORTED_READY_KIND");
+  x->returned=c0_poll_filter(c0_u32(out),x->requested);if(x->returned)ready++;
+ }
+ if(!ready&&ms){
+  uint8_t q[52]={0},ep[16],ticket[16],out[4+12*PFW_V6_INTEREST_MAX];size_t n;c0_p32(q,128);
+  if(c0_vfs_rpc(PFW_V6_EPOLL_NEW,q,4,ep,16,&n)||n!=16||c0_zero(ep,16))pf450_c0_stop("POLL_TEMP_EPOLL");
+  unsigned unique=0;
+  for(unsigned i=0;i<(unsigned)count;i++){
+   struct c0_poll_row*x=&rows[i];if(x->fd<0)continue;
+   bool seen=false;for(unsigned j=0;j<i;j++)if(rows[j].fd==x->fd){seen=true;break;}if(seen)continue;
+   uint32_t mask=x->requested;for(unsigned j=i+1;j<(unsigned)count;j++)if(rows[j].fd==x->fd)mask|=rows[j].requested;
+   const uint8_t*t=c0_fd(x->fd);if(!t)pf450_c0_stop("POLL_FD_CHANGED");
+   memcpy(q,ep,16);memcpy(q+16,t,16);c0_p32(q+32,x->fd);c0_p32(q+36,1);
+   c0_p32(q+40,mask&(PFW_V6_IN|PFW_V6_OUT));c0_p64(q+44,(uint32_t)x->fd);
+   if(c0_vfs_rpc(PFW_V6_EPOLL_CTL,q,52,NULL,0,&n)||n)pf450_c0_stop("POLL_EPOLL_CTL");unique++;
+  }
+  memset(q,0,sizeof(q));memcpy(q,ep,16);c0_p16(q+16,PFW_V6_WAIT_EPOLL);c0_p32(q+24,unique?unique:1);
+  c0_p64(q+28,ms==-1?UINT64_MAX:(uint64_t)ms/1000);c0_p64(q+36,ms==-1?0:(uint64_t)(ms%1000)*1000000);
+  if(pf450_c0_rpc(PFW_V6_WAIT_ARM,q,44,ticket,16,&n)||n!=16||c0_zero(ticket,16))pf450_c0_stop("POLL_WAIT_ARM");
+  uint32_t e=pf450_c0_rpc(PFW_V6_WAIT_RESUME,ticket,16,out,sizeof(out),&n);
+  if(e||n<4||c0_u32(out)>unique||n!=4+12u*c0_u32(out))pf450_c0_stop("POLL_WAIT_REPLY");
+  for(unsigned k=0;k<c0_u32(out);k++){
+   uint32_t ev=c0_u32(out+4+12*k);uint64_t fd=c0_u64(out+8+12*k);bool found=false;
+   if(fd>INT32_MAX||!ev||(ev&~(PFW_V6_IN|PFW_V6_OUT|PFW_V6_ERR|PFW_V6_HUP|PFW_V6_NVAL)))pf450_c0_stop("POLL_EVENT");
+   for(unsigned j=0;j<(unsigned)count;j++)if(rows[j].fd==(int32_t)fd){found=true;rows[j].returned|=c0_poll_filter(ev,rows[j].requested);}
+   if(!found)pf450_c0_stop("POLL_FOREIGN_SLOT");
+  }
+  for(unsigned i=0;i<(unsigned)count;i++)if(rows[i].returned)ready++;
+  if(c0_vfs_rpc(PFW_CLOSE,ep,16,NULL,0,&n)||n)pf450_c0_stop("POLL_CLOSE");
+ }
+ for(unsigned i=0;i<(unsigned)count;i++)c0_p16(raw+i*8+6,rows[i].returned);
+ if(bytes){memcpy(dst,raw,bytes);unlock_user(dst,addr,bytes);}return ready;
 }
 static abi_long c0_guest_sigaction(abi_long sig,uint64_t a,uint64_t old,abi_long size){
  if(size!=sizeof(target_sigset_t)||sig<=0||sig>64)return -TARGET_EINVAL;
@@ -290,6 +351,9 @@ static abi_long c0_dispatch(CPUArchState*env,int num,abi_long a,abi_long b,abi_l
  case TARGET_NR_epoll_create:return c0_epoll_new(a);
  case TARGET_NR_epoll_ctl:return c0_epoll_ctl(a,b,c,d);
  case TARGET_NR_epoll_wait:return c0_epoll_wait(a,b,c,d);
+ case TARGET_NR_epoll_pwait2:return c0_epoll_pwait2(a,b,c,d,e);
+ case TARGET_NR_epoll_pwait:if(e)pf450_c0_stop("EPOLL_PWAIT_MASK");return c0_epoll_wait(a,b,c,d);
+ case TARGET_NR_poll:return c0_poll(a,b,c);
  case TARGET_NR_arch_prctl:
   if(a!=0x1002&&a!=0x1003)pf450_c0_stop("ARCH_PRCTL_UNTRACED");
   return do_arch_prctl(env,a,b); /* exact QEMU guest FS operations only */

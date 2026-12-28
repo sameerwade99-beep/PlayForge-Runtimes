@@ -1,0 +1,161 @@
+name: PF450 decisive libc-child shared alias (no engine)
+on:
+  push:
+    branches: [research-450-android-platform-alias]
+    paths: ['.github/workflows/research-450-platform-alias.yml','research/pf450/platform-capability/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host actual fixed native pair and terminal rejection gates
+        run: |
+          set -euo pipefail
+          src="$GITHUB_WORKSPACE/research/pf450/platform-capability"
+          inc="$GITHUB_WORKSPACE/research/pf450/lifecycle"
+          mkdir -p "$RUNNER_TEMP/platform"/{report,host,lib/arm64-v8a,deliver}
+          cd "$RUNNER_TEMP/platform"
+          flags=(-Wall -Wextra -Werror -Wno-unused-function -Wno-misleading-indentation -O2 -pthread)
+          cc "${flags[@]}" -DPF_CHILD "$src/platform.c" -o host/libpf450_platform_child.so
+          printf '#define PF_CHILD_SIZE %s\n#define PF_CHILD_SHA "%s"\n#define PF_HOST_NATIVE_DIR "%s"\n' "$(stat -c %s host/libpf450_platform_child.so)" "$(sha256sum host/libpf450_platform_child.so | cut -d' ' -f1)" "$PWD/host" > platform-pins.h
+          cc "${flags[@]}" -I. -I"$inc" "$src/host.c" -o host-test
+          # Ephemeral CI host only: mount a deliberately non-executable tmpfs for the positive model.
+          sudo mount -t tmpfs -o noexec,nosuid,nodev,mode=1777,size=4m tmpfs /dev/shm
+          trap 'sudo umount /dev/shm' EXIT
+          for mode in 0 2 3 4; do ./host-test "$mode"; done | tee report/host.txt
+          cc "${flags[@]}" -DPF_HOST_RX_ALLOWED -I. -I"$inc" "$src/host.c" -o host-rx
+          ./host-rx 6 | tee -a report/host.txt
+          cc "${flags[@]}" -DPF_HOST_WRONG_PEER -I. -I"$inc" "$src/host.c" -o host-peer
+          ./host-peer 5 | tee -a report/host.txt
+          cc "${flags[@]}" -DPF_HOST_MISSING_FD -I. -I"$inc" "$src/host.c" -o host-missing
+          ./host-missing 7 | tee -a report/host.txt
+          cc "${flags[@]}" -DPF_HOST_EXTRA_FD -I. -I"$inc" "$src/host.c" -o host-extra
+          ./host-extra 8 | tee -a report/host.txt
+          cc "${flags[@]}" -DPF_HOST_WRONG_BACKING -I. -I"$inc" "$src/host.c" -o host-wrong-backing
+          ./host-wrong-backing 9 | tee -a report/host.txt
+          cc "${flags[@]}" -DPF_HOST_STALE_CHALLENGE -I. -I"$inc" "$src/host.c" -o host-stale
+          ./host-stale 10 | tee -a report/host.txt
+          # Actual malformed child variants, repinned locally; never Android artifacts.
+          for case in BAD_LENGTH TRUNCATE_RIGHTS; do
+            cc "${flags[@]}" -DPF_CHILD -DPF_HOST_$case "$src/platform.c" -o host/libpf450_platform_child.so
+            printf '#define PF_CHILD_SIZE %s\n#define PF_CHILD_SHA "%s"\n#define PF_HOST_NATIVE_DIR "%s"\n' "$(stat -c %s host/libpf450_platform_child.so)" "$(sha256sum host/libpf450_platform_child.so | cut -d' ' -f1)" "$PWD/host" > platform-pins.h
+            cc "${flags[@]}" -I. -I"$inc" "$src/host.c" -o host-negative
+            if test "$case" = BAD_LENGTH; then mode=11; else mode=12; fi
+            ./host-negative "$mode" | tee -a report/host.txt
+          done
+          echo PF450_PLATFORM_HOST_PAIR_AND_INERT_RX_TERMINAL_GATES_OK | tee -a report/host.txt
+      - name: Compile only inert native probe and permissionless isolated Java
+        run: |
+          set -euo pipefail
+          src="$GITHUB_WORKSPACE/research/pf450/platform-capability"
+          inc="$GITHUB_WORKSPACE/research/pf450/lifecycle"
+          cd "$RUNNER_TEMP/platform"
+          sdk="$ANDROID_HOME/platforms/android-36/android.jar"
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          cc="$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang"
+          flags=(-Wall -Wextra -Werror -Wno-unused-function -Wno-misleading-indentation -O2 -pthread -Wl,-z,max-page-size=16384 -Wl,--no-undefined)
+          "$cc" "${flags[@]}" -DPF_CHILD -fPIE -pie "$src/platform.c" -o lib/arm64-v8a/libpf450_platform_child.so
+          printf '#define PF_CHILD_SIZE %s\n#define PF_CHILD_SHA "%s"\n' "$(stat -c %s lib/arm64-v8a/libpf450_platform_child.so)" "$(sha256sum lib/arm64-v8a/libpf450_platform_child.so | cut -d' ' -f1)" > platform-pins.h
+          "$cc" "${flags[@]}" -fPIC -shared -I. -I"$inc" "$src/jni.c" -landroid -o lib/arm64-v8a/libpf450_platform_jni.so
+          mkdir -p classes dex
+          find "$src/java" -name '*.java' -print0 | xargs -0 javac -encoding UTF-8 -source 8 -target 8 -cp "$sdk" -d classes
+          jar cf classes.jar -C classes .
+          "$bt/d8" --min-api 34 --lib "$sdk" --output dex classes.jar
+          "$bt/dexdump" -d dex/classes.dex > report/dexdump.txt
+          for type in MainActivity ProbeService OwnerTokenService NativeBridge PhaseGate Protocol; do grep -q "Lcom/playforge/pf450/platformalias/$type;" report/dexdump.txt; done
+          ! grep -Eq 'Ljava/net/|Ljava/lang/ProcessBuilder;|Ljava/lang/Runtime;|readAsset|openFd|NativeBridge.produce' report/dexdump.txt
+          for f in lib/arm64-v8a/*.so; do readelf -W -h -l -d -s "$f" > "report/$(basename "$f").elf"; done
+          ! grep -Eq 'UND.*\b(memfd_create|fchmod|chmod)\b|RPATH|RUNPATH|TEXTREL' report/*.elf
+          python3 - <<'PY'
+          import pathlib,re
+          s=pathlib.Path("report/libpf450_platform_child.so.elf").read_text()
+          assert re.findall(r"Shared library: \[([^\]]+)\]",s)==["libc.so"]
+          assert "ASharedMemory_" not in s and "ioctl" not in s
+          print("PF450_ANDROID_FIXED_CHILD_LIBC_ONLY_OK")
+          PY
+          grep -q ASharedMemory_create report/libpf450_platform_jni.so.elf
+          grep -q ASharedMemory_setProt report/libpf450_platform_jni.so.elf
+          python3 - "$src" <<'PY'
+          import pathlib,re,struct,sys,xml.etree.ElementTree as E
+          p=pathlib.Path(sys.argv[1]);r=E.parse(p/'AndroidManifest.xml').getroot();a='{http://schemas.android.com/apk/res/android}'
+          assert r.attrib['package']=='com.playforge.pf450.platformalias' and all(x.tag in {'uses-sdk','application'} for x in r)
+          assert r.find('uses-sdk').attrib=={a+'minSdkVersion':'34',a+'targetSdkVersion':'36'}
+          app=r.find('application');assert app.attrib[a+'allowBackup']=='false' and app.attrib[a+'debuggable']=='false' and app.attrib[a+'extractNativeLibs']=='true'
+          assert set(x.tag for x in app)=={'activity','service'} and len(app.findall('activity'))==1
+          assert app.find('activity').attrib=={a+'name':'.MainActivity',a+'exported':'true'}
+          sv={x.attrib[a+'name']:x for x in app.findall('service')}
+          assert set(sv)=={'.ProbeService','.OwnerTokenService'} and sv['.ProbeService'].attrib[a+'isolatedProcess']=='true'
+          assert all(x.attrib[a+'exported']=='false' and x.attrib[a+'stopWithTask']=='true' and not list(x) for x in sv.values())
+          for b in pathlib.Path('lib/arm64-v8a').glob('*.so'):
+              with b.open('rb') as f:
+                  h=f.read(64);assert h[:6]==b'\x7fELF\x02\x01' and struct.unpack_from('<HH',h,16)==(3,183)
+                  off=struct.unpack_from('<Q',h,32)[0];size,count=struct.unpack_from('<HH',h,54);assert size==56 and 0<count<256
+                  stack=loads=0
+                  for i in range(count):
+                      f.seek(off+i*size);typ,flags,o,v,pa,fs,ms,al=struct.unpack('<IIQQQQQQ',f.read(56))
+                      if typ==1:loads+=1;assert flags&3!=3 and al>=16384 and o%al==v%al and fs<=ms
+                      elif typ==0x6474e551:stack+=1;assert not flags&1
+                  assert loads>=2 and stack==1
+          print('PF450_PLATFORM_PERMISSIONLESS_MANIFEST_DEX_ARM64_16K_WX_OK')
+          PY
+          sha256sum lib/arm64-v8a/* dex/classes.dex > report/assembly-inputs.sha256
+      - name: Sign separate research APK and verify exact independent archive readback
+        run: |
+          set -euo pipefail
+          src="$GITHUB_WORKSPACE/research/pf450/platform-capability"
+          cd "$RUNNER_TEMP/platform"
+          sdk="$ANDROID_HOME/platforms/android-36/android.jar"
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          pass=$(openssl rand -hex 16)
+          keytool -genkeypair -keystore platform-test.jks -storepass "$pass" -keypass "$pass" -alias pf450 -dname "CN=PF450 Platform Alias Research Only" -keyalg RSA -keysize 3072 -validity 365 -noprompt
+          keytool -exportcert -keystore platform-test.jks -storepass "$pass" -alias pf450 -file signer.der
+          sha256sum signer.der | cut -d' ' -f1 > report/signer-pin.txt
+          "$bt/aapt2" link -I "$sdk" --manifest "$src/AndroidManifest.xml" --min-sdk-version 34 --target-sdk-version 36 -o unsigned.apk
+          zip -q -0 -j unsigned.apk dex/classes.dex
+          zip -q -0 -r unsigned.apk lib
+          "$bt/zipalign" -P 16 -f 4 unsigned.apk aligned.apk
+          "$bt/apksigner" sign --ks platform-test.jks --ks-key-alias pf450 --ks-pass "pass:$pass" --key-pass "pass:$pass" --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --out deliver/PF450-platform-alias.apk aligned.apk
+          rm platform-test.jks signer.der
+          "$bt/apksigner" verify --verbose --print-certs deliver/PF450-platform-alias.apk | tee report/signer.txt
+          grep -q 'Verified using v3 scheme.*true' report/signer.txt
+          grep -qx "Signer #1 certificate SHA-256 digest: $(cat report/signer-pin.txt)" report/signer.txt
+          grep -qx 'Number of signers: 1' report/signer.txt
+          "$bt/zipalign" -c -P 16 4 deliver/PF450-platform-alias.apk
+          "$bt/aapt" dump badging deliver/PF450-platform-alias.apk | tee report/badging.txt
+          grep -q "package: name='com.playforge.pf450.platformalias'" report/badging.txt
+          grep -q "targetSdkVersion:'36'" report/badging.txt
+          grep -q "sdkVersion:'34'" report/badging.txt
+          ! grep -q 'uses-permission:' report/badging.txt
+          "$bt/aapt" dump xmltree deliver/PF450-platform-alias.apk AndroidManifest.xml > report/manifest-tree.txt
+          grep -q 'isolatedProcess' report/manifest-tree.txt
+          ! grep -q 'uses-permission' report/manifest-tree.txt
+          python3 - <<'PY'
+          import hashlib,pathlib,zipfile
+          p=pathlib.Path
+          with zipfile.ZipFile('deliver/PF450-platform-alias.apk') as z:
+              assert z.testzip() is None
+              names={n for n in z.namelist() if not n.endswith('/')}
+              required={'AndroidManifest.xml','classes.dex','lib/arm64-v8a/libpf450_platform_child.so','lib/arm64-v8a/libpf450_platform_jni.so'}
+              assert names in [required,required|{'resources.arsc'}],names
+              for line in p('report/assembly-inputs.sha256').read_text().splitlines():
+                  digest,path=line.split();apkpath='classes.dex' if path=='dex/classes.dex' else path
+                  assert hashlib.sha256(z.read(apkpath)).hexdigest()==digest,path
+                  if path.startswith('lib/'):assert z.getinfo(apkpath).compress_type==zipfile.ZIP_STORED,path
+          print('PF450_PLATFORM_SIGNED_EXACT_PACKAGE_NO_ENGINE_NO_GUEST_NO_DEVICE')
+          PY
+          sha256sum deliver/PF450-platform-alias.apk | tee report/apk.sha256
+          stat -c '%s bytes' deliver/PF450-platform-alias.apk | tee report/apk-size.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pf450-platform-alias-apk
+          path: ${{ runner.temp }}/platform/deliver/PF450-platform-alias.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pf450-platform-alias-report
+          path: ${{ runner.temp }}/platform/report/

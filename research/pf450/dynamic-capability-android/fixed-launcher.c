@@ -11,7 +11,7 @@
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include "../../lifecycle/pf_sha256.h"
+#include "../lifecycle/pf_sha256.h"
 #include "pf_lifecycle_pins.h"
 #define PF_LAUNCHER "libpf450_dyn_launcher.so"
 #define PF_ENGINE "libpf450_dyn_engine.so"

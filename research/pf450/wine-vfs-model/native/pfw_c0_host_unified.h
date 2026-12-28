@@ -26,4 +26,10 @@ int pfw_c0_host_exec_request(struct pfw_session*,const struct pfw_authenticated_
 bool pfw_c0_host_exec_resume(struct pfw_session*,const uint8_t epoch[16]);
 bool pfw_c0_host_image_size(struct pfw_session*,const struct pfw_authenticated_peer*,unsigned id,size_t*out);
 bool pfw_c0_host_image_copy(struct pfw_session*,const struct pfw_authenticated_peer*,unsigned id,uint8_t*out,size_t len);
+/* C0 engine-side trusted bootstrap additions. No guest native descriptors.
+ * Three exact virtual stdio tokens, role/frozen-epoch scoped. */
+bool pfw_c0_engine_stdio(struct pfw_session*,const struct pfw_authenticated_peer*,uint8_t out[3][16]);
+bool pfw_c0_engine_frozen_stdio(struct pfw_session*,const uint8_t epoch[16],uint8_t out[3][16]);
+bool pfw_c0_engine_bootpack(struct pfw_session*,const struct pfw_authenticated_peer*,const uint8_t epoch[16],unsigned role,uint8_t*out,size_t len);
+size_t pfw_c0_engine_log(struct pfw_session*,unsigned role,unsigned stream,uint8_t*out,size_t cap);
 #endif

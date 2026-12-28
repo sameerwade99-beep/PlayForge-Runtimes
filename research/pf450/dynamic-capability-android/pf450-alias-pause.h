@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #define PF450_ALIAS_SIZE 8192u
@@ -24,7 +25,7 @@ static uint64_t pf450_alias_reply(uint64_t n,int page,int role){
     return n^UINT64_C(0xcf9198fd5e24470b)^((uint64_t)(page+1)<<48)^((uint64_t)(role+1)<<32);
 }
 static bool pf450_alias_zero(void*p){
-    for(int page=0;page<2;page++)for(int k=0;k<3;k++)if(pf450_alias_read(p,page,k))return false;return true;
+    for(size_t i=0;i<PF450_ALIAS_SIZE/sizeof(uint64_t);i++)if(__atomic_load_n((uint64_t*)p+i,__ATOMIC_ACQUIRE))return false;return true;
 }
 static bool pf450_alias_respond(void*p,int role){
     for(int page=0;page<2;page++){
@@ -42,7 +43,8 @@ static bool pf450_alias_verify(void*p,const uint64_t n[2]){
     return true;
 }
 static bool pf450_alias_clear(void*p){
-    for(int page=0;page<2;page++)for(int k=0;k<3;k++)pf450_alias_write(p,page,k,0);
+    /* Both fixed children are paused on control read; clear the whole object. */
+    for(size_t i=0;i<PF450_ALIAS_SIZE/sizeof(uint64_t);i++)__atomic_store_n((uint64_t*)p+i,0,__ATOMIC_RELEASE);
     return pf450_alias_zero(p);
 }
 #endif

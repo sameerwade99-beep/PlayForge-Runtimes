@@ -54,8 +54,7 @@ static ssize_t write_nosig(int fd,const void*b,size_t n){
 static bool wr(int fd,const void*b,size_t n){return write_nosig(fd,b,n)==(ssize_t)n;}
 static bool nb(int fd){int f=fcntl(fd,F_GETFL);return f>=0&&!fcntl(fd,F_SETFL,f|O_NONBLOCK);}
 static bool hash_bytes(const unsigned char*b,size_t n,const char*pin){
-    pf_sha h;unsigned char out[32];char hex[65];pf_sha_init(&h);pf_sha_update(&h,b,n);pf_sha_final(&h,out);
-    for(int i=0;i<32;i++)snprintf(hex+2*i,3,"%02x",out[i]);return !strcmp(hex,pin);
+    pf_sha h;char hex[65];pf_init(&h);pf_update(&h,b,n);pf_final(&h,hex);return !strcmp(hex,pin);
 }
 static bool exact_pack(const unsigned char*b,size_t n){
     return b&&n==PF_PACK_SIZE&&hash_bytes(b,n,PF_PACK_SHA)&&
@@ -193,5 +192,5 @@ struct dyn_result pf450_dynamic_run(const char*dir,const unsigned char*pack,size
     }
 done:
     for(int i=0;i<2;i++){struct child*p=&c[i];if(p->pid>0&&!r.reaped[i]){if(p->pidfd>=0)pidfd_send_signal(p->pidfd,SIGKILL,NULL,0);else kill(p->pid,SIGKILL);r.reaped[i]=wait_exact(p->pid,&r.status[i],2000);if(!r.reaped[i])r.outcome=BLOCKED;}cf(&p->pidfd);cf(&peer[i]);cf(&typed[i]);cf(&pp[i]);for(int j=0;j<2;j++){cf(&p->in[j]);cf(&p->out[j]);cf(&p->err[j]);cf(&p->pack[j]);}free(p->ob);free(p->eb);}
-    r.closed=!close_error;if(mem!=MAP_FAILED&&munmap(mem,8192))r.closed=0;if(shm>=0&&close(shm))r.closed=0;if(!r.closed)r.outcome=BLOCKED;return r;
+    if(r.outcome==BLOCKED&&!r.error)r.error=EPROTO;r.closed=!close_error;if(mem!=MAP_FAILED&&munmap(mem,8192))r.closed=0;if(shm>=0&&close(shm))r.closed=0;if(!r.closed)r.outcome=BLOCKED;return r;
 }

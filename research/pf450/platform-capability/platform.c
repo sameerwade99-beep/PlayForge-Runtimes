@@ -29,7 +29,9 @@ struct ident{uint64_t dev,ino;};
 struct handshake{uint32_t magic,pid,uid; struct ident mem,pipe,sock;};
 enum {ST_PAGE=1,ST_CREATE,ST_SIZE,ST_PROTECT,ST_RX,ST_RW,ST_IPC,ST_SPAWN,ST_READY,ST_MAPS,ST_FINISH};
 enum {OK=0,CANCEL=2,OWNER=3,TIMEOUT=4,BLOCKED=5,RX_ALLOWED=6};
-struct result {int outcome,stage,error,pid[2],status[2],reaped[2],eof[2],maps[2],closed;};
+struct fd_telemetry {int32_t magic,kind,fd,error,flags,type,stat_error;};
+#define TEL_MAGIC 0x50465431
+struct result {int outcome,stage,error,pid[2],status[2],reaped[2],eof[2],maps[2],closed;int shm_type,shm_size,protect_error,rx_error;struct fd_telemetry tel[2];};
 typedef bool (*observe_fn)(void *,int,pid_t,int,pid_t);
 static _Thread_local bool close_error;
 static void cf(int *p){if(*p>=0){if(close(*p))close_error=true;*p=-1;}}
@@ -86,12 +88,18 @@ static bool two_rights(int fd,const struct handshake *h,bool send,int *a,int *b)
     return good&&rights&&creds;
 }
 #ifdef PF_CHILD
+static int fd_denied(int kind,int fd,int flags,int e){
+    struct stat st;struct fd_telemetry t={.magic=TEL_MAGIC,.kind=kind,.fd=fd,.error=e,.flags=flags};
+    if(fstat(fd,&st))t.stat_error=errno;else t.type=st.st_mode&S_IFMT;
+    /* Fixed metadata only. No path, content, use of extra FD or close/ignore. */
+    (void)wr(1,&t,sizeof(t));return 66;
+}
 int main(int argc,char **argv){
     if(argc!=3||strlen(argv[1])!=1||(argv[1][0]!='0'&&argv[1][0]!='1'))return 64;
     char *end;long pp=strtol(argv[2],&end,10);if(*end||pp<=1||getppid()!=pp||prctl(PR_SET_PDEATHSIG,SIGKILL)||getppid()!=pp||prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0))return 65;
     int role=argv[1][0]-'0',count=role?5:7;
-    for(int i=0;i<count;i++)if(fcntl(i,F_GETFD)<0)return 66;
-    for(int i=count;i<256;i++)if(fcntl(i,F_GETFD)>=0||errno!=EBADF)return 66;
+    for(int i=0;i<count;i++){errno=0;int v=fcntl(i,F_GETFD),e=errno;if(v<0)return fd_denied(1,i,v,e);}
+    for(int i=count;i<256;i++){errno=0;int v=fcntl(i,F_GETFD),e=errno;if(v>=0)return fd_denied(2,i,v,e);if(e!=EBADF)return fd_denied(3,i,v,e);}
     struct handshake h;
     if(!rd(0,&h,sizeof(h))||h.magic!=MAGIC||h.pid<=1||h.uid!=getuid()||!same(3,h.mem)||shm_size(3)!=SZ||!unix_stream(4))return 67;
     uint32_t *p=mmap(NULL,SZ,PROT_READ|PROT_WRITE,MAP_SHARED,3,0);if(p==MAP_FAILED)return 68;
@@ -118,7 +126,7 @@ static bool child_path(const char *dir,char out[PATH_MAX]){
     struct stat s,a,b;char hash[65];
     if(!dir||strstr(dir,"/../")||strstr(dir,"/./")||lstat(dir,&s)||!S_ISDIR(s.st_mode)||(s.st_mode&0022))return false;
 #ifdef __ANDROID__
-    const char suffix[]="/lib/arm64",needle[]="/com.playforge.pf450.platformcaps-";const char *pkg=strstr(dir,needle);size_t n=strlen(dir);
+    const char suffix[]="/lib/arm64",needle[]="/com.playforge.pf450.platformtelemetry-";const char *pkg=strstr(dir,needle);size_t n=strlen(dir);
     if(strncmp(dir,"/data/app/",10)||!pkg||n<sizeof(suffix)-1||strcmp(dir+n-(sizeof(suffix)-1),suffix)||strchr(pkg+sizeof(needle)-1,'/')!=dir+n-(sizeof(suffix)-1)||(s.st_uid!=0&&s.st_uid!=1000)||s.st_uid==getuid())return false;
 #else
     if(strcmp(dir,PF_HOST_NATIVE_DIR)||s.st_uid!=getuid())return false;
@@ -163,11 +171,11 @@ struct result platform_run(const char *dir,int control,bool pause,int timeout,ob
     void *mem=MAP_FAILED;char path[PATH_MAX];struct handshake h[2]={0};int64_t deadline=now()+timeout;
     if(sysconf(_SC_PAGESIZE)!=4096||timeout<100||timeout>15000||!fifo_ro(control)||!child_path(dir,path)){r.error=EINVAL;goto done;}
     r.stage=ST_CREATE;shm=shm_new();if(shm<0){r.error=errno;goto done;}
-    r.stage=ST_SIZE;if(shm_size(shm)!=SZ||!ident(shm,&h[0].mem)||(fcntl(shm,F_GETFL)&O_ACCMODE)!=O_RDWR){r.error=EINVAL;goto done;}
-    r.stage=ST_PROTECT;if(shm_protect(shm)){r.error=errno;goto done;}
+    r.stage=ST_SIZE;struct stat shmst;if(fstat(shm,&shmst)){r.error=errno;goto done;}r.shm_type=shmst.st_mode&S_IFMT;r.shm_size=shmst.st_size>=0&&shmst.st_size<=INT_MAX?(int)shmst.st_size:-1;if(shm_size(shm)!=SZ||!ident(shm,&h[0].mem)||(fcntl(shm,F_GETFL)&O_ACCMODE)!=O_RDWR){r.error=EINVAL;goto done;}
+    r.stage=ST_PROTECT;if(shm_protect(shm)){r.protect_error=r.error=errno;goto done;}
     r.stage=ST_RX;mem=mmap(NULL,4096,PROT_READ|PROT_EXEC,MAP_SHARED,shm,0);
     if(mem!=MAP_FAILED){r.outcome=RX_ALLOWED;if(munmap(mem,4096)){r.outcome=BLOCKED;r.error=errno;}mem=MAP_FAILED;goto done;}
-    r.error=errno;if(r.error!=EACCES&&r.error!=EPERM)goto done;
+    r.rx_error=r.error=errno;if(r.error!=EACCES&&r.error!=EPERM)goto done;
     r.stage=ST_RW;mem=mmap(NULL,SZ,PROT_READ|PROT_WRITE,MAP_SHARED,shm,0);if(mem==MAP_FAILED){r.error=errno;goto done;}memset(mem,0,SZ);
     r.stage=ST_IPC;int one=1;
     if(socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,peer)||setsockopt(peer[1],SOL_SOCKET,SO_PASSCRED,&one,sizeof(one))||socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,typed)||pipe2(pp,O_CLOEXEC)||!ident(pp[0],&h[0].pipe)||!ident(typed[0],&h[0].sock)||!wr(pp[1],"P",1)||!wr(typed[1],"U",1)){r.error=errno;goto done;}
@@ -185,18 +193,32 @@ struct result platform_run(const char *dir,int control,bool pause,int timeout,ob
     h[1].pid=getpid();
 #endif
     if(!wr(in[0][1],&h[0],sizeof(h[0]))||!wr(in[1][1],&h[1],sizeof(h[1]))){r.error=errno;goto done;}
-    r.stage=ST_READY;char ready[2][7]={{0},{0}};size_t got[2]={0,0};bool sent=false;
+    r.stage=ST_READY;char ready[2][sizeof(struct fd_telemetry)+1]={{0},{0}};size_t got[2]={0,0};bool sent=false,denied=false;int64_t drain_deadline=0;
     for(;;){
-        int64_t t=now();if(t<0||t>=deadline){r.outcome=TIMEOUT;goto done;}
+        int64_t t=now();if(t<0||t>=deadline){r.outcome=denied?BLOCKED:TIMEOUT;goto done;}if(denied&&t>=drain_deadline){r.error=EPROTO;goto done;}
         struct pollfd p[3]={{control,POLLIN,0},{out[0][0],POLLIN,0},{out[1][0],POLLIN,0}};
         int n=poll(p,3,(int)(deadline-t)>100?100:(int)(deadline-t));if(n<0){if(errno==EINTR)continue;r.error=errno;goto done;}
         if(p[0].revents){char c;ssize_t z=read(control,&c,1);r.outcome=z==0?OWNER:z==1&&c=='c'?CANCEL:BLOCKED;goto done;}
         for(int i=0;i<2;i++)if(out[i][0]>=0&&p[i+1].revents){
-            char b[8];ssize_t z=read(out[i][0],b,sizeof(b));if(z<0){r.error=errno;goto done;}
-            if(z==0){cf(&out[i][0]);r.eof[i]=1;if(!sent){r.error=EPROTO;goto done;}}
-            else{if(sent||got[i]+(size_t)z>6){r.error=EPROTO;goto done;}memcpy(ready[i]+got[i],b,(size_t)z);got[i]+=(size_t)z;}
+            char b[sizeof(struct fd_telemetry)+1];ssize_t z=read(out[i][0],b,sizeof(b));if(z<0){r.error=errno;goto done;}
+            if(z==0){cf(&out[i][0]);r.eof[i]=1;if(!sent&&!denied){denied=true;drain_deadline=now()+300;}}
+            else{
+                if(sent||got[i]+(size_t)z>sizeof(struct fd_telemetry)){r.error=EPROTO;goto done;}
+                memcpy(ready[i]+got[i],b,(size_t)z);got[i]+=(size_t)z;
+                if(got[i]==sizeof(struct fd_telemetry)){
+                    struct fd_telemetry x;memcpy(&x,ready[i],sizeof(x));
+                    int count=i?5:7;
+                    bool expected=x.magic==TEL_MAGIC&&x.kind>=1&&x.kind<=3&&x.fd>=0&&x.fd<256&&
+                        ((x.kind==1&&x.fd<count&&x.flags<0)||(x.kind==2&&x.fd>=count&&x.flags>=0)||(x.kind==3&&x.fd>=count&&x.flags<0&&x.error!=EBADF))&&
+                        x.error>=0&&x.stat_error>=0&&(x.type==0||x.type==S_IFREG||x.type==S_IFCHR||x.type==S_IFBLK||x.type==S_IFDIR||x.type==S_IFIFO||x.type==S_IFSOCK||x.type==S_IFLNK);
+                    if(!expected){r.error=EPROTO;goto done;}
+                    r.tel[i]=x;
+                    if(!denied){denied=true;drain_deadline=now()+300;}
+                }
+            }
         }
-        if(!sent&&got[0]==6&&got[1]==6){
+        if(denied&&r.eof[0]&&r.eof[1]){r.error=EPROTO;goto done;}
+        if(!denied&&!sent&&got[0]==6&&got[1]==6){
             if(strcmp(ready[0],"READY\n")||strcmp(ready[1],"READY\n")||__atomic_load_n((uint32_t*)mem,__ATOMIC_ACQUIRE)!=0x87654321u){r.error=EPROTO;goto done;}
             r.stage=ST_MAPS;for(int i=0;i<2;i++)if(!(r.maps[i]=maps(r.pid[i],h[0].mem))){r.error=EACCES;goto done;}
             if(observe&&!observe(ctx,pidfd[0],r.pid[0],pidfd[1],r.pid[1])){r.error=EPROTO;goto done;}

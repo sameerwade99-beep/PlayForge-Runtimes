@@ -18,6 +18,8 @@ PF403_SHA="daac51f76ae2ff4d9493ca2b6afd3560b5d87a94d31637d5949dfa536c653852"
 MANIFEST_SHA="867342aa216a29a37e4599c2e2010c97ede99209d22e43fb649bf300849207c0"
 PF444_ZIP_SHA="004f0ad6471380ab7d88cea4b01889866c4ab9fb8850e51381f78b63dcb38a8a"
 PF444_SHA="00d04c9f5d885243c122b0425cf053f26e8416acab8720dbcf8ba346369188d7"
+CLOSURE_ZIP_SHA="8bb7212423459ae19666e50dc7ccfa4079cb9fded1f4d5e73e5955b3b874b17a"
+CLOSURE_MANIFEST_SHA="1475e1e0b00abd7623a493d23da10191d4d3639d0cedb4fcdc4b95589af2075b"
 PF444_PATH="/runtime/prefix/drive_c/pf444.exe"
 PREFIX="/runtime/prefix"
 PAGE=4096
@@ -78,10 +80,12 @@ class Kind(str,Enum):
     DIR="directory"
     LINK="fixed_symlink"
     SECTION="mutable_nx_section"
+    SYSTEM="pinned_system_data"
+    GLIBC="pinned_glibc"
 
 class AssetStore:
     """Exact archive bytes are trusted-input capability, never guest pathname."""
-    def __init__(self, candidate:bytes, pe_zip:bytes):
+    def __init__(self, candidate:bytes, pe_zip:bytes, closure_zip:bytes|None=None):
         exact(type(candidate) is bytes and len(candidate)==79526693 and digest(candidate)==PF403_SHA)
         exact(type(pe_zip) is bytes and len(pe_zip)==101958 and digest(pe_zip)==PF444_ZIP_SHA)
         self.z=zipfile.ZipFile(io.BytesIO(candidate),"r")
@@ -128,8 +132,29 @@ class AssetStore:
             self.pe=z.read("PF444-CPU/PF444-CPU.exe")
         exact(len(self.pe)==252082 and digest(self.pe)==PF444_SHA and self.pe[:2]==b"MZ")
         nodes[PF444_PATH]={"kind":Kind.FIXED_PE.value,"size":len(self.pe),"mode":0o444,"sha256":PF444_SHA}
+        self.external={};self.closure=closure_zip is not None
+        if self.closure:
+            exact(type(closure_zip) is bytes and len(closure_zip)==6412839 and digest(closure_zip)==CLOSURE_ZIP_SHA)
+            with zipfile.ZipFile(io.BytesIO(closure_zip),"r") as cz:
+                raw=cz.read("closure-manifest.json");exact(digest(raw)==CLOSURE_MANIFEST_SHA)
+                cm=unique_json(raw)
+                exact(cm["package_sha256"]=="d821b41fc59cb4978ecd53bc83e5c964ac15d305c8d2ac4c8a35aebe55010fb9" and digest(cz.read("libc6_amd64.deb"))==cm["package_sha256"])
+                exact(cm["snapshot"]=="20261114T000000Z" and cm["package_architecture"]=="amd64" and len(cm["glibc"])==8 and len(cm["fixtures"])==4)
+                for path in ("/etc","/lib","/lib64","/lib/x86_64-linux-gnu"):
+                    nodes[path]={"kind":Kind.DIR.value,"size":0,"mode":0o555}
+                for name,v in cm["glibc"].items():
+                    b=cz.read("closure/"+name);exact(len(b)==v["size"] and digest(b)==v["sha256"])
+                    self.external[v["sha256"]]=b
+                    nodes["/lib/x86_64-linux-gnu/"+name]={"kind":Kind.GLIBC.value,"size":len(b),"mode":0o555,"sha256":v["sha256"]}
+                for name,v in cm["fixtures"].items():
+                    b=cz.read("closure/"+v["member"]);exact(len(b)==v["size"] and digest(b)==v["sha256"])
+                    self.external[v["sha256"]]=b
+                    nodes["/"+name]={"kind":Kind.SYSTEM.value,"size":len(b),"mode":0o444,"sha256":v["sha256"]}
+                exact(cm["virtual_alias"]=={"/lib64/ld-linux-x86-64.so.2":"../lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"})
+                for path,target in cm["virtual_alias"].items():nodes[path]={"kind":Kind.LINK.value,"size":len(target),"mode":0o777,"target":target}
         rows=[dict(path=path,object_id=i+1,**nodes[path]) for i,path in enumerate(sorted(nodes))]
         self.manifest=canonical({"version":1,"archive_sha256":PF403_SHA,"source_manifest_sha256":MANIFEST_SHA,
+                                 **({"authenticated_guest_closure_sha256":CLOSURE_MANIFEST_SHA} if self.closure else {}),
                                  "fixed_pe_sha256":PF444_SHA,"rows":rows,
                                  "limits":{"io":IO_MAX,"page":PAGE,"cache":CACHE_MAX,"dirty":DIRTY_MAX,"prefix":PREFIX_MAX,
                                            "file":FILE_MAX,"section":SECTION_MAX,"section_total":SECTION_TOTAL_MAX,"sections":MAX_SECTIONS,"nodes":MAX_NODES,"handles":MAX_HANDLES,"tickets":MAX_TICKETS}})
@@ -137,6 +162,7 @@ class AssetStore:
     def get(self,h):
         if self.closed: fail(errno.EBADF)
         if h==PF444_SHA:return self.pe
+        if h in self.external:return self.external[h]
         if h not in self.blobs:fail(errno.ENOENT)
         if h in self.cache:self.cache.move_to_end(h);return self.cache[h]
         n=self.blobs[h]
@@ -150,7 +176,7 @@ class AssetStore:
         return b
     def close(self):
         self.cache.clear();self.cache_bytes=0;self.z.close();self.closed=True
-        self.pe=b""
+        self.pe=b"";self.external.clear()
 
 @dataclass
 class Node:
@@ -254,7 +280,7 @@ class Vfs:
                 if not parts:fail(errno.EACCES)
                 parts.pop();continue
             parts.append(c);p="/"+"/".join(parts)
-            if parts[0]!="runtime":fail(errno.EACCES)
+            if parts[0]!="runtime" and not (self.store.closure and parts[0] in ("etc","lib","lib64")):fail(errno.EACCES)
             # Intermediate components must exist; only final create may be absent.
             rest=bool(todo)
             if p not in self.paths:
@@ -263,7 +289,8 @@ class Vfs:
             n=self.nodes[self.paths[p]]
             if n.kind==Kind.LINK and (rest or follow):
                 links+=1
-                if links>1 or p!=PREFIX+"/dosdevices/c:" or n.target!="../drive_c":fail(errno.ELOOP)
+                allowed=(p==PREFIX+"/dosdevices/c:" and n.target=="../drive_c") or (self.store.closure and p=="/lib64/ld-linux-x86-64.so.2" and n.target=="../lib/x86_64-linux-gnu/ld-linux-x86-64.so.2")
+                if links>2 or not allowed:fail(errno.ELOOP)
                 parts.pop();todo=n.target.split("/")+todo;continue
             if rest and n.kind!=Kind.DIR:fail(errno.ENOTDIR)
         return "/"+"/".join(parts)

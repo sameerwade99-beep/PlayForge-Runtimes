@@ -106,7 +106,8 @@ jobs:
           printf '#define PF_ENGINE_SIZE 13972152\n#define PF_ENGINE_SHA "6b4d744f45db4a27f849ad2cd92639b2a90069ed6be9ae38519c49a1721ab53a"\n' > pf_lifecycle_pins.h
           "$cc" -Wall -Wextra -Werror -O2 -fPIE -pie -Wl,-z,max-page-size=16384 -I. "$src/lifecycle/fixed-launcher.c" -o lib/arm64-v8a/libplayforge_pf450_launcher.so
           printf '#define PF_LAUNCHER_SIZE %s\n#define PF_LAUNCHER_SHA "%s"\n' "$(stat -c %s lib/arm64-v8a/libplayforge_pf450_launcher.so)" "$(sha256sum lib/arm64-v8a/libplayforge_pf450_launcher.so | cut -d' ' -f1)" > pf_supervisor_pins.h
-          "$cc" -Wall -Wextra -Werror -O2 -fPIC -shared -pthread -Wl,-z,max-page-size=16384 -Wl,--no-undefined -I. "$src/lifecycle/native-supervisor.c" "$src/asset-slice.c" -o lib/arm64-v8a/libplayforge_pf450_lifecycle.so
+          "$cc" -Wall -Wextra -Werror -Wno-unused-function -O2 -fPIC -I. -c "$src/asset-slice.c" -o asset-slice.o
+          "$cc" -Wall -Wextra -Werror -O2 -fPIC -shared -pthread -Wl,-z,max-page-size=16384 -Wl,--no-undefined -I. "$src/lifecycle/native-supervisor.c" asset-slice.o -o lib/arm64-v8a/libplayforge_pf450_lifecycle.so
           pass=$(openssl rand -hex 16);umask 077;printf %s "$pass" > signer.pass
           keytool -genkeypair -keystore research-test.jks -storepass "$pass" -keypass "$pass" -alias pf450-research -dname "CN=PF450 Signed Asset Research Only" -keyalg RSA -keysize 3072 -validity 365 -noprompt
           keytool -exportcert -keystore research-test.jks -storepass "$pass" -alias pf450-research -file signer.der

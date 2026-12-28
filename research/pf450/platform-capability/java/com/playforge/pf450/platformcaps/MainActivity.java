@@ -1,4 +1,4 @@
-package com.playforge.pf450.platformtelemetry;
+package com.playforge.pf450.platformalias;
 import android.app.Activity;
 import android.content.*;
 import android.os.*;
@@ -83,7 +83,7 @@ public final class MainActivity extends Activity {
             try{
                 data.enforceNoDataAvail();
                 if(code==Protocol.PAUSED)Protocol.require(v.pid>1&&v.pid2>1&&v.pid!=v.pid2&&(phase==Protocol.SERVICE_DEATH?v.fd!=null&&v.fd2!=null:v.fd==null&&v.fd2==null));
-                if(code==Protocol.RESULT)Protocol.require(v.values!=null&&v.values.length==32);
+                if(code==Protocol.RESULT)Protocol.require(v.values!=null&&v.values.length==37);
                 Protocol.require(queue.offer(v));accepted=true;reply.writeNoException();return true;
             }finally{if(!accepted){Protocol.close(v.fd);Protocol.close(v.fd2);}}
         }
@@ -94,7 +94,7 @@ public final class MainActivity extends Activity {
         }
         @Override public synchronized void close(){closed=true;Event e;while((e=queue.poll())!=null){Protocol.close(e.fd);Protocol.close(e.fd2);}}
     }
-    private String name(int phase){return new String[]{"UNUSED_VERSION","INERT_TYPED_IPC","UNUSED_NX","CANCEL","BINDER_OWNER_DEATH","TIMEOUT","SERVICE_DEATH"}[phase];}
+    private String name(int phase){return new String[]{"UNUSED_VERSION","SHARED_ALIAS_TYPED_IPC","UNUSED_NX","CANCEL","BINDER_OWNER_DEATH","TIMEOUT","SERVICE_DEATH"}[phase];}
     private long token(){long t;do{t=random.nextLong()&Long.MAX_VALUE;}while(t==0);return t;}
     private void phase(Binding binding,int phase)throws Exception{
         require(!stop.get(),"user cancelled");
@@ -131,6 +131,7 @@ public final class MainActivity extends Activity {
             log("PF450_PLATFORM_RESULT phase="+name(phase)+" outcome="+r[0]+" stage="+r[1]+" errno="+r[2]+" pids="+r[3]+","+r[4]+" statuses="+r[5]+","+r[6]+" reaped="+r[7]+","+r[8]+" eof="+r[9]+","+r[10]+" maps="+r[11]+","+r[12]+" closed="+r[13]+" control_closed="+end.closed);
             log("PF450_PLATFORM_SHARED_META type="+r[14]+" size="+r[15]+" protect_errno="+r[16]+" rx_errno="+r[17]);
             for(int role=0;role<2;role++){int k=18+role*7;log("PF450_PLATFORM_FD_TELEMETRY role="+role+" magic="+r[k]+" kind="+r[k+1]+" fd="+r[k+2]+" errno="+r[k+3]+" flags="+r[k+4]+" type="+r[k+5]+" stat_errno="+r[k+6]);}
+            log("PF450_PLATFORM_ALIAS alias="+r[32]+" child_rx="+r[33]+","+r[34]+" api_before="+r[35]+" api_after="+r[36]);
             if(r[0]==6){require(r[1]==5&&r[2]==0&&r[3]==-1&&r[4]==-1&&r[13]==1&&end.closed==1,"RX terminal cleanup");finished=true;throw new IOException("EXEC_MAPPING_ALLOWED_NO_FALLBACK_NO_BYTES_EXECUTED");}
             require(PhaseGate.result(phase,r,end.closed),"platform capability gate");finished=true;
         }finally{

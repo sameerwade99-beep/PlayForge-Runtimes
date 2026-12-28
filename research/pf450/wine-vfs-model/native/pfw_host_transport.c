@@ -115,3 +115,46 @@ done:
     }
     return r;
 }
+
+// V6 opt-in deferred control actor; all prior channel/auth code unchanged.
+#include "pfw_host_transport_v6.h"
+static uint64_t now_ns(void){struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t)||t.tv_sec<0||t.tv_nsec<0||t.tv_nsec>=1000000000|| (uint64_t)t.tv_sec>UINT64_MAX/UINT64_C(1000000000))return 0;uint64_t n=(uint64_t)t.tv_sec*UINT64_C(1000000000);return n<=UINT64_MAX-(uint64_t)t.tv_nsec?n+(uint64_t)t.tv_nsec:0;}
+static uint16_t tr16(const uint8_t*p){return p[0]|(uint16_t)p[1]<<8;}
+static uint32_t tr32(const uint8_t*p){return tr16(p)|(uint32_t)tr16(p+2)<<16;}
+struct pfw_transport_result pfw_serve_v6(struct pfw_session*s,const struct pfw_channel c[2],int cancel,unsigned m0,unsigned m1,int timeout){
+ struct pfw_transport_result r={.code=PFW_TRANSPORT_IO,.role=2};
+ if(!s||!c||!m0||!m1||m0>64||m1>64||timeout<10||timeout>30000||c[0].fd==c[1].fd||cancel==c[0].fd||cancel==c[1].fd||c[0].peer==c[1].peer||
+   c[0].expected.pid<=0||c[1].expected.pid<=0||c[0].expected.pid==c[1].expected.pid||!fixed_channel(&c[0])||!fixed_channel(&c[1])||(c[0].dev==c[1].dev&&c[0].ino==c[1].ino))goto done;
+ struct stat st;int flags=fcntl(cancel,F_GETFL);if(flags<0||(flags&O_ACCMODE)!=O_RDONLY||fstat(cancel,&st)||!S_ISFIFO(st.st_mode))goto done;
+ uint64_t now=now_ns(),delta=(uint64_t)timeout*UINT64_C(1000000);if(!now||now>UINT64_MAX-delta)goto done;uint64_t end=now+delta;
+ unsigned max[2]={m0,m1};bool pending[2]={false,false};uint8_t req[PFW_FRAME_MAX],resp[PFW_FRAME_MAX];
+ for(;;){
+  r.code=PFW_TRANSPORT_IO;
+  now=now_ns();if(!pfw_v6_advance_time(s,now))goto done;if(now>=end){r.code=PFW_TRANSPORT_TIMEOUT;goto done;}
+  for(unsigned i=0;i<2;i++)if(pending[i]){
+   size_t out=0;if(!pfw_v6_collect_ready(s,c[i].peer,resp,sizeof(resp),&out))goto done;
+   if(out){if(!pfw_send_packet(c[i].fd,resp,out))goto done;pending[i]=false;}
+  }
+  bool complete=r.requests[0]==m0&&r.requests[1]==m1&&!pending[0]&&!pending[1];
+  if(complete&&!pfw_v6_idle(s)){r.code=PFW_TRANSPORT_FRAME;goto done;}
+  uint64_t wake=pfw_v6_next_deadline(s);if(wake>end)wake=end;if(wake<=now)goto done; /* no spinning at expired deadline */
+  int ms=complete?0:(int)((wake-now+UINT64_C(999999))/UINT64_C(1000000));
+  struct pollfd p[3]={{cancel,POLLIN,0},{c[0].fd,POLLIN,0},{c[1].fd,POLLIN,0}};
+  int q=poll(p,3,ms);if(q<0&&errno==EINTR)continue;if(q<0)goto done;
+  if(p[0].revents){unsigned char b;ssize_t z=read(cancel,&b,1);r.code=(z==1&&b=='c')?PFW_TRANSPORT_CANCEL:PFW_TRANSPORT_IO;goto done;}
+  if(!q){if(complete){r.code=PFW_TRANSPORT_OK;goto done;}continue;}
+  for(unsigned i=0;i<2;i++){
+   if(!p[i+1].revents)continue;r.role=i;
+   size_t n=0,out=0;unsigned fds=0,closed=0;r.code=pfw_receive_packet(c[i].fd,&c[i].expected,req,sizeof(req),&n,&fds,&closed);
+   r.unexpected_fds+=fds;r.closed_fds+=closed;if(r.code!=PFW_TRANSPORT_OK)goto done;r.credentials[i]++;r.code=PFW_TRANSPORT_IO;
+   now=now_ns();if(!pfw_v6_advance_time(s,now))goto done;if(now>=end){r.code=PFW_TRANSPORT_TIMEOUT;goto done;}
+   if(pending[i]||r.requests[i]>=max[i]||!pfw_dispatch_frame(s,c[i].peer,req,n,resp,sizeof(resp),&out)){r.code=PFW_TRANSPORT_FRAME;goto done;}
+   if(out<40){r.code=PFW_TRANSPORT_FRAME;goto done;}if(tr32(resp+32)==PFW_V6_DEFERRED){
+     if(out!=40||tr16(resp+6)!=PFW_V6_WAIT_RESUME){r.code=PFW_TRANSPORT_FRAME;goto done;}pending[i]=true;
+   }else if(!pfw_send_packet(c[i].fd,resp,out)){r.code=PFW_TRANSPORT_IO;goto done;}
+   r.requests[i]++;r.code=PFW_TRANSPORT_IO;
+  }
+ }
+done:
+ if(r.code!=PFW_TRANSPORT_OK&&s&&c){if(c[0].peer)pfw_peer_close(s,c[0].peer);if(c[1].peer)pfw_peer_close(s,c[1].peer);}return r;
+}

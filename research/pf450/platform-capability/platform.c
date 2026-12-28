@@ -157,7 +157,15 @@ static int spawn_child(const char *path,int role,const int *fds,int count,pid_t 
 #ifdef __ANDROID__
     if((e=posix_spawnattr_setflags(&at,POSIX_SPAWN_CLOEXEC_DEFAULT)))goto end;
 #else
+    #if defined(PF_HOST_EXTRA_FD)
+    if((e=posix_spawn_file_actions_adddup2(&a,held[0],count)))goto end;
+    if((e=posix_spawn_file_actions_addclosefrom_np(&a,count+1)))goto end;
+#else
     if((e=posix_spawn_file_actions_addclosefrom_np(&a,count)))goto end;
+#if defined(PF_HOST_MISSING_FD)
+    if((e=posix_spawn_file_actions_addclose(&a,count-1)))goto end;
+#endif
+#endif
 #endif
     char pp[32],rr[2]={(char)('0'+role),0};snprintf(pp,sizeof(pp),"%ld",(long)getpid());char *argv[]={(char*)path,rr,pp,NULL},*env[]={"LC_ALL=C",NULL};
     e=posix_spawn(pid,path,&a,&at,argv,env);

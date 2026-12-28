@@ -52,7 +52,12 @@ static int shm_new(void){
 #ifdef __ANDROID__
 return ASharedMemory_create("PF450_INERT_SCRATCH",SZ);
 #else
-char p[]="/dev/shm/pf450-platform-XXXXXX";int f=mkostemp(p,O_CLOEXEC);if(f<0)return -1;if(unlink(p)||ftruncate(f,SZ)){int e=errno;close(f);errno=e;return -1;}return f;
+#ifdef PF_HOST_RX_ALLOWED
+char p[]="/tmp/pf450-platform-XXXXXX";
+#else
+char p[]="/dev/shm/pf450-platform-XXXXXX";
+#endif
+int f=mkostemp(p,O_CLOEXEC);if(f<0)return -1;if(unlink(p)||ftruncate(f,SZ)){int e=errno;close(f);errno=e;return -1;}return f;
 #endif
 }
 static int shm_protect(int f){
@@ -176,6 +181,9 @@ struct result platform_run(const char *dir,int control,bool pause,int timeout,ob
     }
     cf(&peer[0]);cf(&peer[1]);cf(&pp[0]);cf(&typed[0]);cf(&nullfd);
     h[0].pid=r.pid[1];h[1].pid=r.pid[0];
+#if !defined(__ANDROID__) && defined(PF_HOST_WRONG_PEER)
+    h[1].pid=getpid();
+#endif
     if(!wr(in[0][1],&h[0],sizeof(h[0]))||!wr(in[1][1],&h[1],sizeof(h[1]))){r.error=errno;goto done;}
     r.stage=ST_READY;char ready[2][7]={{0},{0}};size_t got[2]={0,0};bool sent=false;
     for(;;){

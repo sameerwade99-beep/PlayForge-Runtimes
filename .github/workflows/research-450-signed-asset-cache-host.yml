@@ -1,0 +1,145 @@
+name: PF450 signed asset cache host research (no Android APK)
+on:
+  push:
+    branches: [research-450-signed-asset-cache]
+    paths: ['.github/workflows/research-450-signed-asset-cache-host.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore original exact fixture and build fixed freestanding asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pf450-asset-host/report"
+          cd "$RUNNER_TEMP/pf450-asset-host"
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18016898242/zip > retained-host.zip
+          echo '0cf61029e1c5df3a93674c81ca6fc764a58c634c716df84008c1cbcb017056b6  retained-host.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import hashlib,pathlib,zipfile
+          with zipfile.ZipFile('retained-host.zip') as z:
+              names=[n for n in z.namelist() if n=='fixture.bin' or n.endswith('/fixture.bin')]
+              assert len(names)==1
+              b=z.read(names[0]);assert len(b)==4096 and hashlib.sha256(b).hexdigest()=='a96347fefd2c52fb6a54bca5690018d87835382ce7c220a79c55e179976c792c'
+              pathlib.Path('fixture.bin').write_bytes(b)
+          PY
+          src="$GITHUB_WORKSPACE/research/pf450/signed-asset-cache"
+          gcc -nostdlib -static -fno-pie -no-pie -Wl,--build-id=none "$src/guest.S" -o guest.data
+          readelf -W -h -l -d guest.data > report/guest-elf.txt
+          python3 - <<'PY'
+          import hashlib,pathlib,struct
+          p=pathlib.Path;g=p('guest.data').read_bytes();f=p('fixture.bin').read_bytes()
+          assert 1024<len(g)<65536 and g.count(f)==1
+          assert g[:7]==b'\x7fELF\x02\x01\x01' and struct.unpack_from('<HH',g,16)==(2,62)
+          assert struct.unpack_from('<I',g,48)[0]==0
+          off=struct.unpack_from('<Q',g,32)[0];size,count=struct.unpack_from('<HH',g,54)
+          assert size==56 and 0<count<=16
+          stack=loads=0
+          for i in range(count):
+              typ,flags,o,v,pa,fs,ms,a=struct.unpack_from('<IIQQQQQQ',g,off+i*size)
+              assert typ not in (2,3)
+              if typ==1:
+                  loads+=1;assert flags&3!=3 and o<=len(g) and fs<=len(g)-o and fs<=ms
+              elif typ==0x6474e551:stack+=1;assert not flags&1
+          assert stack==1 and loads>=2
+          digest=hashlib.sha256(g).hexdigest()
+          p('pf450-asset-pins.h').write_text('#define PF450_ASSET_SIZE '+str(len(g))+'\n#define PF450_ASSET_SHA "'+digest+'"\n')
+          print('PF450_ASSET_FIXED_ELF_PINNED',len(g),digest)
+          PY
+          sha256sum guest.data fixture.bin | tee report/fixed-asset.sha256
+      - name: Create and verify signed root-owned immutable host model and exact slice
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-asset-host"
+          src="$GITHUB_WORKSPACE/research/pf450/signed-asset-cache"
+          mkdir model-installed
+          python3 - <<'PY'
+          import pathlib,struct,zipfile
+          p=pathlib.Path;asset=p('guest.data').read_bytes()
+          bundle=p('model-installed/base-resource.zip')
+          with zipfile.ZipFile(bundle,'w',compression=zipfile.ZIP_STORED) as z:
+              z.writestr('assets/prefix-not-guest.data',b'PF450_PREFIX_NOT_GUEST'*117)
+              z.writestr('assets/fixed-guest.data',asset)
+              z.writestr('assets/suffix-not-guest.data',b'PF450_SUFFIX_NOT_GUEST'*139)
+          with zipfile.ZipFile(bundle) as z:
+              a=z.getinfo('assets/fixed-guest.data')
+              assert a.compress_type==zipfile.ZIP_STORED and a.file_size==len(asset)
+          raw=bytearray(bundle.read_bytes());n,e=struct.unpack_from('<HH',raw,a.header_offset+26)
+          offset=a.header_offset+30+n+e
+          assert raw[offset:offset+len(asset)]==asset
+          raw[offset]^=1
+          p('model-installed/altered-resource.zip').write_bytes(raw)
+          p('report/model-slice.txt').write_text(f'offset={offset} length={len(asset)} prefix_suffix_present=true\n')
+          PY
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout model-key.pem -out model-cert.pem -days 1 -subj '/CN=PF450 Host Signed Resource Model Only' >/dev/null 2>&1
+          openssl cms -sign -binary -in model-installed/base-resource.zip -signer model-cert.pem -inkey model-key.pem -outform DER -out model.sig -nosmimecap -md sha256
+          openssl cms -verify -binary -inform DER -in model.sig -content model-installed/base-resource.zip -CAfile model-cert.pem -purpose any -out /dev/null
+          if openssl cms -verify -binary -inform DER -in model.sig -content model-installed/altered-resource.zip -CAfile model-cert.pem -purpose any -out /dev/null 2>report/tampered-signature.txt; then echo 'Tampered source unexpectedly verified';exit 1;fi
+          rm model-key.pem
+          openssl x509 -in model-cert.pem -outform DER | sha256sum | tee report/model-cert.sha256
+          sha256sum model-installed/base-resource.zip model.sig > report/model-signed.sha256
+          sudo chown root:root model-installed model-installed/base-resource.zip model-installed/altered-resource.zip
+          sudo chmod 0444 model-installed/base-resource.zip model-installed/altered-resource.zip
+          sudo chmod 0555 model-installed
+          test "$(id -u)" != 0
+          gcc -Wall -Wextra -Werror -Wno-unused-function -O2 -fPIC -shared -I. "$src/asset-slice.c" -o libasset-reader.so
+          PF450_SOURCE_ONLY=1 python3 "$src/host-proof.py" | tee report/source-proof.txt
+          grep -qx PF450_ASSET_HOST_ROOT_OWNED_IMMUTABLE_MODEL_EXACT_SLICE_OK_SOURCE_FD_CLOSED report/source-proof.txt
+          echo PF450_ASSET_HOST_MODEL_SIGNER_TAMPER_DENIED_SOURCE_ONLY_OK
+      - name: Build only new fixed cache host QEMU target after source gate
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-asset-host"
+          ulimit -c 0
+          grep -qx PF450_ASSET_HOST_ROOT_OWNED_IMMUTABLE_MODEL_EXACT_SLICE_OK_SOURCE_FD_CLOSED report/source-proof.txt
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc make ninja-build pkg-config libglib2.0-dev libpixman-1-dev libffi-dev python3-venv gettext
+          python3 -m venv meson-env
+          meson-env/bin/pip install 'meson==1.8.5'
+          export PATH="$PWD/meson-env/bin:$PATH"
+          curl -fL --retry 3 https://download.qemu.org/qemu-11.1.4.tar.xz -o qemu-11.1.4.tar.xz
+          echo '2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458  qemu-11.1.4.tar.xz' | sha256sum -c -
+          test "$(stat -c %s qemu-11.1.4.tar.xz)" = 141844288
+          tar -xJf qemu-11.1.4.tar.xz
+          src="$GITHUB_WORKSPACE/research/pf450/signed-asset-cache"
+          cd qemu-11.1.4
+          cp "$src/fixed-cache-gate.inc" linux-user/pf450-fixed-cache-gate.inc
+          cp ../pf450-asset-pins.h linux-user/
+          python3 "$src/patch-qemu.py" | tee ../report/source-scope.txt
+          sha256sum linux-user/mmap.c linux-user/main.c linux-user/linuxload.c linux-user/elfload.c linux-user/loader.h tcg/region.c linux-user/pf450-fixed-cache-gate.inc linux-user/pf450-asset-pins.h > ../report/patched-source.sha256
+          cd ..
+          mkdir build
+          cd build
+          ../qemu-11.1.4/configure --target-list=x86_64-linux-user --without-default-features --enable-tcg --disable-tcg-interpreter --disable-docs --disable-werror > ../report/configure.log 2>&1 || { tail -n 80 ../report/configure.log;exit 1; }
+          ninja -j2 qemu-x86_64 > ../report/build.log 2>&1 || { tail -n 120 ../report/build.log;exit 1; }
+          grep -F 'tcg/tcg.c' compile_commands.json >/dev/null
+          ! grep -F 'tcg/tci.c' compile_commands.json >/dev/null
+          sha256sum qemu-x86_64 | tee ../report/host-engine.sha256
+      - name: Prove fixed resource cache RX SMC NX and immutable source no guest FD
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pf450-asset-host"
+          python3 "$GITHUB_WORKSPACE/research/pf450/signed-asset-cache/host-proof.py" | tee report/evidence.txt
+          grep -qx PF450_ASSET_HOST_PROOF_COMPLETE_NO_ANDROID_APK_NO_WINE_NO_FPS report/evidence.txt
+          sha256sum -c report/model-signed.sha256
+      - name: Retain host-only fixed source and proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pf450-signed-asset-cache-host-proof
+          path: |
+            ${{ runner.temp }}/pf450-asset-host/report/
+            ${{ runner.temp }}/pf450-asset-host/guest.data
+            ${{ runner.temp }}/pf450-asset-host/fixture.bin
+            ${{ runner.temp }}/pf450-asset-host/pf450-asset-pins.h
+            ${{ runner.temp }}/pf450-asset-host/model-installed/base-resource.zip
+            ${{ runner.temp }}/pf450-asset-host/model-cert.pem
+            ${{ runner.temp }}/pf450-asset-host/model.sig
+            ${{ runner.temp }}/pf450-asset-host/build/qemu-x86_64
+          retention-days: 14

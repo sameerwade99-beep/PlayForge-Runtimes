@@ -184,7 +184,7 @@ static abi_long pf450_dyn_dispatch(CPUArchState *env,int no,abi_long a,abi_long 
     switch(no){
     case TARGET_NR_openat:{
         if(c&~(O_CLOEXEC|O_DIRECTORY|O_RDONLY|O_LARGEFILE))return -TARGET_EACCES;
-        char *p=lock_user_string(b);if(!p)return -TARGET_EFAULT;int id=vc_path(a,p);unlock_user(p,b,0);
+        char *p=lock_user_string(b);if(!p)return -TARGET_EFAULT;int id=vc_path((int32_t)(uint32_t)a,p);unlock_user(p,b,0);
         if(id<0)return id;
         if((c&O_DIRECTORY)&&!vc_dir(id))return -TARGET_ENOTDIR;
         bool shared=pf450_role==1&&id==VC_DATA&&!shared_opened;
@@ -192,7 +192,7 @@ static abi_long pf450_dyn_dispatch(CPUArchState *env,int no,abi_long a,abi_long 
     }
     case TARGET_NR_newfstatat:{
         char *p=lock_user_string(b);if(!p)return -TARGET_EFAULT;
-        int id=(!*p&&d==AT_EMPTY_PATH&&o)?o->id:vc_path(a,p);unlock_user(p,b,0);
+        int id=(!*p&&d==AT_EMPTY_PATH&&o)?o->id:vc_path((int32_t)(uint32_t)a,p);unlock_user(p,b,0);
         return id<0?id:vc_stat(env,id,c);
     }
     case TARGET_NR_fstat:return o?vc_stat(env,o->id,b):-TARGET_EBADF;
@@ -216,7 +216,7 @@ static abi_long pf450_dyn_dispatch(CPUArchState *env,int no,abi_long a,abi_long 
     }
     case TARGET_NR_dup:return o?vc_handle(o):-TARGET_EBADF;
     case TARGET_NR_close:if(o){handles[a-VC_BASE]=NULL;o->refs--;return 0;}return -TARGET_EBADF;
-    case TARGET_NR_mmap:return vc_map(a,b,c,d,e,f);
+    case TARGET_NR_mmap:return vc_map(a,b,c,d,(int32_t)(uint32_t)e,f); /* Linux fd argument is signed int32, including zero-extended -1. */
     case TARGET_NR_mprotect:if(b<=0||b>16*1024*1024||(c&~7)||(c&6)==6||(scratch_mapped&&overlaps(a,b,scratch_start,4096)&&(c&PROT_EXEC)))return -TARGET_EACCES;break;
     case TARGET_NR_munmap:if(b<=0||b>16*1024*1024)return -TARGET_EINVAL;if(scratch_mapped&&overlaps(a,b,scratch_start,4096)){if(a!=scratch_start||b!=4096)return -TARGET_EACCES;abi_long rc=get_errno(target_munmap(a,b));if(!rc)scratch_mapped=false;return rc;}break;
     case TARGET_NR_brk:

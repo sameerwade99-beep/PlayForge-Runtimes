@@ -32,4 +32,7 @@ bool pfw_c0_engine_stdio(struct pfw_session*,const struct pfw_authenticated_peer
 bool pfw_c0_engine_frozen_stdio(struct pfw_session*,const uint8_t epoch[16],uint8_t out[3][16]);
 bool pfw_c0_engine_bootpack(struct pfw_session*,const struct pfw_authenticated_peer*,const uint8_t epoch[16],unsigned role,uint8_t*out,size_t len);
 size_t pfw_c0_engine_log(struct pfw_session*,unsigned role,unsigned stream,uint8_t*out,size_t cap);
+uint64_t pfw_c0_engine_peer_sequence(struct pfw_session*,const struct pfw_authenticated_peer*,const uint8_t epoch[16]);
+int pfw_c0_engine_worker_commit(struct pfw_session*,const struct pfw_authenticated_peer*,const uint8_t h[16],const struct c0_lease*,const uint8_t challenge[16]);
+bool pfw_c0_engine_observe(struct pfw_session*,const struct pfw_authenticated_peer*,const uint8_t token[16],unsigned*,uint64_t*,uint64_t*);
 #endif

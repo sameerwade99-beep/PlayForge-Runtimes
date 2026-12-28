@@ -1,4 +1,4 @@
-name: PF450 exact original Ubuntu Wine guest closure acquisition (no install or build)
+name: PF450 approved Nov14 authenticated historical exact guest closure (no install or build)
 on:
   push:
     branches: [research-450-wine-vfs-model]

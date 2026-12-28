@@ -1,0 +1,72 @@
+name: PF450 C0 typed shared provider broker host-only
+on:
+  push:
+    branches: [research-450-c0-private-nx-ci]
+    paths: ['.github/workflows/pf450-c0-typed-broker-host.yml']
+permissions:
+  contents: read
+concurrency:
+  group: pf450-c0-typed-broker-host
+  cancel-in-progress: false
+jobs:
+  fixed-provider:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Provision exact private fixture and test trusted fixed-role broker
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd research/pf450/wine-vfs-model/native
+          uid=$(id -u); gid=$(id -g)
+          test "$uid" -ne 0
+          mount_dir=$(mktemp -d "$RUNNER_TEMP/pf450-c0-nx.XXXXXXXX")
+          label=$(basename "$mount_dir")
+          mounted=0
+          cleanup() {
+            rc=$?
+            trap - EXIT
+            if [ "$mounted" = 1 ]; then
+              if [ "$(findmnt -rn -M "$mount_dir" -o SOURCE)" = "$label" ]; then
+                sudo -n umount -- "$mount_dir" || rc=1
+              else
+                echo 'PF450_C0_CLEANUP_IDENTITY_MISMATCH'
+                rc=1
+              fi
+            fi
+            if ! mountpoint -q "$mount_dir"; then
+              rmdir -- "$mount_dir" || rc=1
+              echo 'PF450_C0_PRIVATE_MOUNT_NOT_PRESENT'
+            else
+              rc=1
+            fi
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          test -d "$mount_dir" && test ! -L "$mount_dir"
+          [[ "$mount_dir" =~ ^/[a-zA-Z0-9_./-]+$ ]]
+          test "$(stat -c '%u:%g:%a' "$mount_dir")" = "$uid:$gid:700"
+          test -z "$(ls -A "$mount_dir")"
+          ! mountpoint -q "$mount_dir"
+          sha256sum c0_section_provider.h c0_section_provider.c c0_typed_broker_host_test.c pfw_host_transport.c
+          test "$(sha256sum c0_section_provider.h | cut -d' ' -f1)" = 24dd670cd46ec318b7806ce6212980723f0097eb3bd9a5902ca9077580d62d53
+          test "$(sha256sum c0_section_provider.c | cut -d' ' -f1)" = adc79a560c114226b961b439664ffbdfdd244273ec48cfd3c18f0e834cc29dc0
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation "-DC0_TEST_PRIVATE_MOUNT=\"$mount_dir\"" -ffunction-sections -fdata-sections -Wl,--gc-sections c0_section_provider.c c0_typed_broker_host_test.c pfw_host_transport.c -o "$RUNNER_TEMP/pf450-c0-typed-broker"
+          # New root-provisioned mount in a fresh VM. Never remount/change an existing mount.
+          # Any provisioning failure terminates. No fallback.
+          sudo -n mount -t tmpfs -o "rw,noexec,nosuid,nodev,size=4M,mode=0700,uid=$uid,gid=$gid" "$label" "$mount_dir"
+          mounted=1
+          test "$(findmnt -rn -M "$mount_dir" -o TARGET)" = "$mount_dir"
+          test "$(findmnt -rn -M "$mount_dir" -o SOURCE)" = "$label"
+          test "$(findmnt -rn -M "$mount_dir" -o FSTYPE)" = tmpfs
+          opts=$(findmnt -rn -M "$mount_dir" -o OPTIONS)
+          for flag in rw noexec nosuid nodev; do
+            case ",$opts," in *",$flag,"*) ;; *) exit 1;; esac
+          done
+          test "$(stat -c '%u:%g:%a' "$mount_dir")" = "$uid:$gid:700"
+          test "$(df -B1 --output=size "$mount_dir" | tail -1 | tr -d ' ')" = 4194304
+          printf 'PF450_C0_NEW_PRIVATE_MOUNT %s owner_mode=0700 capacity=4194304 runner_uid=%s\n' "$opts" "$uid"
+          # Existing exact backing gate requires inert RX mmap + mprotect RX denial.
+          # Broker and worker only run as normal unprivileged runner, never with sudo.
+          "$RUNNER_TEMP/pf450-c0-typed-broker"

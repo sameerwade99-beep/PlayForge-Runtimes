@@ -1,0 +1,122 @@
+name: PF450 C0 retained candidate epoch predicate incremental link
+on:
+  push:
+    branches: [research-450-c0-engine-adapter]
+    paths: ['.github/workflows/pf450-c0-epoch-incremental.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  incremental:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/pf450-c0-engine/build
+            ${{ runner.temp }}/pf450-c0-engine/qemu-11.1.4
+            ${{ runner.temp }}/pf450-c0-engine/meson-env
+          key: pf450-c0-host-configured-52412933081
+          fail-on-cache-miss: true
+      - name: Authenticate retained cache and exact source-only delta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/pf450-c0-engine"; mkdir -p "$d/report"
+          src="$GITHUB_WORKSPACE/research/pf450/wine-vfs-model"
+          cd "$d"
+          test -f build/build.ninja && test -f build/.ninja_log && test -x build/qemu-x86_64
+          echo '546185fb1e799be7996c48f4412581a09a8310c65e123ea76f68e61b4c2008ea  build/qemu-x86_64' | sha256sum -c -
+          test "$(stat -c %s build/qemu-x86_64)" = 14422520
+          gh api repos/sameerwade99-beep/PlayForge-Runtimes/actions/artifacts/18100215099 | jq -e '.workflow_run.id==52412933081 and .size_in_bytes==5847241 and .digest=="sha256:690714da5f9e09c1476959ebcabb8c41ac76410b5ac1dcf5858078ac62cd2cb7"' >/dev/null
+          curl --fail --location --silent --show-error --connect-timeout 20 --max-time 180 --max-filesize 5847241 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/sameerwade99-beep/PlayForge-Runtimes/actions/artifacts/18100215099/zip" -o previous.zip
+          test "$(stat -c %s previous.zip)" = 5847241
+          echo '690714da5f9e09c1476959ebcabb8c41ac76410b5ac1dcf5858078ac62cd2cb7  previous.zip' | sha256sum -c -
+          unzip -p previous.zip report/patched-source.sha256 > report/retained-patched-source.sha256
+          test -s report/retained-patched-source.sha256
+          cd qemu-11.1.4
+          sha256sum -c ../report/retained-patched-source.sha256
+          python3 - "$src/engine-adapter-draft/pf450-c0-boot.inc" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path('linux-user/pf450-c0-boot.inc')
+          old=p.read_text()
+          old_pred='||c0_zero(h+40,16)||'
+          new_pred='||(c0_role==3?c0_zero(h+40,16):!c0_zero(h+40,16))||'
+          assert old.count(old_pred)==1
+          new=Path(sys.argv[1]).read_text()
+          assert new==old.replace(old_pred,new_pred)
+          p.write_text(new)
+          print('PF450_C0_EXACT_ONE_EPOCH_PREDICATE_DELTA_OK')
+          PY
+          sha256sum linux-user/mmap.c linux-user/main.c linux-user/linuxload.c linux-user/elfload.c linux-user/loader.h linux-user/syscall.c linux-user/signal.c linux-user/uaccess.c accel/tcg/user-exec.c tcg/region.c linux-user/pf450-c0-* linux-user/pfw_* > ../report/patched-source.sha256
+          diff -u ../report/retained-patched-source.sha256 ../report/patched-source.sha256 > ../report/source-delta.txt || test "$?" = 1
+          python3 - <<'PY'
+          from pathlib import Path
+          old=dict((x.split()[1],x.split()[0]) for x in Path('../report/retained-patched-source.sha256').read_text().splitlines())
+          new=dict((x.split()[1],x.split()[0]) for x in Path('../report/patched-source.sha256').read_text().splitlines())
+          assert old.keys()==new.keys()
+          assert [k for k in old if old[k]!=new[k]]==['linux-user/pf450-c0-boot.inc']
+          print('PF450_C0_EXACT_ONE_SOURCE_FILE_HASH_CHANGED')
+          PY
+      - name: Incremental compile only one changed translation unit and link
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc make ninja-build pkg-config libglib2.0-dev libpixman-1-dev libffi-dev libssl-dev python3-venv gettext binutils
+          d="$RUNNER_TEMP/pf450-c0-engine"
+          export PATH="$d/meson-env/bin:$PATH"
+          cd "$d/build"
+          ninja -n qemu-x86_64 > ../report/dry-run.txt
+          cat ../report/dry-run.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          a=Path('../report/dry-run.txt').read_text().splitlines()
+          tasks=[x for x in a if re.match(r'^\[\d+/\d+\]',x)]
+          assert len(tasks)==2,tasks
+          assert 'Compiling C object' in tasks[0] and 'linux-user_main.c.o' in tasks[0],tasks
+          assert 'Linking target qemu-x86_64' in tasks[1],tasks
+          print('PF450_C0_CACHE_INCREMENTAL_PLAN_EXACT_ONE_TU_LINK')
+          PY
+          ninja -j2 qemu-x86_64 > ../report/build.log 2>&1 || { tail -n 100 ../report/build.log; exit 1; }
+          cat ../report/build.log
+          sha256sum qemu-x86_64 | tee ../report/host-engine.sha256
+          readelf -W -h -l -d qemu-x86_64 > ../report/host-engine.elf
+          nm -a qemu-x86_64 > ../report/host-engine.symbols
+          grep -F 'pf450_c0_eof_fault' ../report/host-engine.symbols
+          grep -F 'pf450_c0_stop' ../report/host-engine.symbols
+          ! grep -E 'do_syscall1|send_through_syscall_filters' ../report/host-engine.symbols
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct, hashlib
+          b=Path('qemu-x86_64').read_bytes()
+          assert b[:7]==b'\x7fELF\x02\x01\x01'
+          assert struct.unpack_from('<H',b,18)[0]==62
+          assert hashlib.sha256(b).hexdigest()!='546185fb1e799be7996c48f4412581a09a8310c65e123ea76f68e61b4c2008ea'
+          e=struct.unpack_from('<Q',b,32)[0]; sz,n=struct.unpack_from('<HH',b,54)
+          assert sz==56 and 0<n<=64
+          for j in range(n):
+              t,f,*_=struct.unpack_from('<IIQQQQQQ',b,e+j*sz)
+              if t==1: assert f&3!=3
+              if t==0x6474e551: assert not f&1
+          for marker in (b'PF450_C0_FIXED_BOOT_READY',b'PF450_C0_BLOCKED_',b'PF450_C0_FIXED_WRAPPER_FROZEN'):
+              assert marker in b
+          print('PF450_C0_HOST_EPOCH_INCREMENTAL_STATIC_ELF_OK_NO_WINE_NO_PE_NO_ANDROID')
+          PY
+          echo PF450_C0_HOST_EPOCH_INCREMENTAL_COMPILE_COMPLETE_NOT_EXECUTED | tee ../report/compile-complete.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pf450-c0-host-epoch-incremental
+          path: |
+            ${{ runner.temp }}/pf450-c0-engine/report/
+            ${{ runner.temp }}/pf450-c0-engine/build/qemu-x86_64
+          retention-days: 14

@@ -74,6 +74,11 @@ jobs:
           d="$RUNNER_TEMP/pf450-c0-engine"
           export PATH="$d/meson-env/bin:$PATH"
           cd "$d/build"
+          test -f qemu-version.h
+          cp qemu-version.h ../report/retained-qemu-version.h
+          ninja -j1 qemu-version.h > ../report/version-generator.txt
+          cmp --silent qemu-version.h ../report/retained-qemu-version.h
+          echo PF450_C0_VERSION_GENERATOR_BYTES_UNCHANGED
           ninja -n qemu-x86_64 > ../report/dry-run.txt
           cat ../report/dry-run.txt
           python3 - <<'PY'
@@ -81,6 +86,9 @@ jobs:
           import re
           a=Path('../report/dry-run.txt').read_text().splitlines()
           tasks=[x for x in a if re.match(r'^\[\d+/\d+\]',x)]
+          if len(tasks)==3:
+              assert tasks[0]=='[1/3] Generating qemu-version.h with a custom command (wrapped by meson to capture output)',tasks
+              tasks=tasks[1:]
           assert len(tasks)==2,tasks
           assert 'Compiling C object' in tasks[0] and 'linux-user_main.c.o' in tasks[0],tasks
           assert 'Linking target qemu-x86_64' in tasks[1],tasks
@@ -88,6 +96,15 @@ jobs:
           PY
           ninja -j2 qemu-x86_64 > ../report/build.log 2>&1 || { tail -n 100 ../report/build.log; exit 1; }
           cat ../report/build.log
+          cmp --silent qemu-version.h ../report/retained-qemu-version.h
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          tasks=[x for x in Path('../report/build.log').read_text().splitlines() if re.match(r'^\[\d+/\d+\]',x)]
+          assert len([x for x in tasks if 'Compiling C object' in x])==1,tasks
+          assert all('linux-user_main.c.o' in x or 'Generating qemu-version.h with a custom command (wrapped by meson to capture output)' in x or 'Linking target qemu-x86_64' in x for x in tasks),tasks
+          print('PF450_C0_ACTUAL_INCREMENTAL_ONE_TU_LINK')
+          PY
           sha256sum qemu-x86_64 | tee ../report/host-engine.sha256
           readelf -W -h -l -d qemu-x86_64 > ../report/host-engine.elf
           nm -a qemu-x86_64 > ../report/host-engine.symbols

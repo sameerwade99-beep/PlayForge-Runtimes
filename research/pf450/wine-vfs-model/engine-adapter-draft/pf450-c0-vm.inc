@@ -110,7 +110,7 @@ static abi_long c0_anon_map(uint64_t a,uint64_t len,unsigned prot,unsigned flags
   if(v->kind==C0_VSIGNED){
    struct c0_elf e;if(!c0_parse_elf(v->id,&e))pf450_c0_stop("ELF_BSS_PIN");bool match=false;
    for(unsigned i=0;i<e.n;i++){struct c0_load*q=&e.seg[i];uint64_t from,to;if(q->ms<=q->fs||!c0_round(q->va+q->fs,&from)||!c0_round(q->va+q->ms,&to))continue;
-    if(from<to&&a==v->base+from&&len==to-from&&prot==q->prot){match=true;break;}}
+    if(from<to&&a==v->base+from&&len==q->va+q->ms-from&&n==to-from&&prot==q->prot){match=true;break;}}
    if(!match)pf450_c0_stop("ELF_BSS_SHAPE");
    if(!c0_guard_overlay(v,a,a+n))pf450_c0_stop("ELF_BSS_GUARD_SPLIT");
    c0_protect_exact(a,n,PROT_READ|PROT_WRITE);c0_copy(a,n,NULL,0);c0_protect_exact(a,n,c0_guest_prot(prot));return a;

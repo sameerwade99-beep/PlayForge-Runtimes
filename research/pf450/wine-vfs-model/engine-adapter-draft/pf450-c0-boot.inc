@@ -108,7 +108,7 @@ static uint8_t*pf450_dyn_start(int argc,char**argv,char**envp,size_t*length){
  int t=0,yes=1,cred=0;socklen_t tl=sizeof(t),cl=sizeof(cred);struct sockaddr_un addr;socklen_t al=sizeof(addr);
  if(getsockopt(4,SOL_SOCKET,SO_TYPE,&t,&tl)||tl!=sizeof(t)||t!=SOCK_SEQPACKET||getpeername(4,(struct sockaddr*)&addr,&al)||addr.sun_family!=AF_UNIX||setsockopt(4,SOL_SOCKET,SO_PASSCRED,&yes,sizeof(yes))||getsockopt(4,SOL_SOCKET,SO_PASSCRED,&cred,&cl)||cred!=1)pf450_c0_stop("CONTROL_SOCKET");
  uint8_t h[C0_SOURCE_HEADER];c0_read_exact(h,sizeof(h));c0_parent=(pid_t)c0_u32(h+24);c0_uid=(uid_t)c0_u32(h+28);c0_gid=(gid_t)c0_u32(h+32);
- if(memcmp(h,"PFC0SRC1",8)||c0_u32(h+8)!=c0_role||c0_u32(h+12)!=c0_pack_sizes[c0_role]||!c0_u64(h+16)||c0_parent!=owner||c0_uid!=getuid()||c0_gid!=getgid()||!c0_zero(h+36,4)||c0_zero(h+40,16)||!c0_zero(h+136,8))pf450_c0_stop("SOURCE_HEADER");
+ if(memcmp(h,"PFC0SRC1",8)||c0_u32(h+8)!=c0_role||c0_u32(h+12)!=c0_pack_sizes[c0_role]||!c0_u64(h+16)||c0_parent!=owner||c0_uid!=getuid()||c0_gid!=getgid()||!c0_zero(h+36,4)||(c0_role==3?c0_zero(h+40,16):!c0_zero(h+40,16))||!c0_zero(h+136,8))pf450_c0_stop("SOURCE_HEADER");
  c0_rpc_seq=c0_u64(h+16);memcpy(c0_epoch,h+40,16);memcpy(c0_stdio_tokens,h+56,48);for(unsigned j=0;j<3;j++)if(c0_zero(c0_stdio_tokens[j],16))pf450_c0_stop("STDIO_TOKEN");
  if(c0_role==2){if(!c0_fixed_data(5,4096,c0_u64(h+104),c0_u64(h+112))||!c0_fixed_data(6,1327104,c0_u64(h+120),c0_u64(h+128)))pf450_c0_stop("SHARED_IDENTITY");}
  else if(!c0_zero(h+104,32))pf450_c0_stop("UNEXPECTED_SHARED");

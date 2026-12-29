@@ -33,7 +33,7 @@ struct c0_supervisor_worker{
 };
 #include "pf450-c0-observer.inc"
 struct c0_supervisor{
- struct c0_observer observer;bool stop_sent,server_listening,wrapper_started;
+ struct c0_observer observer;bool stop_sent,server_listening,wrapper_started;unsigned last_role,last_op;uint64_t accepted_frames;
  struct pfw_session*s;
  struct c0_supervisor_worker worker[2];
  struct stat data[2];bool data_pinned;
@@ -195,6 +195,7 @@ bool c0_supervisor_step(struct c0_supervisor*c,struct c0_supervisor_worker*w){
  if(!c||!w||c->stop_sent||w->frozen||!c0_worker_live(w)||!c0_channel_identity(w))return false;
  uint8_t req[PFW_FRAME_MAX],resp[PFW_FRAME_MAX];size_t n=0,z=0;unsigned got=0,closed=0;
  if(pfw_receive_packet(w->channel.fd,&w->channel.expected,req,sizeof(req),&n,&got,&closed)!=PFW_TRANSPORT_OK||got||closed||n<4)return false;
+ c->last_role=w->role;c->last_op=c0_u32(req)==C0_CONTROL_MAGIC?c0_u32(req+4):n>=8?c0_u16(req+6):0;
  if(c0_u32(req)==C0_CONTROL_MAGIC){
   if(!c0_supervisor_control(c,w,req,n,resp))return false;z=C0_CONTROL_BYTES;
  }else if(c0_u32(req)==PFW_FRAME_MAGIC){
@@ -212,7 +213,7 @@ bool c0_supervisor_step(struct c0_supervisor*c,struct c0_supervisor_worker*w){
    c->stop_sent=true;return true;
   }
  }else return false;
- return pfw_send_packet(w->channel.fd,resp,z);
+ if(!pfw_send_packet(w->channel.fd,resp,z))return false;c->accepted_frames++;return true;
 }
 bool c0_supervisor_ready(struct c0_supervisor*c,struct c0_supervisor_worker*w,uint64_t monotonic_ns){
  if(!c||!w||c->stop_sent||!w->ready||w->frozen||!c0_worker_live(w)||!c0_channel_identity(w)||!w->channel.peer||
@@ -334,7 +335,19 @@ done:
  return ok;
 }
 
-static bool c0_drain_io(struct c0_launch_io*io,size_t count[2],bool final){
+struct c0_log_line {char b[128];size_t n;bool overflow;};
+static void c0_fixed_marker(struct c0_log_line*l,unsigned role){
+ if(l->overflow)return;l->b[l->n]=0;
+ static const char*const exact[]={"PF450_C0_FIXED_MAIN_LOADED","PF450_C0_MAIN_LOAD_OK","PF450_C0_INTERP_LOAD_OK","PF450_DYN_PINNED_INTERPRETER_CACHE_LOADED","PF450_C0_FIXED_WRAPPER_FROZEN","PF450_C0_TRUSTED_HANDSHAKE_STOP"};
+ for(unsigned i=0;i<sizeof(exact)/sizeof(*exact);i++)if(!strcmp(l->b,exact[i])){printf("PF450_C0_WORKER_FIXED_MARKER role=%u marker=%s\\n",role,exact[i]);return;}
+ static const char prefix[]="PF450_C0_BLOCKED_";size_t z=sizeof(prefix)-1;if(l->n<=z||l->n-z>64||memcmp(l->b,prefix,z))return;
+ for(size_t j=z;j<l->n;j++){char x=l->b[j];if(!((x>='A'&&x<='Z')||(x>='0'&&x<='9')||x=='_'))return;}
+ printf("PF450_C0_WORKER_FIXED_MARKER role=%u marker=%s\\n",role,l->b);
+}
+static void c0_log_filter(struct c0_log_line*l,const uint8_t*b,size_t n,unsigned role){
+ for(size_t i=0;i<n;i++){if(b[i]=='\\n'){c0_fixed_marker(l,role);l->n=0;l->overflow=false;}else if(l->n<sizeof(l->b)-1&&!l->overflow)l->b[l->n++]=(char)b[i];else l->overflow=true;}
+}
+static bool c0_drain_io(struct c0_launch_io*io,size_t count[2],bool final,struct c0_log_line lines[2],unsigned role){
  uint8_t b[4096];for(unsigned j=0;j<2;j++){
   while(io->output[j]>=0){
    struct pollfd p={io->output[j],POLLIN,0};int rc=poll(&p,1,final?100:0);
@@ -342,7 +355,7 @@ static bool c0_drain_io(struct c0_launch_io*io,size_t count[2],bool final){
    if(!(p.revents&(POLLIN|POLLHUP)))return false;
    ssize_t n=read(io->output[j],b,sizeof(b));if(n<0&&errno==EINTR)continue;if(n<0)return false;
    if(!n){if(close(io->output[j]))return false;io->output[j]=-1;break;}
-   if((size_t)n>65536u-count[j])return false;count[j]+=(size_t)n;
+   if((size_t)n>65536u-count[j])return false;count[j]+=(size_t)n;c0_log_filter(&lines[j],b,(size_t)n,role);
   }
  }return true;
 }
@@ -362,13 +375,13 @@ static bool c0_kill_owned(struct c0_supervisor_worker*w){
  int st;pid_t r;do{r=waitpid(w->pid,&st,0);}while(r<0&&errno==EINTR);
  if(r!=w->pid)return false;w->reaped=true;c0_closefd(&w->channel.fd);c0_closefd(&w->pidfd);return true;
 }
-struct c0_run_result{bool observed,old_reaped,client_reaped,server_reaped,provider_cleanup,complete;};
+struct c0_run_result{bool observed,old_reaped,client_reaped,server_reaped,client_owned_reaped,server_owned_reaped,provider_cleanup,complete;unsigned last_role,last_op;uint64_t accepted_frames;};
 /* Exact host-only actor. Native engine constants are supplied by a future
  * independently verified build. No invocation here, no arbitrary guest,
  * no actual Wine/PE/Android result from source compilation. */
 struct c0_run_result c0_supervisor_run(const struct pfw_verified_catalogue*cat){
  struct c0_run_result result={0};struct c0_supervisor c={0};
- struct c0_launch_io io[2]={{.output={-1,-1}},{.output={-1,-1}}};size_t counts[2][2]={{0}};
+ struct c0_launch_io io[2]={{.output={-1,-1}},{.output={-1,-1}}};size_t counts[2][2]={{0}};struct c0_log_line lines[2][2]={0};
  for(unsigned i=0;i<2;i++){c.worker[i].channel.fd=-1;c.worker[i].pidfd=-1;}
  struct sigaction old,ignore={.sa_handler=SIG_IGN};sigemptyset(&ignore.sa_mask);bool changed=false,good=false;
  if(sigaction(SIGPIPE,&ignore,&old))return result;changed=true;
@@ -377,14 +390,14 @@ struct c0_run_result c0_supervisor_run(const struct pfw_verified_catalogue*cat){
  uint64_t start=c0_mono_ms();if(!start||start>UINT64_MAX-30000)goto cleanup;uint64_t deadline=start+30000;
  for(;;){
   uint64_t now=c0_mono_ms();if(!now||now>=deadline)goto cleanup;
-  for(unsigned i=0;i<2;i++)if(!c0_drain_io(&io[i],counts[i],false))goto cleanup;
+  for(unsigned i=0;i<2;i++)if(!c0_drain_io(&io[i],counts[i],false,lines[i],c.worker[i].role))goto cleanup;
   /* Source Wine server_connect() would fork a server if listener absent.
    * Never expose that unsupported branch: wait for actual committed
    * server LISTEN on the exact virtual channel before native wrapper. */
   if(c.server_listening&&!c.wrapper_started){if(!c0_supervisor_spawn_fixed(&c,1,&io[0]))goto cleanup;c.wrapper_started=true;}
   if(c.worker[0].frozen){
-   if(!c0_supervisor_reap_frozen(&c,&c.worker[0])||!c0_drain_io(&io[0],counts[0],true))goto cleanup;
-   result.old_reaped=true;memset(counts[0],0,sizeof(counts[0]));
+   if(!c0_supervisor_reap_frozen(&c,&c.worker[0])||!c0_drain_io(&io[0],counts[0],true,lines[0],c.worker[0].role))goto cleanup;
+   result.old_reaped=true;memset(counts[0],0,sizeof(counts[0]));memset(lines[0],0,sizeof(lines[0]));
    if(!c0_supervisor_spawn_fixed(&c,3,&io[0]))goto cleanup;
   }
   if(c.stop_sent){
@@ -392,7 +405,7 @@ struct c0_run_result c0_supervisor_run(const struct pfw_verified_catalogue*cat){
    for(unsigned i=0;i<2;i++)if(!c.worker[i].reaped){
     struct pollfd p={c.worker[i].pidfd,POLLIN,0};int rc=poll(&p,1,0);
     if(rc<0)goto cleanup;
-    if(rc>0){if(!c0_reap_terminal(&c.worker[i])||!c0_drain_io(&io[i],counts[i],true))goto cleanup;
+    if(rc>0){if(!c0_reap_terminal(&c.worker[i])||!c0_drain_io(&io[i],counts[i],true,lines[i],c.worker[i].role))goto cleanup;
      if(i)result.server_reaped=true;else result.client_reaped=true;}
    }
    if(result.client_reaped&&result.server_reaped){good=result.observed&&result.old_reaped;break;}
@@ -419,8 +432,11 @@ struct c0_run_result c0_supervisor_run(const struct pfw_verified_catalogue*cat){
 cleanup:
  for(unsigned i=0;i<2;i++){
   if(!c0_kill_owned(&c.worker[i]))good=false;
+  if(!c0_drain_io(&io[i],counts[i],true,lines[i],c.worker[i].role))good=false;
   for(unsigned j=0;j<2;j++)if(io[i].output[j]>=0){if(close(io[i].output[j]))good=false;io[i].output[j]=-1;}
  }
+ result.client_owned_reaped=c.worker[0].pid<=1||c.worker[0].reaped;result.server_owned_reaped=c.worker[1].pid<=1||c.worker[1].reaped;
+ result.last_role=c.last_role;result.last_op=c.last_op;result.accepted_frames=c.accepted_frames;
  /* Destroy provider only after all actual worker processes are reaped. */
  if(c.s&&(c.worker[0].pid<=1||c.worker[0].reaped)&&(c.worker[1].pid<=1||c.worker[1].reaped))result.provider_cleanup=pfw_c0_host_finish(c.s);
  if(changed&&sigaction(SIGPIPE,&old,NULL))good=false;

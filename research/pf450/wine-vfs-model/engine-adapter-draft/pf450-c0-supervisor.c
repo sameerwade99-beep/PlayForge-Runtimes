@@ -339,13 +339,13 @@ struct c0_log_line {char b[128];size_t n;bool overflow;};
 static void c0_fixed_marker(struct c0_log_line*l,unsigned role){
  if(l->overflow)return;l->b[l->n]=0;
  static const char*const exact[]={"PF450_C0_FIXED_MAIN_LOADED","PF450_C0_MAIN_LOAD_OK","PF450_C0_INTERP_LOAD_OK","PF450_DYN_PINNED_INTERPRETER_CACHE_LOADED","PF450_C0_FIXED_WRAPPER_FROZEN","PF450_C0_TRUSTED_HANDSHAKE_STOP"};
- for(unsigned i=0;i<sizeof(exact)/sizeof(*exact);i++)if(!strcmp(l->b,exact[i])){printf("PF450_C0_WORKER_FIXED_MARKER role=%u marker=%s\\n",role,exact[i]);return;}
+ for(unsigned i=0;i<sizeof(exact)/sizeof(*exact);i++)if(!strcmp(l->b,exact[i])){printf("PF450_C0_WORKER_FIXED_MARKER role=%u marker=%s\n",role,exact[i]);return;}
  static const char prefix[]="PF450_C0_BLOCKED_";size_t z=sizeof(prefix)-1;if(l->n<=z||l->n-z>64||memcmp(l->b,prefix,z))return;
  for(size_t j=z;j<l->n;j++){char x=l->b[j];if(!((x>='A'&&x<='Z')||(x>='0'&&x<='9')||x=='_'))return;}
- printf("PF450_C0_WORKER_FIXED_MARKER role=%u marker=%s\\n",role,l->b);
+ printf("PF450_C0_WORKER_FIXED_MARKER role=%u marker=%s\n",role,l->b);
 }
 static void c0_log_filter(struct c0_log_line*l,const uint8_t*b,size_t n,unsigned role){
- for(size_t i=0;i<n;i++){if(b[i]=='\\n'){c0_fixed_marker(l,role);l->n=0;l->overflow=false;}else if(l->n<sizeof(l->b)-1&&!l->overflow)l->b[l->n++]=(char)b[i];else l->overflow=true;}
+ for(size_t i=0;i<n;i++){if(b[i]=='\n'){c0_fixed_marker(l,role);l->n=0;l->overflow=false;}else if(l->n<sizeof(l->b)-1&&!l->overflow)l->b[l->n++]=(char)b[i];else l->overflow=true;}
 }
 static bool c0_drain_io(struct c0_launch_io*io,size_t count[2],bool final,struct c0_log_line lines[2],unsigned role){
  uint8_t b[4096];for(unsigned j=0;j<2;j++){

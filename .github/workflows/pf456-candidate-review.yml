@@ -1,0 +1,120 @@
+name: PF456 deterministic Linux guest candidate — inert review
+on:
+  push:
+    branches: [research-pf456-candidate-review]
+    paths: ['.github/workflows/pf456-candidate-review.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: pf456-candidate-review
+  cancel-in-progress: false
+jobs:
+  verify-candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Retrieve the two recorded successful fixed guest fixtures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17545997069/zip" > fixture-a.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17544458525/zip" > fixture-b.zip
+          printf '%s\n' \
+            '00511503f39eba1e065714aed827963ec75d7254c9ec3bd6e6b9c0413bc490b9  fixture-a.zip' \
+            'ae881a85d1cc6b4ccef5d0c3686407f203e8f13b7c46fdd75bf6a779ab17f228  fixture-b.zip' | sha256sum -c -
+      - name: Retrieve the historically pinned QEMU firmware source archive
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 --max-time 240 https://download.qemu.org/qemu-10.2.0.tar.xz -o qemu-source.tar.xz
+          echo '9e30ad1b8b9f7b4463001582d1ab297f39cfccea5d08540c0ca6d6672785883a  qemu-source.tar.xz' | sha256sum -c -
+      - name: Verify all five guest and firmware members, construct inert evidence ZIP
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          python3 - <<'PY'
+          import hashlib, json, pathlib, stat, tarfile, zipfile
+          from io import BytesIO
+          sha = lambda b: hashlib.sha256(b).hexdigest()
+          guest = {
+              'bzImage': '83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd',
+              'initramfs.cpio.gz': 'bcdeda37af0820f6a6e15e8b82536c5dad74fd112237ddde24ce034be95cfefd',
+              'init.c': '99dbca8a60672271623ec0130ceb2e492f3e8afc34ea4708170417e54f8fabb0',
+              'package.txt': '89fa74ec58511a5ac5ac3fff1d73f09ec7cc664bb9fb932119a02f496adb6660',
+          }
+          fw = {
+              'bios-256k.bin': 'ae6f6aa973aaccc143f57aa960fb035fd9de4daee4ad0cd713322f8c259e7650',
+              'linuxboot.bin': '1ecfb26c19da9dc00cdec0d0d738db69aeea4f1231c0c0ffc483ff69b3cda6ce',
+              'linuxboot_dma.bin': '9c49e255340c78fc12e54ed043462bca02fb7fca29b7cfab62ff88a5344b6950',
+          }
+          def read_fixture(path):
+              out = {}
+              with zipfile.ZipFile(path) as z:
+                  for name, pin in guest.items():
+                      entries = [i for i in z.infolist() if i.filename == name]
+                      assert len(entries) == 1, name
+                      entry = entries[0]
+                      assert not entry.is_dir() and stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG), name
+                      assert 0 < entry.file_size <= 33554432, name
+                      b = z.read(entry)
+                      assert len(b) == entry.file_size and sha(b) == pin, name
+                      out['guest/'+name] = b
+              return out
+          members = read_fixture('fixture-a.zip')
+          assert members == read_fixture('fixture-b.zip')
+          print('PF456_TWO_FIXTURES_IDENTICAL_OK')
+          with tarfile.open('qemu-source.tar.xz', 'r:xz') as t:
+              for name, pin in fw.items():
+                  m = t.getmember('qemu-10.2.0/pc-bios/'+name)
+                  assert m.isfile() and 0 < m.size <= 1048576, name
+                  b = t.extractfile(m).read()
+                  assert len(b) == m.size and sha(b) == pin, name
+                  members['firmware/'+name] = b
+              m = t.getmember('qemu-10.2.0/COPYING')
+              assert m.isfile() and 0<m.size<=1048576
+              members['QEMU-COPYING'] = t.extractfile(m).read()
+          assert len(members['firmware/bios-256k.bin']) == 262144
+          actual = {name: {'bytes': len(data), 'sha256': sha(data)} for name,data in sorted(members.items())}
+          print('PF456_FIVE_MEMBER_CANDIDATE_PINS_VERIFIED')
+          report = {
+              'status': 'INERT_CANDIDATE_REVIEW_ONLY',
+              'original_initramfs_sha256': 'bc6ff688c2c39364b3cdf2b19fc9f29559ae20cb0fcf2dd4126fa76664dbc537',
+              'candidate_sources': [17545997069,17544458525],
+              'source_workflow_runs': [51056901086,51055616056],
+              'members': actual,
+              'release_approval': False,
+              'android_tested': False,
+              'license_review_complete': False,
+              'note': 'Candidate differs from original initramfs pin. No member execution, Android boot, signing or trust-pin changes.',
+          }
+          root = pathlib.Path('pf456-evidence')
+          root.mkdir()
+          def pack():
+              out = BytesIO()
+              with zipfile.ZipFile(out,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
+                  for name,b in sorted(members.items()):
+                      zi = zipfile.ZipInfo(name,(1980,1,1,0,0,0))
+                      zi.create_system = 3
+                      zi.external_attr = 0o100644 << 16
+                      z.writestr(zi,b,compress_type=zipfile.ZIP_DEFLATED,compresslevel=9)
+              return out.getvalue()
+          data = pack()
+          assert data == pack()
+          archive = root/'pf456-linux-guest-candidate-inert.zip'
+          archive.write_bytes(data)
+          report['archive_sha256'] = sha(data)
+          report['archive_bytes'] = len(data)
+          report['staged_five_member_bytes'] = sum(len(members[x]) for x in ['guest/bzImage','guest/initramfs.cpio.gz','firmware/bios-256k.bin','firmware/linuxboot.bin','firmware/linuxboot_dma.bin'])
+          (root/'review.json').write_text(json.dumps(report,indent=2,sort_keys=True)+'\n')
+          print(json.dumps(report,indent=2,sort_keys=True))
+          PY
+      - name: Retain inert review evidence only
+        uses: actions/upload-artifact@v4
+        with:
+          name: pf456-linux-guest-candidate-inert-review
+          path: ${{ runner.temp }}/pf456-evidence/
+          retention-days: 14
+          if-no-files-found: error

@@ -1,0 +1,133 @@
+name: PF456 candidate — isolated Linux boot on ARM64 host
+on:
+  push:
+    branches: [research-pf456-candidate-review]
+    paths: ['.github/workflows/pf456-isolated-linux-boot.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: pf456-isolated-linux-boot
+  cancel-in-progress: false
+jobs:
+  interpreter:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 65
+    steps:
+      - name: Install host build tools
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev zlib1g-dev libfdt-dev libffi-dev nasm binutils curl xz-utils
+          mkdir -p "$RUNNER_TEMP/report"
+      - name: Acquire pinned upstream QEMU source
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 https://download.qemu.org/qemu-10.2.0.tar.xz -o qemu-10.2.0.tar.xz
+          echo '9e30ad1b8b9f7b4463001582d1ab297f39cfccea5d08540c0ca6d6672785883a  qemu-10.2.0.tar.xz' | sha256sum -c -
+          tar -xJf qemu-10.2.0.tar.xz
+          printf '%s\n' 'QEMU 10.2.0 fixed research baseline, not a production release' 'https://download.qemu.org/qemu-10.2.0.tar.xz' '9e30ad1b8b9f7b4463001582d1ab297f39cfccea5d08540c0ca6d6672785883a' 'https://lists.buildroot.org/pipermail/buildroot/2026-February/795905.html' > report/source.txt
+      - name: Configure interpreter-only x86 system emulation
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/qemu-build"
+          cd "$RUNNER_TEMP/qemu-build"
+          "$RUNNER_TEMP/qemu-10.2.0/configure" \
+            --target-list=x86_64-softmmu --enable-tcg --enable-tcg-interpreter \
+            --disable-kvm --disable-docs --disable-gtk --disable-sdl \
+            --disable-vnc --disable-slirp --disable-werror \
+            2>&1 | tee "$RUNNER_TEMP/report/configure.log"
+          grep -Eq '^#define CONFIG_TCG_INTERPRETER( 1)?$' config-host.h
+          grep -E 'CONFIG_TCG_INTERPRETER|CONFIG_KVM' config-host.h | tee "$RUNNER_TEMP/report/accelerator.txt"
+          ! grep -Eq '^#define CONFIG_KVM( 1)?$' config-host.h
+          echo PLAYFORGE_TCI_CONFIG_OK
+      - name: Build ARM64 host interpreter
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qemu-build"
+          ninja -j2 qemu-system-x86_64 > "$RUNNER_TEMP/report/build.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/report/build.log"; exit 1; }
+          grep -F 'tcg/tci.c' compile_commands.json >/dev/null
+          readelf -W -h -l -d qemu-system-x86_64 > "$RUNNER_TEMP/report/host-elf.txt"
+          grep -q AArch64 "$RUNNER_TEMP/report/host-elf.txt"
+          ./qemu-system-x86_64 --version | tee "$RUNNER_TEMP/report/version.txt"
+          sha256sum qemu-system-x86_64 | tee "$RUNNER_TEMP/report/host.sha256"
+          echo PLAYFORGE_TCI_ARM64_BUILD_OK
+      - name: Retrieve exact PF456 review artifact and verify all fixed members
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18364219719/zip" > pf456-review.zip
+          echo '1d725816a14b488b940ef3b46846dbc3831f2d57ba4980dd5b5c8a8d12dcb023  pf456-review.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import hashlib, io, pathlib, stat, zipfile
+          sha=lambda b: hashlib.sha256(b).hexdigest()
+          with zipfile.ZipFile('pf456-review.zip') as z:
+              matches=[i for i in z.infolist() if i.filename=='pf456-linux-guest-candidate-inert.zip']
+              assert len(matches)==1 and matches[0].file_size==15345325
+              candidate=z.read(matches[0])
+          assert sha(candidate)=='4b51ceec6f12165640a20ac2a924c1c0fc9a0263fd01f00d400fef0f4481478b'
+          pins={
+              'guest/bzImage':'83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd',
+              'guest/initramfs.cpio.gz':'bcdeda37af0820f6a6e15e8b82536c5dad74fd112237ddde24ce034be95cfefd',
+              'guest/init.c':'99dbca8a60672271623ec0130ceb2e492f3e8afc34ea4708170417e54f8fabb0',
+              'guest/package.txt':'89fa74ec58511a5ac5ac3fff1d73f09ec7cc664bb9fb932119a02f496adb6660',
+              'firmware/bios-256k.bin':'ae6f6aa973aaccc143f57aa960fb035fd9de4daee4ad0cd713322f8c259e7650',
+              'firmware/linuxboot.bin':'1ecfb26c19da9dc00cdec0d0d738db69aeea4f1231c0c0ffc483ff69b3cda6ce',
+              'firmware/linuxboot_dma.bin':'9c49e255340c78fc12e54ed043462bca02fb7fca29b7cfab62ff88a5344b6950',
+          }
+          pathlib.Path('guest').mkdir()
+          sums=[]
+          with zipfile.ZipFile(io.BytesIO(candidate)) as z:
+              for name,pin in pins.items():
+                  matches=[i for i in z.infolist() if i.filename==name]
+                  assert len(matches)==1 and 0<matches[0].file_size<=33554432
+                  item=matches[0]
+                  assert not item.is_dir() and stat.S_IFMT(item.external_attr>>16)==stat.S_IFREG
+                  data=z.read(item)
+                  assert len(data)==item.file_size and sha(data)==pin, name
+                  if name.startswith('guest/'):
+                      pathlib.Path(name).write_bytes(data)
+                      sums.append(pin+'  '+name.split('/')[1])
+                  else:
+                      source=pathlib.Path('qemu-10.2.0/pc-bios')/name.split('/')[1]
+                      assert source.is_file() and not source.is_symlink() and sha(source.read_bytes())==pin
+          pathlib.Path('guest/SHA256SUMS').write_text('\n'.join(sums)+'\n')
+          print('PF456_EXACT_CANDIDATE_AND_FIRMWARE_VERIFIED')
+          PY
+      - name: Boot Linux in ARM64-hosted QEMU TCI without disk or network
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/guest"
+          sha256sum -c SHA256SUMS
+          cp SHA256SUMS package.txt "$RUNNER_TEMP/report/"
+          cd "$RUNNER_TEMP/qemu-build"
+          set +e
+          timeout 900 ./qemu-system-x86_64 \
+            -L "$RUNNER_TEMP/qemu-10.2.0/pc-bios" \
+            -machine pc,accel=tcg -cpu qemu64 -smp 1 -m 512 \
+            -nodefaults -display none -monitor none -serial stdio -nic none -no-reboot \
+            -global apic.vapic=off \
+            -kernel "$RUNNER_TEMP/guest/bzImage" -initrd "$RUNNER_TEMP/guest/initramfs.cpio.gz" \
+            -append "console=ttyS0 rdinit=/init panic=1" \
+            > "$RUNNER_TEMP/report/linux-guest.log" 2>&1
+          rc=$?
+          set -e
+          echo "QEMU exit: $rc" | tee "$RUNNER_TEMP/report/exit.txt"
+          tail -n 100 "$RUNNER_TEMP/report/linux-guest.log"
+          test "$rc" = 0
+          tr -d '\r' < "$RUNNER_TEMP/report/linux-guest.log" > "$RUNNER_TEMP/report/guest-normalized.log"
+          grep -Fx PLAYFORGE_TCI_LINUX_PID1_OK "$RUNNER_TEMP/report/guest-normalized.log"
+          ! grep -E 'Kernel panic|PLAYFORGE_GUEST_POWEROFF_FAILED|PLAYFORGE_LINUX_GUEST_FAILED' "$RUNNER_TEMP/report/guest-normalized.log"
+          echo PLAYFORGE_TCI_LINUX_BOOT_ARM64_HOST_OK
+          echo "Research on Linux ARM64 host only; Android boot and performance remain unverified."
+      - name: Retain research logs only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pf456-isolated-linux-boot-report
+          path: ${{ runner.temp }}/report/
+          retention-days: 14
